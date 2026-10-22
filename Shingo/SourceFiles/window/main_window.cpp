@@ -1,0 +1,97 @@
+// This file is part of Shingo, a native Signal client.
+#include "window/main_window.h"
+
+#include "core/core_service.h"
+#include "intro/intro_link.h"
+#include "window/session_widget.h"
+#include "window/window_main_menu.h"
+#include "ui/layers/layer_widget.h"
+#include "styles/palette.h"
+#include "styles/style_shingo.h"
+
+namespace Window {
+
+MainWindow::MainWindow(not_null<Core::Service*> service)
+: _service(service) {
+	setTitle(u"Shingo"_q);
+	setMinimumSize(st::windowMinSize);
+	resize(st::windowDefaultSize);
+
+	body()->paintRequest(
+	) | rpl::on_next([=](QRect clip) {
+		QPainter(body()).fillRect(clip, st::windowBg);
+	}, body()->lifetime());
+
+	style::PaletteChanged(
+	) | rpl::on_next([=] {
+		update();
+	}, lifetime());
+
+	_service->stateValue(
+	) | rpl::on_next([=](Core::State state) {
+		switch (state) {
+		case Core::State::Starting:
+			showContent(nullptr);
+			break;
+		case Core::State::NeedsLinking:
+			showContent(object_ptr<Intro::LinkWidget>(body(), _service));
+			break;
+		case Core::State::Linked: {
+			auto session = object_ptr<SessionWidget>(body(), _service);
+			session->mainMenuRequests(
+			) | rpl::on_next([=] {
+				showMainMenu();
+			}, session->lifetime());
+			showContent(std::move(session));
+		} break;
+		}
+	}, lifetime());
+}
+
+MainWindow::~MainWindow() = default;
+
+void MainWindow::showMainMenu() {
+	ensureLayerCreated();
+	_layer->showMainMenu(
+		object_ptr<MainMenu>(body(), _service),
+		anim::type::normal);
+}
+
+void MainWindow::ensureLayerCreated() {
+	if (_layer) {
+		return;
+	}
+	_layer = base::make_unique_q<Ui::LayerStackWidget>(
+		body(),
+		[] { return Ui::ShowPtr(); });
+	_layer->hideFinishEvents(
+	) | rpl::filter([=] {
+		return _layer != nullptr; // The last one is sent from destructor.
+	}) | rpl::on_next([=] {
+		destroyLayer();
+	}, _layer->lifetime());
+	body()->sizeValue(
+	) | rpl::on_next([=](QSize size) {
+		_layer->setGeometry(QRect(QPoint(), size));
+	}, _layer->lifetime());
+	_layer->show();
+}
+
+void MainWindow::destroyLayer() {
+	base::take(_layer) = nullptr;
+}
+
+void MainWindow::showContent(object_ptr<Ui::RpWidget> content) {
+	_content = std::move(content);
+	if (!_content) {
+		return;
+	}
+	_content->setParent(body());
+	body()->sizeValue(
+	) | rpl::on_next([=](QSize size) {
+		_content->setGeometry(QRect(QPoint(), size));
+	}, _content->lifetime());
+	_content->show();
+}
+
+} // namespace Window

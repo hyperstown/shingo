@@ -1,0 +1,36 @@
+// This file is part of Shingo, a native Signal client.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+windowMinSize: size(380px, 480px);
+windowDefaultSize: size(1000px, 680px);
+
+linkQrPixel: 50px;
+linkQrMaxSize: 180px;
+linkQrBackgroundSkip: 12px;
+linkQrBackgroundRadius: 8px;
+linkQrTop: 72px;
+
+linkTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowFg;
+	align: align(center);
+	minWidth: 320px;
+	style: TextStyle(defaultTextStyle) {
+		font: font(20px semibold);
+	}
+}
+linkTitleTop: 304px;
+linkStep: FlatLabel(defaultFlatLabel) {
+	minWidth: 292px;
+}
+linkStepsTop: 344px;
+linkStepsWidth: 292px;
+linkStepMargins: margins(20px, 8px, 0px, 0px);
+linkError: FlatLabel(defaultFlatLabel) {
+	textFg: boxTextFgError;
+	align: align(center);
+	minWidth: 320px;
+}
+linkErrorTop: 452px;
+linkRetrySkip: 8px;
+

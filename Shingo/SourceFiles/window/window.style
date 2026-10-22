@@ -1,0 +1,52 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's window_main_menu.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+mainMenuToggle: IconButton {
+	width: 40px;
+	height: 40px;
+
+	icon: icon {{ "dialogs/dialogs_menu", dialogsMenuIconFg }};
+	iconOver: icon {{ "dialogs/dialogs_menu", dialogsMenuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+
+mainMenuWidth: 274px;
+mainMenuCoverHeight: 134px;
+mainMenuUserpicLeft: 24px;
+mainMenuUserpicTop: 20px;
+mainMenuUserpicSize: 48px;
+mainMenuCoverNameLeft: 26px;
+mainMenuCoverNameTop: 84px;
+mainMenuCoverStatusTop: 103px;
+mainMenuCoverRight: 20px;
+mainMenuSkip: 6px;
+
+mainMenuButton: SettingsButton(defaultSettingsButton) {
+	textBg: mainMenuBg;
+	style: semiboldTextStyle;
+	padding: margins(61px, 11px, 20px, 9px);
+	toggleSkip: 19px;
+	iconLeft: 21px;
+}
+mainMenuNightIcon: icon {{ "menu/night_mode", menuIconFg }};
+
+mainMenuFooterLeft: 25px;
+mainMenuAppBottom: 38px;
+mainMenuVersionBottom: 17px;
+mainMenuAppLabel: FlatLabel(defaultFlatLabel) {
+	align: align(left);
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: semiboldFont;
+	}
+}
+mainMenuVersionLabel: FlatLabel(mainMenuAppLabel) {
+	style: defaultTextStyle;
+}

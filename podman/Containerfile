@@ -1,0 +1,25 @@
+# Build environment for Shingo.
+#
+# Manjaro stable on purpose: lib_ui uses Qt private APIs, so the binary
+# must be built against exactly the Qt version installed on the host.
+# scripts/build.sh checks that the versions match before building.
+
+FROM docker.io/manjarolinux/base:latest
+
+RUN pacman-key --init \
+ && pacman-key --populate archlinux manjaro \
+ && pacman -Syu --noconfirm --needed \
+    base-devel git cmake ninja clang lld python pkgconf \
+    qt6-base qt6-svg qt6-wayland qt6-imageformats noto-fonts-emoji \
+    glib2 glib2-devel gobject-introspection boost \
+    kcoreaddons microsoft-gsl range-v3 tl-expected \
+    xxhash lz4 zlib libjpeg-turbo openssl \
+    vulkan-headers protobuf rustup \
+ && pacman -Scc --noconfirm
+
+# Keep in sync with core/rust-toolchain.toml.
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
+RUN rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy \
+ && rustup default 1.98.1

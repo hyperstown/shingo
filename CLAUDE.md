@@ -1,0 +1,43 @@
+# Shingo
+
+Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
+`lib_ui` (`Shingo/`). See README.md for the layout.
+
+## Build and test
+
+- Everything builds in podman: `scripts/build.sh` (Debug). Don't install
+  build dependencies on the host; add them to `podman/Containerfile`.
+- Rust tests: `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`
+- UI without a phone: seed sample chats with
+  `cargo run --example seed --features dev -- <dir>/Shingo` (same podman
+  invocation), then run the app with `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`.
+- Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
+  optionally `SHINGO_SCREENSHOT_CLICK="x,y;x,y"` to click first (window
+  coordinates, the title bar is about 32px). UI settings live in
+  `<data dir>/Shingo/settings.ini`.
+- Reference sources for reading only live in `ref/` (gitignored):
+  Signal-Desktop, libsignal, tdesktop. Signal-Desktop is the reference for
+  protocol behavior; mirror it and name the file you followed.
+
+## Things that bite
+
+- The binary must be built against the host's exact Qt version (`lib_ui`
+  uses Qt private headers). The image is Manjaro stable for that reason.
+- The core is a cdylib on purpose: libsignal's BoringSSL would clash with
+  the system OpenSSL used by Qt/lib_base if linked statically. Never link
+  BoringSSL or anything using OpenSSL symbols into the C++ side.
+- libsignal store traits are `?Send`. Protocol operations run inside
+  `spawn_blocking` + `futures::executor::block_on`, holding
+  `Store::protocol_lock()`; never hold that lock across network calls.
+- UI ↔ core: commands and events are CBOR maps with a `type` field
+  (`core/crates/shingo-core/src/lib.rs` ↔ `core/core_service.cpp`). Keep
+  both sides in sync when changing either.
+- Schema changes go in a new entry of `MIGRATIONS` in `store.rs`.
+
+## C++ style
+
+Follow tdesktop conventions (`ref/tdesktop/AGENTS.md`): tabs, `auto`,
+`u"..."_q`, rpl for events, no comments that restate code, all sizes and
+colors in `.style` files (colors must be palette names from
+`lib_ui/ui/colors.palette`), animation durations as `constexpr` in `.cpp`.
+New sources and `.style` files must be added to `Shingo/CMakeLists.txt`.

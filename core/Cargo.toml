@@ -1,0 +1,67 @@
+[workspace]
+members = ["crates/shingo-core", "crates/shingo-ffi"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+rust-version = "1.93.1"
+
+[workspace.dependencies]
+shingo-core = { path = "crates/shingo-core" }
+
+libsignal-core = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+libsignal-net = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+libsignal-net-chat = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+libsignal-net-infra = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+libsignal-bridge-types = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+libsignal-account-keys = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+zkgroup = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+signal-crypto = { git = "https://github.com/signalapp/libsignal", tag = "v0.105.4" }
+# The same BoringSSL fork libsignal uses, for our own HTTPS downloads.
+boring = { git = "https://github.com/signalapp/boring", tag = "signal-v5.2.0", default-features = false }
+tokio-boring = { git = "https://github.com/signalapp/boring", tag = "signal-v5.2.0" }
+
+# Versions follow libsignal's, so that there is one copy of each.
+aes = "0.9.1"
+async-trait = "0.1.41"
+base64 = "0.22.1"
+bytes = "1.11.1"
+ciborium = "0.2"
+ctr = "0.10.1"
+env_logger = "0.11.7"
+futures = "0.3"
+hex = "0.4.3"
+hkdf = "0.13.0"
+hmac = "0.13.0"
+http = "1.3.0"
+http-body-util = "0.1.3"
+hyper = { version = "1.7", features = ["http1", "client"] }
+hyper-util = { version = "0.1.17", features = ["tokio"] }
+log = "0.4.21"
+prost = "0.14"
+prost-build = "0.14"
+rand = "0.9.4"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1.0.45"
+sha2 = "0.11"
+subtle = "2.6"
+thiserror = "2.0.18"
+tokio = { version = "1.52.2", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+uuid = "1.5"
+
+[patch.crates-io]
+# Same forks libsignal itself builds with, so there is one copy of each.
+boring = { git = "https://github.com/signalapp/boring", tag = "signal-v5.2.0" }
+boring-sys = { git = "https://github.com/signalapp/boring", tag = "signal-v5.2.0" }
+
+# Crypto in unoptimized dependencies is painfully slow, even for debugging.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+overflow-checks = true

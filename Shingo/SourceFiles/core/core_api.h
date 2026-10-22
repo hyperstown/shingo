@@ -1,0 +1,28 @@
+// This file is part of Shingo, a native Signal client.
+//
+// C API of libshingocore, see core/crates/shingo-ffi/src/lib.rs.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+extern "C" {
+
+struct ShingoCore;
+
+struct ShingoBuffer {
+	uint8_t *data;
+	size_t len;
+};
+
+ShingoCore *shingo_core_new(
+	const uint8_t *data_dir,
+	size_t data_dir_len,
+	void (*wake)(void *context),
+	void *wake_context);
+void shingo_core_free(ShingoCore *core);
+void shingo_core_send(ShingoCore *core, const uint8_t *data, size_t len);
+ShingoBuffer shingo_core_take_events(ShingoCore *core);
+void shingo_buffer_free(ShingoBuffer buffer);
+
+} // extern "C"

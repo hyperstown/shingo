@@ -1,0 +1,98 @@
+# This file is part of Shingo, a native Signal client.
+
+add_executable(Shingo WIN32 MACOSX_BUNDLE)
+init_non_host_target(Shingo)
+
+add_subdirectory(lib_rpl)
+add_subdirectory(lib_crl)
+add_subdirectory(lib_base)
+add_subdirectory(lib_ui)
+add_subdirectory(lib_qr)
+add_subdirectory(codegen)
+
+get_filename_component(src_loc SourceFiles REALPATH)
+get_filename_component(res_loc Resources REALPATH)
+
+include(${submodules_loc}/lib_ui/cmake/generate_styles.cmake)
+include(cmake/generate_emoji_sprites.cmake)
+include(cmake/shingo_core.cmake)
+
+set(style_files
+    dialogs/dialogs.style
+    history/history.style
+    window/window.style
+    shingo.style
+)
+
+generate_styles(Shingo ${src_loc} "${style_files}" ${submodules_loc}/lib_ui/ui/colors.palette)
+generate_emoji_sprites(Shingo)
+add_shingo_core(Shingo)
+
+target_precompile_headers(Shingo PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${src_loc}/shingo_pch.h>)
+nice_target_sources(Shingo ${src_loc}
+PRIVATE
+    ${style_files}
+
+    core/core_api.h
+    core/core_service.cpp
+    core/core_service.h
+    core/integrations.cpp
+    core/integrations.h
+    core/sandbox.cpp
+    core/sandbox.h
+    core/settings.cpp
+    core/settings.h
+    data/data_session.cpp
+    data/data_session.h
+    data/data_types.h
+    dialogs/dialogs_list.cpp
+    dialogs/dialogs_list.h
+    dialogs/dialogs_widget.cpp
+    dialogs/dialogs_widget.h
+    history/history_list.cpp
+    history/history_list.h
+    history/history_widget.cpp
+    history/history_widget.h
+    intro/intro_link.cpp
+    intro/intro_link.h
+    ui/format.cpp
+    ui/format.h
+    ui/userpic.cpp
+    ui/userpic.h
+    window/main_window.cpp
+    window/main_window.h
+    window/session_widget.cpp
+    window/session_widget.h
+    window/window_main_menu.cpp
+    window/window_main_menu.h
+    window/window_theme.cpp
+    window/window_theme.h
+    main.cpp
+    shingo_pch.h
+)
+
+nice_target_sources(Shingo ${res_loc}
+PRIVATE
+    shingo.qrc
+)
+
+target_include_directories(Shingo PRIVATE ${src_loc})
+target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}")
+
+target_link_libraries(Shingo
+PRIVATE
+    desktop-app::lib_base
+    desktop-app::lib_crl
+    desktop-app::lib_ui
+    desktop-app::lib_qr
+    desktop-app::external_qt
+    desktop-app::external_qt_static_plugins
+)
+
+set_target_properties(Shingo PROPERTIES
+    AUTOMOC ON
+    OUTPUT_NAME shingo
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+)
+
+target_prepare_qrc(Shingo)

@@ -1,0 +1,36 @@
+// This file is part of Shingo, a native Signal client.
+#pragma once
+
+#include "base/object_ptr.h"
+#include "base/unique_qptr.h"
+#include "ui/widgets/rp_window.h"
+
+namespace Core {
+class Service;
+} // namespace Core
+
+namespace Ui {
+class LayerStackWidget;
+} // namespace Ui
+
+namespace Window {
+
+class MainWindow final : public Ui::RpWindow {
+public:
+	explicit MainWindow(not_null<Core::Service*> service);
+	~MainWindow();
+
+	void showMainMenu();
+
+private:
+	void showContent(object_ptr<Ui::RpWidget> content);
+	void ensureLayerCreated();
+	void destroyLayer();
+
+	const not_null<Core::Service*> _service;
+	object_ptr<Ui::RpWidget> _content = { nullptr };
+	base::unique_qptr<Ui::LayerStackWidget> _layer;
+
+};
+
+} // namespace Window

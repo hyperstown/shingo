@@ -1,0 +1,552 @@
+//! Sending messages. Mirrors the 1:1 path of Signal-Desktop's
+//! `ts/textsecure/OutgoingMessage.preload.ts`.
+//!
+//! TODO: messages are sent unsealed. Sealed sender needs a sender
+//! certificate and the recipient's unidentified access key.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use http::{HeaderMap, Method};
+use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
+use libsignal_core::{Aci, DeviceId, ServiceId};
+use libsignal_net::chat::Request;
+use libsignal_net_chat::api::RequestError;
+use libsignal_net_chat::api::messages::{
+    AuthenticatedChatApi as _, MismatchedDeviceError, SingleOutboundUnsealedMessage,
+    UnsealedSendFailure,
+};
+use libsignal_protocol::{
+    CiphertextMessage, IdentityKey, KyberPreKeyId, PreKeyBundle, PreKeyId, ProtocolAddress,
+    PublicKey, SessionStore as _, SignedPreKeyId, Timestamp, kem, message_encrypt,
+    process_prekey_bundle,
+};
+use prost::Message as _;
+use serde::Deserialize;
+
+use crate::account::Account;
+use crate::messages::{Message, MessageStatus, NewMessage};
+use crate::proto;
+use crate::protocol_store::ProtocolStore;
+use crate::store::{IdentityKind, Store, StoreError};
+
+const MAX_ATTEMPTS: usize = 3;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const PADDING_BLOCK: usize = 160;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    #[error("not connected")]
+    Offline,
+    #[error("recipient is not a Signal user")]
+    Unregistered,
+    #[error("devices kept changing while sending")]
+    TooManyRetries,
+    #[error("bad recipient")]
+    BadRecipient,
+    #[error("server: {0}")]
+    Server(String),
+    #[error(transparent)]
+    Protocol(#[from] libsignal_protocol::SignalProtocolError),
+    #[error(transparent)]
+    Curve(#[from] libsignal_core::curve::CurveError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+type Result<T> = std::result::Result<T, SendError>;
+
+/// Content is padded to a multiple of 160 bytes, ending in 0x80 0x00...
+fn pad(content: &proto::Content) -> Vec<u8> {
+    let mut bytes = content.encode_to_vec();
+    bytes.push(0x80);
+    bytes.resize(bytes.len().next_multiple_of(PADDING_BLOCK), 0);
+    bytes
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerKey {
+    key_id: u32,
+    public_key: String,
+    signature: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerDevice {
+    device_id: u32,
+    registration_id: u32,
+    pre_key: Option<ServerKey>,
+    signed_pre_key: ServerKey,
+    pq_pre_key: ServerKey,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerKeys {
+    identity_key: String,
+    devices: Vec<ServerDevice>,
+}
+
+fn decode(text: &str, field: &str) -> Result<Vec<u8>> {
+    crate::encoding::decode_base64(text)
+        .ok_or_else(|| SendError::Server(format!("bad base64 in keys: {field}")))
+}
+
+fn parse_bundles(keys: ServerKeys) -> Result<Vec<PreKeyBundle>> {
+    let identity = IdentityKey::decode(&decode(&keys.identity_key, "identityKey")?)?;
+    keys.devices
+        .into_iter()
+        .map(|device| {
+            let pre_key = device
+                .pre_key
+                .map(|key| {
+                    Ok::<_, SendError>((
+                        PreKeyId::from(key.key_id),
+                        PublicKey::deserialize(&decode(&key.public_key, "preKey")?)?,
+                    ))
+                })
+                .transpose()?;
+            let signature = |key: &ServerKey, field: &str| {
+                key.signature
+                    .as_deref()
+                    .map(|signature| decode(signature, field))
+                    .transpose()?
+                    .ok_or(SendError::Server(format!("unsigned {field}")))
+            };
+            Ok(PreKeyBundle::new(
+                device.registration_id,
+                DeviceId::try_from(device.device_id).map_err(|_| SendError::BadRecipient)?,
+                pre_key,
+                SignedPreKeyId::from(device.signed_pre_key.key_id),
+                PublicKey::deserialize(&decode(&device.signed_pre_key.public_key, "signedPreKey")?)?,
+                signature(&device.signed_pre_key, "signedPreKey")?,
+                KyberPreKeyId::from(device.pq_pre_key.key_id),
+                kem::PublicKey::deserialize(&decode(&device.pq_pre_key.public_key, "pqPreKey")?)?,
+                signature(&device.pq_pre_key, "pqPreKey")?,
+                identity,
+            )?)
+        })
+        .collect()
+}
+
+pub struct Outgoing {
+    store: Arc<Store>,
+    protocol: ProtocolStore,
+    aci: Aci,
+    device_id: DeviceId,
+    profile_key: Vec<u8>,
+}
+
+/// What to send to one account's devices.
+enum Payload<'a> {
+    Message(&'a [u8]),
+    SyncToOurDevices(&'a [u8]),
+}
+
+impl Outgoing {
+    pub fn new(store: Arc<Store>, protocol: ProtocolStore, account: &Account) -> Self {
+        Self {
+            store,
+            protocol,
+            aci: Aci::parse_from_service_id_string(&account.aci).expect("stored ACI is valid"),
+            device_id: DeviceId::try_from(account.device_id).expect("valid device id"),
+            profile_key: account.profile_key.clone(),
+        }
+    }
+
+    fn local_address(&self) -> ProtocolAddress {
+        ProtocolAddress::new(self.aci.service_id_string(), self.device_id)
+    }
+
+    /// Stores the message as sending; `send_text` then delivers it.
+    pub fn prepare_text(&self, conversation_id: &str, body: &str) -> Result<Message> {
+        let sent_at = now_millis();
+        self.store
+            .insert_message(&NewMessage {
+                conversation_id,
+                author: &self.aci.service_id_string(),
+                author_device: self.device_id.into(),
+                sent_at,
+                received_at: sent_at,
+                outgoing: true,
+                body,
+                status: MessageStatus::Sending,
+            })?
+            .ok_or(SendError::Server("duplicate message timestamp".into()))
+    }
+
+    pub async fn send_text(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        message: &Message,
+    ) -> Result<()> {
+        let destination = ServiceId::parse_from_service_id_string(&message.conversation_id)
+            .ok_or(SendError::BadRecipient)?;
+        let data = proto::DataMessage {
+            body: Some(message.body.clone()),
+            timestamp: Some(message.sent_at),
+            profile_key: Some(self.profile_key.clone()),
+            ..Default::default()
+        };
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(data.clone())),
+            ..Default::default()
+        };
+        self.send_to(chat, destination, message.sent_at, Payload::Message(&pad(&content)))
+            .await?;
+
+        let transcript = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::Sent(proto::sync_message::Sent {
+                    destination_service_id: Some(destination.service_id_string()),
+                    timestamp: Some(message.sent_at),
+                    message: Some(data),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        if let Err(error) = self
+            .send_to(
+                chat,
+                self.aci.into(),
+                message.sent_at,
+                Payload::SyncToOurDevices(&pad(&transcript)),
+            )
+            .await
+        {
+            // The recipient has the message; only our other devices miss it.
+            log::warn!("failed to sync sent message to our devices: {error}");
+        }
+        Ok(())
+    }
+
+    async fn send_to(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+        timestamp: u64,
+        payload: Payload<'_>,
+    ) -> Result<()> {
+        let (plaintext, sync) = match payload {
+            Payload::Message(plaintext) => (plaintext, false),
+            Payload::SyncToOurDevices(plaintext) => (plaintext, true),
+        };
+        let name = destination.service_id_string();
+        for _ in 0..MAX_ATTEMPTS {
+            let mut devices = self.store.session_devices(IdentityKind::Aci, &name)?;
+            if sync {
+                devices.retain(|&device| device != u32::from(self.device_id));
+            }
+            if devices.is_empty() {
+                self.fetch_sessions(chat, destination, None).await?;
+                devices = self.store.session_devices(IdentityKind::Aci, &name)?;
+                if sync {
+                    devices.retain(|&device| device != u32::from(self.device_id));
+                    if devices.is_empty() {
+                        return Ok(());
+                    }
+                }
+                if devices.is_empty() {
+                    return Err(SendError::Unregistered);
+                }
+            }
+
+            let encrypted = self.encrypt(&name, &devices, plaintext).await?;
+            let messages: Vec<_> = encrypted
+                .iter()
+                .map(|(device_id, registration_id, contents)| SingleOutboundUnsealedMessage {
+                    device_id: *device_id,
+                    registration_id: *registration_id,
+                    contents,
+                })
+                .collect();
+            let timestamp = Timestamp::from_epoch_millis(timestamp);
+            let mismatch = if sync {
+                match chat
+                    .as_typed(|chat| chat.send_sync_message(timestamp, &messages, true))
+                    .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(RequestError::Other(mismatch)) => mismatch,
+                    Err(error) => return Err(SendError::Server(format!("{error:?}"))),
+                }
+            } else {
+                match chat
+                    .as_typed(|chat| {
+                        chat.send_message(destination, timestamp, &messages, false, true)
+                    })
+                    .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(RequestError::Other(UnsealedSendFailure::ServiceIdNotFound)) => {
+                        return Err(SendError::Unregistered);
+                    }
+                    Err(RequestError::Other(UnsealedSendFailure::MismatchedDevices(mismatch))) => {
+                        mismatch
+                    }
+                    Err(error) => return Err(SendError::Server(error.to_string())),
+                }
+            };
+            self.handle_mismatch(chat, destination, mismatch).await?;
+        }
+        Err(SendError::TooManyRetries)
+    }
+
+    async fn handle_mismatch(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+        mismatch: MismatchedDeviceError,
+    ) -> Result<()> {
+        let name = destination.service_id_string();
+        let stale: Vec<u32> = mismatch
+            .extra_devices
+            .iter()
+            .chain(&mismatch.stale_devices)
+            .map(|&device| device.into())
+            .collect();
+        self.store.delete_sessions(IdentityKind::Aci, &name, &stale)?;
+        for device in mismatch.missing_devices.into_iter().chain(mismatch.stale_devices) {
+            self.fetch_sessions(chat, destination, Some(device)).await?;
+        }
+        Ok(())
+    }
+
+    /// Fetches pre-keys for one or all devices and starts sessions with them.
+    async fn fetch_sessions(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+        device: Option<DeviceId>,
+    ) -> Result<()> {
+        let path = format!(
+            "/v2/keys/{}/{}",
+            destination.service_id_string(),
+            device.map_or("*".to_owned(), |device| u32::from(device).to_string()),
+        );
+        let request = Request {
+            method: Method::GET,
+            path: path.parse().expect("valid path"),
+            headers: HeaderMap::new(),
+            body: None,
+        };
+        let response = chat
+            .send(request, REQUEST_TIMEOUT)
+            .await
+            .map_err(|error| SendError::Server(error.to_string()))?;
+        if response.status == http::StatusCode::NOT_FOUND {
+            return Err(SendError::Unregistered);
+        }
+        if !response.status.is_success() {
+            return Err(SendError::Server(format!("keys: {}", response.status)));
+        }
+        let keys: ServerKeys = serde_json::from_slice(response.body.as_deref().unwrap_or_default())
+            .map_err(|error| SendError::Server(error.to_string()))?;
+        let bundles = parse_bundles(keys)?;
+
+        let mut protocol = self.protocol.clone();
+        let local = self.local_address();
+        let name = destination.service_id_string();
+        let own_device = self.device_id;
+        let is_us = destination == ServiceId::from(self.aci);
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(async {
+                for bundle in bundles {
+                    let device = bundle.device_id()?;
+                    if is_us && device == own_device {
+                        continue;
+                    }
+                    let address = ProtocolAddress::new(name.clone(), device);
+                    process_prekey_bundle(
+                        &address,
+                        &local,
+                        &mut protocol.clone(),
+                        &mut protocol,
+                        &bundle,
+                        SystemTime::now(),
+                        &mut rand::rng(),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+        .expect("session setup does not panic")
+    }
+
+    async fn encrypt(
+        &self,
+        name: &str,
+        devices: &[u32],
+        plaintext: &[u8],
+    ) -> Result<Vec<(DeviceId, u32, CiphertextMessage)>> {
+        let mut protocol = self.protocol.clone();
+        let local = self.local_address();
+        let name = name.to_owned();
+        let devices = devices.to_vec();
+        let plaintext = plaintext.to_vec();
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(async {
+                let mut result = Vec::with_capacity(devices.len());
+                for device in devices {
+                    let device = DeviceId::try_from(device).map_err(|_| SendError::BadRecipient)?;
+                    let address = ProtocolAddress::new(name.clone(), device);
+                    let registration_id = protocol
+                        .load_session(&address)
+                        .await?
+                        .ok_or(SendError::BadRecipient)?
+                        .remote_registration_id()?;
+                    let message = message_encrypt(
+                        &plaintext,
+                        &address,
+                        &local,
+                        &mut protocol.clone(),
+                        &mut protocol,
+                        SystemTime::now(),
+                        &mut rand::rng(),
+                    )
+                    .await?;
+                    result.push((device, registration_id, message));
+                }
+                Ok(result)
+            })
+        })
+        .await
+        .expect("encryption does not panic")
+    }
+
+    pub fn finish(&self, message: &Message, status: MessageStatus) -> Result<Message> {
+        self.store.set_message_status(message.id, status)?;
+        Ok(Message {
+            status,
+            ..message.clone()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use libsignal_protocol::{
+        GenericSignedPreKey as _, IdentityKeyPair, InMemSignalProtocolStore,
+        KyberPreKeyStore as _, PreKeySignalMessage, SignedPreKeyStore as _,
+        message_decrypt_prekey,
+    };
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+
+    use super::*;
+    use crate::account;
+
+    fn unpadded(bytes: &[u8]) -> String {
+        BASE64.encode(bytes).trim_end_matches('=').to_owned()
+    }
+
+    #[test]
+    fn encrypts_for_bundle_from_server_json() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        let bob_identity = IdentityKeyPair::generate(&mut rand::rng());
+        let bob_aci = Aci::from(uuid::Uuid::from_bytes(rand::random()));
+        let mut bob = InMemSignalProtocolStore::new(bob_identity, 77).unwrap();
+        let signed = account::generate_signed_prekey(&bob_identity).unwrap();
+        let kyber = account::generate_last_resort_kyber_prekey(&bob_identity).unwrap();
+        futures::executor::block_on(async {
+            bob.save_signed_pre_key(signed.id().unwrap(), &signed).await.unwrap();
+            bob.save_kyber_pre_key(kyber.id().unwrap(), &kyber).await.unwrap();
+        });
+        let json = serde_json::json!({
+            "identityKey": unpadded(&bob_identity.identity_key().serialize()),
+            "devices": [{
+                "deviceId": 3,
+                "registrationId": 77,
+                "signedPreKey": {
+                    "keyId": u32::from(signed.id().unwrap()),
+                    "publicKey": unpadded(&signed.public_key().unwrap().serialize()),
+                    "signature": unpadded(&signed.signature().unwrap()),
+                },
+                "pqPreKey": {
+                    "keyId": u32::from(kyber.id().unwrap()),
+                    "publicKey": unpadded(&kyber.public_key().unwrap().serialize()),
+                    "signature": unpadded(&kyber.signature().unwrap()),
+                },
+            }],
+        });
+        let bundles = parse_bundles(serde_json::from_value(json).unwrap()).unwrap();
+        assert_eq!(bundles.len(), 1);
+
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let our_identity = IdentityKeyPair::generate(&mut rand::rng());
+        let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, our_identity, 1234);
+        let mut account = crate::account::tests::sample(&our_identity);
+        account.device_id = 2;
+        let outgoing = Outgoing::new(store.clone(), protocol.clone(), &account);
+        let bob_address = ProtocolAddress::new(
+            bob_aci.service_id_string(),
+            DeviceId::try_from(3u32).unwrap(),
+        );
+        futures::executor::block_on(process_prekey_bundle(
+            &bob_address,
+            &outgoing.local_address(),
+            &mut protocol.clone(),
+            &mut protocol.clone(),
+            &bundles[0],
+            SystemTime::now(),
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        assert_eq!(
+            store.session_devices(IdentityKind::Aci, &bob_aci.service_id_string()).unwrap(),
+            [3]
+        );
+
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some("hi bob".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let padded = pad(&content);
+        assert_eq!(padded.len() % PADDING_BLOCK, 0);
+        let encrypted = runtime
+            .block_on(outgoing.encrypt(&bob_aci.service_id_string(), &[3], &padded))
+            .unwrap();
+        let (device, registration_id, message) = &encrypted[0];
+        assert_eq!((u32::from(*device), *registration_id), (3, 77));
+        let CiphertextMessage::PreKeySignalMessage(message) = message else {
+            panic!("first message starts the session");
+        };
+
+        let decrypted = futures::executor::block_on(message_decrypt_prekey(
+            &PreKeySignalMessage::try_from(message.serialized()).unwrap(),
+            &outgoing.local_address(),
+            &bob_address,
+            &mut bob.session_store,
+            &mut bob.identity_store,
+            &mut bob.pre_key_store,
+            &bob.signed_pre_key_store,
+            &mut bob.kyber_pre_key_store,
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        let unpadded = &decrypted[..decrypted.iter().rposition(|&byte| byte == 0x80).unwrap()];
+        assert_eq!(proto::Content::decode(unpadded).unwrap(), content);
+    }
+}

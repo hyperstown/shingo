@@ -1,0 +1,30 @@
+[submodule "cmake"]
+	path = cmake
+	url = https://github.com/desktop-app/cmake_helpers.git
+[submodule "Shingo/codegen"]
+	path = Shingo/codegen
+	url = https://github.com/desktop-app/codegen.git
+[submodule "Shingo/lib_base"]
+	path = Shingo/lib_base
+	url = https://github.com/desktop-app/lib_base.git
+[submodule "Shingo/lib_crl"]
+	path = Shingo/lib_crl
+	url = https://github.com/desktop-app/lib_crl.git
+[submodule "Shingo/lib_rpl"]
+	path = Shingo/lib_rpl
+	url = https://github.com/desktop-app/lib_rpl.git
+[submodule "Shingo/lib_ui"]
+	path = Shingo/lib_ui
+	url = https://github.com/desktop-app/lib_ui.git
+[submodule "Shingo/lib_qr"]
+	path = Shingo/lib_qr
+	url = https://github.com/desktop-app/lib_qr.git
+[submodule "Shingo/ThirdParty/QR"]
+	path = Shingo/ThirdParty/QR
+	url = https://github.com/nayuki/QR-Code-generator
+[submodule "Shingo/ThirdParty/TooManyCooks"]
+	path = Shingo/ThirdParty/TooManyCooks
+	url = https://github.com/tzcnt/TooManyCooks.git
+[submodule "Shingo/ThirdParty/xdg-desktop-portal"]
+	path = Shingo/ThirdParty/xdg-desktop-portal
+	url = https://github.com/flatpak/xdg-desktop-portal.git

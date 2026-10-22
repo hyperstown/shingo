@@ -1,0 +1,97 @@
+// This file is part of Shingo, a native Signal client.
+#pragma once
+
+#include "base/weak_ptr.h"
+#include "data/data_types.h"
+
+class QCborMap;
+struct ShingoCore;
+
+namespace Core {
+
+enum class State {
+	Starting,
+	NeedsLinking,
+	Linked,
+};
+
+struct AccountInfo {
+	QString aci;
+	QString number;
+	int deviceId = 0;
+	QString deviceName;
+};
+
+struct SelfProfile {
+	QString name;
+	QString number;
+	QImage avatar;
+};
+
+struct LinkFailure {
+	bool expired = false;
+	QString reason;
+};
+
+// Owns the Rust core. Commands are sent as CBOR maps; events come back on
+// the main thread and are fanned out into typed rpl streams.
+class Service final : public base::has_weak_ptr {
+public:
+	explicit Service(const QString &dataPath);
+	~Service();
+
+	[[nodiscard]] bool valid() const;
+
+	[[nodiscard]] State state() const;
+	[[nodiscard]] rpl::producer<State> stateValue() const;
+	[[nodiscard]] const AccountInfo &account() const;
+	[[nodiscard]] const SelfProfile &selfProfile() const;
+	[[nodiscard]] rpl::producer<> selfProfileChanges() const;
+
+	void startLinking(const QString &deviceName);
+	void cancelLinking();
+	[[nodiscard]] rpl::producer<QString> linkUrls() const;
+	[[nodiscard]] rpl::producer<LinkFailure> linkFailures() const;
+
+	[[nodiscard]] rpl::producer<Data::ConnectionState> connectionStateValue() const;
+
+	void loadConversations();
+	void loadMessages(
+		const QString &conversationId,
+		std::optional<int64> beforeId,
+		int limit);
+	void markRead(const QString &conversationId);
+	void sendText(const QString &conversationId, const QString &body);
+
+	[[nodiscard]] auto conversationsLoaded() const
+		-> rpl::producer<std::vector<Data::Conversation>>;
+	[[nodiscard]] rpl::producer<Data::Conversation> conversationUpdates() const;
+	[[nodiscard]] rpl::producer<Data::MessagesSlice> messagesLoaded() const;
+	[[nodiscard]] rpl::producer<Data::Message> messageAdded() const;
+	[[nodiscard]] rpl::producer<Data::Message> messageUpdated() const;
+
+private:
+	static void Wake(void *context);
+
+	void processEvents();
+	void handleEvent(const QCborMap &event);
+	void send(const QCborMap &command);
+
+	ShingoCore *_core = nullptr;
+	rpl::variable<State> _state = State::Starting;
+	AccountInfo _account;
+	SelfProfile _selfProfile;
+	rpl::event_stream<> _selfProfileChanges;
+	rpl::event_stream<QString> _linkUrls;
+	rpl::event_stream<LinkFailure> _linkFailures;
+	rpl::variable<Data::ConnectionState> _connectionState
+		= Data::ConnectionState::Offline;
+	rpl::event_stream<std::vector<Data::Conversation>> _conversationsLoaded;
+	rpl::event_stream<Data::Conversation> _conversationUpdates;
+	rpl::event_stream<Data::MessagesSlice> _messagesLoaded;
+	rpl::event_stream<Data::Message> _messageAdded;
+	rpl::event_stream<Data::Message> _messageUpdated;
+
+};
+
+} // namespace Core

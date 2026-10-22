@@ -1,0 +1,45 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's dialogs.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+dialogsWidth: 320px;
+dialogsHeaderHeight: 54px;
+dialogsHeaderTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(15px semibold);
+	}
+}
+dialogsHeaderStatus: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+}
+dialogsHeaderPadding: margins(6px, 0px, 16px, 0px);
+dialogsMenuToggleLeft: 8px;
+dialogsHeaderStatusSkip: 8px;
+
+dialogsRowHeight: 62px;
+dialogsPadding: margins(10px, 8px, 10px, 8px);
+dialogsPhotoSize: 46px;
+dialogsNameLeft: 68px;
+dialogsNameTop: 10px;
+dialogsTextTop: 34px;
+dialogsNameFont: semiboldFont;
+dialogsTextFont: normalFont;
+dialogsDateFont: font(13px);
+dialogsDateSkip: 5px;
+dialogsUnreadFont: font(12px bold);
+dialogsUnreadHeight: 19px;
+dialogsUnreadPadding: 5px;
+dialogsUnreadTop: 33px;
+dialogsRipple: RippleAnimation(defaultRippleAnimation) {
+	color: dialogsRippleBg;
+}
+
+dialogsEmpty: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	align: align(center);
+	minWidth: 240px;
+}
+dialogsEmptyTop: 120px;

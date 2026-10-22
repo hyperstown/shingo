@@ -1,0 +1,431 @@
+//! Our account: identities, credentials and registering as a linked device.
+//! Mirrors `createAccount` in Signal-Desktop's `ts/textsecure/AccountManager.preload.ts`.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use http::{HeaderMap, Method};
+use libsignal_core::{Aci, Pni};
+use libsignal_protocol::{
+    GenericSignedPreKey as _, IdentityKeyPair, KeyPair, KyberPreKeyId, KyberPreKeyRecord,
+    PrivateKey, SignedPreKeyId, SignedPreKeyRecord, Timestamp, kem,
+};
+use rand::Rng as _;
+use serde::{Deserialize, Serialize};
+
+use crate::crypto;
+use crate::net::{self, NetError, Network};
+use crate::proto;
+use crate::store::{IdentityKind, Store, StoreError};
+
+const ACCOUNT_ITEM: &str = "account";
+
+#[derive(Debug, thiserror::Error)]
+pub enum LinkError {
+    #[error("provisioning message is missing {0}")]
+    Missing(&'static str),
+    #[error("provisioning message has a bad {0}")]
+    Invalid(&'static str),
+    #[error(transparent)]
+    Crypto(#[from] crypto::CryptoError),
+    #[error(transparent)]
+    Protocol(#[from] libsignal_protocol::SignalProtocolError),
+    #[error(transparent)]
+    Curve(#[from] libsignal_core::curve::CurveError),
+    #[error(transparent)]
+    Net(#[from] NetError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+mod base64_bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD.decode(text).map_err(serde::de::Error::custom)
+    }
+
+    pub mod option {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(
+            bytes: &Option<Vec<u8>>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match bytes {
+                Some(bytes) => super::serialize(bytes, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Vec<u8>>, D::Error> {
+            Option::<String>::deserialize(deserializer)?
+                .map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
+                .transpose()
+        }
+    }
+}
+
+/// Everything we need to act as our account, persisted as one item.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub aci: String,
+    pub pni: Option<String>,
+    pub number: Option<String>,
+    pub device_id: u32,
+    pub device_name: String,
+    pub password: String,
+    pub registration_id: u32,
+    pub pni_registration_id: Option<u32>,
+    #[serde(with = "base64_bytes")]
+    pub aci_identity: Vec<u8>,
+    #[serde(with = "base64_bytes::option", default)]
+    pub pni_identity: Option<Vec<u8>>,
+    #[serde(with = "base64_bytes")]
+    pub profile_key: Vec<u8>,
+    #[serde(with = "base64_bytes::option", default)]
+    pub master_key: Option<Vec<u8>>,
+    pub account_entropy_pool: Option<String>,
+    #[serde(with = "base64_bytes::option", default)]
+    pub media_root_backup_key: Option<Vec<u8>>,
+    #[serde(with = "base64_bytes::option", default)]
+    pub auth_credential_salt: Option<Vec<u8>>,
+    pub read_receipts: bool,
+}
+
+impl Account {
+    pub fn load(store: &Store) -> Result<Option<Self>, StoreError> {
+        store.item(ACCOUNT_ITEM)
+    }
+
+    pub fn save(&self, store: &Store) -> Result<(), StoreError> {
+        store.put_item(ACCOUNT_ITEM, self)
+    }
+
+    /// The HTTP username: our ACI, plus the device ID for linked devices.
+    pub fn username(&self) -> String {
+        format!("{}.{}", self.aci, self.device_id)
+    }
+}
+
+/// Key IDs are 24-bit and start at a random point, like the official apps.
+fn random_key_id() -> u32 {
+    rand::rng().random_range(1..0x00FF_FFFF)
+}
+
+fn now() -> Timestamp {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_millis();
+    Timestamp::from_epoch_millis(millis.try_into().expect("timestamp fits"))
+}
+
+pub(crate) fn generate_signed_prekey(identity: &IdentityKeyPair) -> Result<SignedPreKeyRecord, LinkError> {
+    let mut rng = rand::rng();
+    let key_pair = KeyPair::generate(&mut rng);
+    let signature = identity
+        .private_key()
+        .calculate_signature(&key_pair.public_key.serialize(), &mut rng)?;
+    Ok(SignedPreKeyRecord::new(
+        SignedPreKeyId::from(random_key_id()),
+        now(),
+        &key_pair,
+        &signature,
+    ))
+}
+
+pub(crate) fn generate_last_resort_kyber_prekey(
+    identity: &IdentityKeyPair,
+) -> Result<KyberPreKeyRecord, LinkError> {
+    Ok(KyberPreKeyRecord::generate(
+        kem::KeyType::Kyber1024,
+        KyberPreKeyId::from(random_key_id()),
+        identity.private_key(),
+    )?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadSignedPreKey {
+    key_id: u32,
+    public_key: String,
+    signature: String,
+}
+
+impl UploadSignedPreKey {
+    fn signed(record: &SignedPreKeyRecord) -> Result<Self, LinkError> {
+        Ok(Self {
+            key_id: record.id()?.into(),
+            public_key: BASE64.encode(record.public_key()?.serialize()),
+            signature: BASE64.encode(record.signature()?),
+        })
+    }
+
+    fn kyber(record: &KyberPreKeyRecord) -> Result<Self, LinkError> {
+        Ok(Self {
+            key_id: record.id()?.into(),
+            public_key: BASE64.encode(record.public_key()?.serialize()),
+            signature: BASE64.encode(record.signature()?),
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Capabilities {
+    attachment_backfill: bool,
+    spqr: bool,
+    username_change_sync_message: bool,
+    optional_phone_number: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountAttributes {
+    fetches_messages: bool,
+    name: String,
+    registration_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pni_registration_id: Option<u32>,
+    capabilities: Capabilities,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDeviceRequest {
+    verification_code: String,
+    account_attributes: AccountAttributes,
+    aci_signed_pre_key: UploadSignedPreKey,
+    aci_pq_last_resort_pre_key: UploadSignedPreKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pni_signed_pre_key: Option<UploadSignedPreKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pni_pq_last_resort_pre_key: Option<UploadSignedPreKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDeviceResponse {
+    uuid: String,
+    pni: Option<String>,
+    device_id: Option<u32>,
+}
+
+fn identity_from_private(bytes: &[u8]) -> Result<IdentityKeyPair, LinkError> {
+    let private = PrivateKey::deserialize(bytes)?;
+    Ok(IdentityKeyPair::try_from(private)?)
+}
+
+fn non_empty(bytes: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    bytes.filter(|bytes| !bytes.is_empty())
+}
+
+/// Registers this device with the account that provisioned us and stores
+/// the resulting credentials and keys.
+pub async fn link_device(
+    network: &Network,
+    store: &Store,
+    message: proto::ProvisionMessage,
+    device_name: &str,
+) -> Result<Account, LinkError> {
+    let aci = match message.aci_binary.as_deref() {
+        Some(bytes) if !bytes.is_empty() => Aci::from_uuid_bytes(
+            bytes.try_into().map_err(|_| LinkError::Invalid("aci"))?,
+        ),
+        _ => Aci::parse_from_service_id_string(
+            message.aci.as_deref().ok_or(LinkError::Missing("aci"))?,
+        )
+        .ok_or(LinkError::Invalid("aci"))?,
+    };
+    let pni = match message.pni_binary.as_deref() {
+        Some(bytes) if !bytes.is_empty() => Some(Pni::from_uuid_bytes(
+            bytes.try_into().map_err(|_| LinkError::Invalid("pni"))?,
+        )),
+        _ => message
+            .pni
+            .as_deref()
+            .filter(|pni| !pni.is_empty())
+            .map(|pni| uuid::Uuid::parse_str(pni).map(Pni::from))
+            .transpose()
+            .map_err(|_| LinkError::Invalid("pni"))?,
+    };
+    let provisioning_code = message
+        .provisioning_code
+        .clone()
+        .ok_or(LinkError::Missing("provisioning code"))?;
+    let profile_key = non_empty(message.profile_key.clone()).ok_or(LinkError::Missing("profile key"))?;
+    let master_key = non_empty(message.master_key.clone());
+    let account_entropy_pool = message.account_entropy_pool.clone().filter(|aep| !aep.is_empty());
+    if master_key.is_none() && account_entropy_pool.is_none() {
+        return Err(LinkError::Missing("master key"));
+    }
+
+    let aci_identity = identity_from_private(
+        message
+            .aci_identity_key_private
+            .as_deref()
+            .ok_or(LinkError::Missing("aci identity"))?,
+    )?;
+    let pni_identity = non_empty(message.pni_identity_key_private.clone())
+        .map(|bytes| identity_from_private(&bytes))
+        .transpose()?;
+    if pni.is_some() != pni_identity.is_some() {
+        return Err(LinkError::Invalid("pni identity"));
+    }
+
+    let (registration_id, pni_registration_id, password) = {
+        let mut rng = rand::rng();
+        let mut password = [0u8; 16];
+        rng.fill(&mut password);
+        let mut password = BASE64.encode(password);
+        password.truncate(password.len() - 2);
+        (
+            rng.random_range(1..16383),
+            pni.map(|_| rng.random_range(1..16383)),
+            password,
+        )
+    };
+
+    let aci_signed = generate_signed_prekey(&aci_identity)?;
+    let aci_kyber = generate_last_resort_kyber_prekey(&aci_identity)?;
+    let pni_keys = pni_identity
+        .as_ref()
+        .map(|identity| {
+            Ok::<_, LinkError>((
+                generate_signed_prekey(identity)?,
+                generate_last_resort_kyber_prekey(identity)?,
+            ))
+        })
+        .transpose()?;
+
+    let request = LinkDeviceRequest {
+        verification_code: provisioning_code,
+        account_attributes: AccountAttributes {
+            fetches_messages: true,
+            name: BASE64.encode(crypto::encrypt_device_name(
+                device_name,
+                aci_identity.public_key(),
+            )?),
+            registration_id,
+            pni_registration_id,
+            capabilities: Capabilities {
+                attachment_backfill: false,
+                spqr: true,
+                username_change_sync_message: true,
+                optional_phone_number: pni.is_none(),
+            },
+        },
+        aci_signed_pre_key: UploadSignedPreKey::signed(&aci_signed)?,
+        aci_pq_last_resort_pre_key: UploadSignedPreKey::kyber(&aci_kyber)?,
+        pni_signed_pre_key: pni_keys
+            .as_ref()
+            .map(|(signed, _)| UploadSignedPreKey::signed(signed))
+            .transpose()?,
+        pni_pq_last_resort_pre_key: pni_keys
+            .as_ref()
+            .map(|(_, kyber)| UploadSignedPreKey::kyber(kyber))
+            .transpose()?,
+    };
+
+    let aci_string = aci.service_id_string();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        net::basic_auth(&aci_string, &password),
+    );
+    let connection = network.unauthenticated().await?;
+    let response: Result<LinkDeviceResponse, NetError> =
+        net::send_json(&connection, Method::PUT, "/v1/devices/link", headers, &request).await;
+    use libsignal_bridge_types::net::chat::BridgeChatConnection as _;
+    connection.disconnect().await;
+    let response = response?;
+
+    if Aci::parse_from_service_id_string(&response.uuid) != Some(aci) {
+        return Err(LinkError::Invalid("aci in server response"));
+    }
+    if let (Some(ours), Some(theirs)) = (pni, response.pni.as_deref())
+        && uuid::Uuid::parse_str(theirs).ok().map(Pni::from) != Some(ours)
+    {
+        return Err(LinkError::Invalid("pni in server response"));
+    }
+
+    let account = Account {
+        aci: aci_string,
+        pni: pni.map(|pni| pni.service_id_string()),
+        number: message.number.clone().filter(|number| !number.is_empty()),
+        device_id: response.device_id.unwrap_or(1),
+        device_name: device_name.to_owned(),
+        password,
+        registration_id,
+        pni_registration_id,
+        aci_identity: aci_identity.serialize().into_vec(),
+        pni_identity: pni_identity.map(|identity| identity.serialize().into_vec()),
+        profile_key,
+        master_key,
+        account_entropy_pool,
+        media_root_backup_key: non_empty(message.media_root_backup_key.clone()),
+        auth_credential_salt: non_empty(message.auth_credential_salt.clone()),
+        read_receipts: message.read_receipts.unwrap_or(false),
+    };
+
+    store.clear()?;
+    store.save_signed_prekey(IdentityKind::Aci, &aci_signed)?;
+    store.save_kyber_prekey(IdentityKind::Aci, &aci_kyber, true)?;
+    if let Some((signed, kyber)) = &pni_keys {
+        store.save_signed_prekey(IdentityKind::Pni, signed)?;
+        store.save_kyber_prekey(IdentityKind::Pni, kyber, true)?;
+    }
+    account.save(store)?;
+    log::info!("linked as device {}", account.device_id);
+    Ok(account)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn sample(identity: &IdentityKeyPair) -> Account {
+        Account {
+            aci: Aci::from(uuid::Uuid::from_bytes(rand::random())).service_id_string(),
+            pni: None,
+            number: None,
+            device_id: 2,
+            device_name: "test".into(),
+            password: "password".into(),
+            registration_id: 1234,
+            pni_registration_id: None,
+            aci_identity: identity.serialize().into_vec(),
+            pni_identity: None,
+            profile_key: vec![0; 32],
+            master_key: None,
+            account_entropy_pool: None,
+            media_root_backup_key: None,
+            auth_credential_salt: None,
+            read_receipts: false,
+        }
+    }
+
+    #[test]
+    fn account_survives_storage() {
+        let store = Store::open_in_memory().unwrap();
+        let identity = IdentityKeyPair::generate(&mut rand::rng());
+        let mut account = sample(&identity);
+        account.master_key = Some(vec![1; 32]);
+        account.save(&store).unwrap();
+        let loaded = Account::load(&store).unwrap().unwrap();
+        assert_eq!(loaded.aci, account.aci);
+        assert_eq!(loaded.aci_identity, account.aci_identity);
+        assert_eq!(loaded.master_key, account.master_key);
+        assert_eq!(loaded.pni_identity, None);
+        assert_eq!(loaded.username(), format!("{}.2", account.aci));
+    }
+}

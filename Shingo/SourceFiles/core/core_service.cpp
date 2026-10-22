@@ -1,0 +1,276 @@
+// This file is part of Shingo, a native Signal client.
+#include "core/core_service.h"
+
+#include "core/core_api.h"
+
+#include <QtCore/QCborArray>
+#include <QtCore/QCborMap>
+#include <QtCore/QCborValue>
+
+namespace Core {
+namespace {
+
+[[nodiscard]] Data::ConnectionState ParseConnectionState(const QString &state) {
+	using State = Data::ConnectionState;
+	return (state == u"connecting"_q)
+		? State::Connecting
+		: (state == u"updating"_q)
+		? State::Updating
+		: (state == u"online"_q)
+		? State::Online
+		: State::Offline;
+}
+
+[[nodiscard]] Data::MessageStatus ParseMessageStatus(const QString &status) {
+	using Status = Data::MessageStatus;
+	return (status == u"sending"_q)
+		? Status::Sending
+		: (status == u"failed"_q)
+		? Status::Failed
+		: (status == u"delivered"_q)
+		? Status::Delivered
+		: (status == u"read"_q)
+		? Status::Read
+		: Status::Sent;
+}
+
+[[nodiscard]] Data::Conversation ParseConversation(const QCborMap &map) {
+	return {
+		.id = map[u"id"_q].toString(),
+		.group = (map[u"kind"_q].toString() == u"group"_q),
+		.title = map[u"title"_q].toString(),
+		.lastActivity = uint64(map[u"last_activity"_q].toInteger()),
+		.unread = int(map[u"unread"_q].toInteger()),
+		.preview = map[u"preview"_q].toString(),
+	};
+}
+
+[[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
+	return {
+		.id = map[u"id"_q].toInteger(),
+		.conversationId = map[u"conversation_id"_q].toString(),
+		.author = map[u"author"_q].toString(),
+		.outgoing = map[u"outgoing"_q].toBool(),
+		.sentAt = uint64(map[u"sent_at"_q].toInteger()),
+		.body = map[u"body"_q].toString(),
+		.status = ParseMessageStatus(map[u"status"_q].toString()),
+	};
+}
+
+[[nodiscard]] std::vector<Data::Message> ParseMessages(const QCborArray &list) {
+	auto result = std::vector<Data::Message>();
+	result.reserve(list.size());
+	for (const auto &message : list) {
+		result.push_back(ParseMessage(message.toMap()));
+	}
+	return result;
+}
+
+[[nodiscard]] AccountInfo ParseAccount(const QCborMap &map) {
+	return {
+		.aci = map[u"aci"_q].toString(),
+		.number = map[u"number"_q].toString(),
+		.deviceId = int(map[u"device_id"_q].toInteger()),
+		.deviceName = map[u"device_name"_q].toString(),
+	};
+}
+
+} // namespace
+
+Service::Service(const QString &dataPath) {
+	const auto path = dataPath.toUtf8();
+	_core = shingo_core_new(
+		reinterpret_cast<const uint8_t*>(path.constData()),
+		path.size(),
+		&Service::Wake,
+		this);
+}
+
+Service::~Service() {
+	// Joins the core threads, so Wake() is never called after this.
+	shingo_core_free(base::take(_core));
+}
+
+bool Service::valid() const {
+	return _core != nullptr;
+}
+
+void Service::Wake(void *context) {
+	const auto service = static_cast<Service*>(context);
+	crl::on_main(service, [=] {
+		service->processEvents();
+	});
+}
+
+void Service::processEvents() {
+	if (!_core) {
+		return;
+	}
+	const auto buffer = shingo_core_take_events(_core);
+	const auto events = QCborValue::fromCbor(QByteArray::fromRawData(
+		reinterpret_cast<const char*>(buffer.data),
+		qsizetype(buffer.len))).toArray();
+	for (const auto &event : events) {
+		handleEvent(event.toMap());
+	}
+	shingo_buffer_free(buffer);
+}
+
+void Service::handleEvent(const QCborMap &event) {
+	const auto type = event[u"type"_q].toString();
+	if (type == u"needs_linking"_q) {
+		_state = State::NeedsLinking;
+	} else if (type == u"link_url"_q) {
+		_linkUrls.fire(event[u"url"_q].toString());
+	} else if (type == u"link_failed"_q) {
+		_linkFailures.fire({
+			.expired = event[u"expired"_q].toBool(),
+			.reason = event[u"reason"_q].toString(),
+		});
+	} else if (type == u"linked"_q) {
+		_account = ParseAccount(event[u"account"_q].toMap());
+		_state = State::Linked;
+	} else if (type == u"self_profile"_q) {
+		_selfProfile = SelfProfile{
+			.name = event[u"name"_q].toString(),
+			.number = event[u"number"_q].toString(),
+			.avatar = QImage::fromData(event[u"avatar"_q].toByteArray()),
+		};
+		_selfProfileChanges.fire({});
+	} else if (type == u"connection_state"_q) {
+		_connectionState = ParseConnectionState(event[u"state"_q].toString());
+	} else if (type == u"conversations"_q) {
+		auto list = std::vector<Data::Conversation>();
+		for (const auto &item : event[u"conversations"_q].toArray()) {
+			list.push_back(ParseConversation(item.toMap()));
+		}
+		_conversationsLoaded.fire(std::move(list));
+	} else if (type == u"conversation_updated"_q) {
+		_conversationUpdates.fire(
+			ParseConversation(event[u"conversation"_q].toMap()));
+	} else if (type == u"messages"_q) {
+		const auto before = event[u"before_id"_q];
+		_messagesLoaded.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.beforeId = before.isInteger()
+				? std::make_optional(before.toInteger())
+				: std::nullopt,
+			.messages = ParseMessages(event[u"messages"_q].toArray()),
+		});
+	} else if (type == u"message_added"_q) {
+		_messageAdded.fire(ParseMessage(event[u"message"_q].toMap()));
+	} else if (type == u"message_updated"_q) {
+		_messageUpdated.fire(ParseMessage(event[u"message"_q].toMap()));
+	} else if (type == u"send_failed"_q) {
+		qWarning()
+			<< "Send failed:"
+			<< event[u"reason"_q].toString();
+	} else {
+		qWarning() << "Unknown core event:" << type;
+	}
+}
+
+void Service::send(const QCborMap &command) {
+	const auto bytes = command.toCborValue().toCbor();
+	shingo_core_send(
+		_core,
+		reinterpret_cast<const uint8_t*>(bytes.constData()),
+		bytes.size());
+}
+
+State Service::state() const {
+	return _state.current();
+}
+
+rpl::producer<State> Service::stateValue() const {
+	return _state.value();
+}
+
+const AccountInfo &Service::account() const {
+	return _account;
+}
+
+const SelfProfile &Service::selfProfile() const {
+	return _selfProfile;
+}
+
+rpl::producer<> Service::selfProfileChanges() const {
+	return _selfProfileChanges.events();
+}
+
+void Service::startLinking(const QString &deviceName) {
+	send(QCborMap{
+		{ u"type"_q, u"start_linking"_q },
+		{ u"device_name"_q, deviceName },
+	});
+}
+
+void Service::cancelLinking() {
+	send(QCborMap{ { u"type"_q, u"cancel_linking"_q } });
+}
+
+rpl::producer<QString> Service::linkUrls() const {
+	return _linkUrls.events();
+}
+
+rpl::producer<LinkFailure> Service::linkFailures() const {
+	return _linkFailures.events();
+}
+
+rpl::producer<Data::ConnectionState> Service::connectionStateValue() const {
+	return _connectionState.value();
+}
+
+void Service::loadConversations() {
+	send(QCborMap{ { u"type"_q, u"load_conversations"_q } });
+}
+
+void Service::loadMessages(
+		const QString &conversationId,
+		std::optional<int64> beforeId,
+		int limit) {
+	send(QCborMap{
+		{ u"type"_q, u"load_messages"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"before_id"_q, beforeId ? QCborValue(*beforeId) : QCborValue(nullptr) },
+		{ u"limit"_q, limit },
+	});
+}
+
+void Service::markRead(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"mark_read"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::sendText(const QString &conversationId, const QString &body) {
+	send(QCborMap{
+		{ u"type"_q, u"send_text"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"body"_q, body },
+	});
+}
+
+auto Service::conversationsLoaded() const
+-> rpl::producer<std::vector<Data::Conversation>> {
+	return _conversationsLoaded.events();
+}
+
+rpl::producer<Data::Conversation> Service::conversationUpdates() const {
+	return _conversationUpdates.events();
+}
+
+rpl::producer<Data::MessagesSlice> Service::messagesLoaded() const {
+	return _messagesLoaded.events();
+}
+
+rpl::producer<Data::Message> Service::messageAdded() const {
+	return _messageAdded.events();
+}
+
+rpl::producer<Data::Message> Service::messageUpdated() const {
+	return _messageUpdated.events();
+}
+
+} // namespace Core

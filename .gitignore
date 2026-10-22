@@ -1,0 +1,7 @@
+/ref/
+/build/
+/out/
+target/
+*.user
+.cache/
+compile_commands.json

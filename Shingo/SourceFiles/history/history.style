@@ -1,0 +1,84 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's chat.style and chat_helpers.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+historyTopBarHeight: 54px;
+historyTopBarPadding: margins(16px, 8px, 16px, 8px);
+historyTopBarTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	style: semiboldTextStyle;
+}
+historyTopBarStatus: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+}
+historyTopBarStatusTop: 28px;
+
+msgTextStyle: TextStyle(defaultTextStyle) {
+	font: font(fsize);
+}
+msgMaxWidth: 430px;
+msgMinWidth: 160px;
+msgPadding: margins(11px, 8px, 11px, 8px);
+msgMargin: margins(16px, 6px, 56px, 2px);
+msgMarginAttached: 2px;
+msgRadiusLarge: 16px;
+msgRadiusSmall: 6px;
+msgShadow: 1px;
+msgDateFont: font(13px);
+msgDateSpace: 12px;
+msgDateBottom: 5px;
+msgStatusSkip: 3px;
+msgSendingSize: 12px;
+msgSendingLine: 1px;
+
+historyPadding: margins(0px, 8px, 0px, 8px);
+historyLoadMoreThreshold: 400px;
+
+historySentIcon: icon {{ "history_sent", historyOutIconFg }};
+historyReceivedIcon: icon {{ "history_received", historyOutIconFg }};
+historyBubbleTailIn: icon {{ "bubble_tail", msgInBg }};
+historyBubbleTailOut: icon {{ "bubble_tail-flip_horizontal", msgOutBg }};
+historyBubbleTailInShadow: icon {{ "bubble_tail", msgInShadow }};
+historyBubbleTailOutShadow: icon {{ "bubble_tail-flip_horizontal", msgOutShadow }};
+
+msgServiceFont: font(13px semibold);
+msgServicePadding: margins(10px, 3px, 10px, 4px);
+msgServiceMargin: margins(10px, 10px, 10px, 4px);
+msgServiceRadius: 11px;
+
+historyComposeBorder: 1px;
+historyComposeField: InputField(defaultInputField) {
+	style: msgTextStyle;
+	textMargins: margins(0px, 0px, 0px, 0px);
+	textAlign: align(left);
+	textFg: historyComposeAreaFg;
+	textBg: historyComposeAreaBg;
+	heightMin: 36px;
+	heightMax: 224px;
+	placeholderFg: placeholderFg;
+	placeholderFgActive: placeholderFgActive;
+	placeholderFgError: placeholderFgActive;
+	placeholderMargins: margins(2px, 0px, 2px, 0px);
+	placeholderAlign: align(topleft);
+	placeholderScale: 0.;
+	placeholderFont: normalFont;
+	placeholderShift: -50px;
+	border: 0px;
+	borderActive: 0px;
+	duration: 100;
+}
+historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+historySend: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 46px;
+	icon: icon {{ "chat/input_send", historySendIconFg }};
+	iconOver: icon {{ "chat/input_send", historySendIconFgOver }};
+	iconPosition: point(10px, 11px);
+	rippleAreaPosition: point(3px, 4px);
+	rippleAreaSize: 38px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: lightButtonBgOver;
+	}
+}

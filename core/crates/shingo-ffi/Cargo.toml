@@ -1,0 +1,20 @@
+[package]
+name = "shingo-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A shared library rather than a static one: libsignal statically links
+# BoringSSL, whose symbols would clash with the system OpenSSL that Qt and
+# lib_base use. Inside a cdylib everything but our C API stays local.
+[lib]
+name = "shingocore"
+crate-type = ["cdylib"]
+
+[dependencies]
+shingo-core = { workspace = true }
+ciborium = { workspace = true }
+env_logger = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }

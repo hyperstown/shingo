@@ -1,0 +1,59 @@
+[package]
+name = "shingo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libsignal-core = { workspace = true }
+libsignal-protocol = { workspace = true }
+libsignal-net = { workspace = true }
+libsignal-net-chat = { workspace = true }
+libsignal-net-infra = { workspace = true }
+libsignal-bridge-types = { workspace = true }
+libsignal-account-keys = { workspace = true }
+signal-crypto = { workspace = true }
+zkgroup = { workspace = true }
+
+aes = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+boring = { workspace = true }
+bytes = { workspace = true }
+ctr = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+hkdf = { workspace = true }
+hmac = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+log = { workspace = true }
+prost = { workspace = true }
+rand = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_bytes = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-boring = { workspace = true }
+uuid = { workspace = true }
+
+[features]
+# Developer helpers, see examples/seed.rs.
+dev = []
+
+[[example]]
+name = "seed"
+required-features = ["dev"]
+
+[build-dependencies]
+prost-build = { workspace = true }
+
+[dev-dependencies]
+env_logger = { workspace = true }
