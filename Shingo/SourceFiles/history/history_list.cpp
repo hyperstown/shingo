@@ -3,8 +3,10 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "history/history_reactions.h"
 #include "history/history_seen_action.h"
 #include "ui/blurhash.h"
+#include "ui/emoji_config.h"
 #include "ui/format.h"
 #include "ui/painter.h"
 #include "ui/userpic.h"
@@ -116,6 +118,24 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 		+ st::msgNameFont->height
 		+ st::normalFont->height
 		+ padding.bottom();
+}
+
+[[nodiscard]] int EmojiSize() {
+	return Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio();
+}
+
+[[nodiscard]] int ReactionWidth(const Data::Reaction &reaction) {
+	const auto &padding = st::historyReactionPadding;
+	return padding.left()
+		+ EmojiSize()
+		+ st::historyReactionCountSkip
+		+ st::historyReactionFont->width(QString::number(reaction.reactors.size()))
+		+ padding.right();
+}
+
+[[nodiscard]] int ReactionHeight() {
+	const auto &padding = st::historyReactionPadding;
+	return padding.top() + EmojiSize() + padding.bottom();
 }
 
 [[nodiscard]] QString QuoteText(const Data::Quote &quote) {
@@ -389,7 +409,8 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	result.sticker = (message.attachments.size() == 1)
 		&& (message.attachments.front().kind == Data::AttachmentKind::Sticker)
 		&& message.body.isEmpty()
-		&& !message.quote;
+		&& !message.quote
+		&& message.reactions.empty();
 	if (message.deleted) {
 		result.text.setMarkedText(
 			st::msgTextStyle,
@@ -400,11 +421,14 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	if (message.edited) {
 		result.time = u"edited "_q + result.time;
 	}
-	auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
-	if (message.outgoing) {
-		skip += StatusWidth();
+	// With reactions the time goes next to them instead.
+	if (message.reactions.empty()) {
+		auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
+		if (message.outgoing) {
+			skip += StatusWidth();
+		}
+		result.text.updateSkipBlock(skip, st::msgDateFont->height);
 	}
-	result.text.updateSkipBlock(skip, st::msgDateFont->height);
 	return result;
 }
 
@@ -609,6 +633,21 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 			bubbleWidth,
 			std::min(st::historyPhotoBubbleMinWidth, bubbleMax));
 	}
+	const auto &reactions = element.data.reactions;
+	const auto dateOverlay = !hasText
+		&& !element.media.empty()
+		&& Visual(element.media.back().data);
+	const auto dateWidth = st::msgDateFont->width(element.time)
+		+ (element.data.outgoing ? StatusWidth() : 0);
+	if (!reactions.empty()) {
+		auto natural = dateOverlay ? 0 : (st::msgDateSpace + dateWidth);
+		for (const auto &reaction : reactions) {
+			natural += ReactionWidth(reaction) + st::historyReactionSkip;
+		}
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(natural, textMax) + padding.left() + padding.right());
+	}
 	const auto &quote = element.data.quote;
 	if (quote) {
 		const auto &quotePadding = st::historyQuotePadding;
@@ -687,6 +726,37 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 		y = padding.top() + st::msgDateFont->height + padding.bottom();
 	} else {
 		element.textTop = 0;
+	}
+
+	element.reactionRects.clear();
+	if (!reactions.empty()) {
+		// Pills flow in rows under the text or media; the time takes the
+		// end of the last row, or a line of its own.
+		const auto inner = bubbleWidth - padding.left() - padding.right();
+		const auto height = ReactionHeight();
+		auto top = hasText
+			? (y - padding.bottom() + st::historyReactionsTop)
+			: dateOverlay
+			? (y + padding.top())
+			: y;
+		auto x = 0;
+		for (const auto &reaction : reactions) {
+			const auto width = ReactionWidth(reaction);
+			if (x > 0 && x + width > inner) {
+				x = 0;
+				top += height + st::historyReactionSkip;
+			}
+			element.reactionRects.push_back(
+				QRect(padding.left() + x, top, width, height));
+			x += width + st::historyReactionSkip;
+		}
+		y = top + height + padding.bottom();
+		const auto dateFits = (x - st::historyReactionSkip
+			+ st::msgDateSpace
+			+ dateWidth) <= inner;
+		if (!dateOverlay && !dateFits) {
+			y += st::msgDateFont->height;
+		}
 	}
 
 	const auto left = element.data.outgoing
@@ -822,6 +892,11 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 	if (i->quoteRect.contains(local)) {
 		return { index, -1, true };
 	}
+	for (auto j = 0, count = int(i->reactionRects.size()); j != count; ++j) {
+		if (i->reactionRects[j].contains(local)) {
+			return { index, -1, false, j };
+		}
+	}
 	for (auto j = 0, count = int(i->media.size()); j != count; ++j) {
 		if (i->media[j].rect.contains(local)) {
 			return { index, j };
@@ -883,7 +958,7 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = hitTest(e->pos());
 	if (_over != over) {
 		_over = over;
-		setCursor((media(over) || over.quote)
+		setCursor((media(over) || over.quote || over.reaction >= 0)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -900,7 +975,10 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton || pressed != hitTest(e->pos())) {
 		return;
 	}
-	if (pressed.quote) {
+	if (pressed.reaction >= 0) {
+		const auto &message = _elements[pressed.element].data;
+		toggleReaction(message, message.reactions[pressed.reaction].emoji);
+	} else if (pressed.quote) {
 		const auto &quote = _elements[pressed.element].data.quote;
 		if (quote && quote->messageId) {
 			jumpTo(quote->messageId);
@@ -922,6 +1000,15 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		&& (message.status == Status::Failed
 			|| message.status == Status::Sending);
 	if (!message.deleted && !failed) {
+		const auto chosen = ranges::find(
+			message.reactions,
+			true,
+			&Data::Reaction::chosen);
+		_menu->addAction(CreateReactionsStrip(
+			_menu.get(),
+			(chosen != end(message.reactions)) ? chosen->emoji : QString(),
+			[=](const QString &emoji) { toggleReaction(message, emoji); }));
+		_menu->addSeparator(&st::historyMenuSeparator);
 		_menu->addAction(u"Reply"_q, [=] {
 			_replyRequests.fire_copy(message);
 		}, &st::historyMenuIconReply);
@@ -971,8 +1058,12 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		&& !message.deleted
 		&& !_session->isSelf(_conversationId);
 	const auto edited = message.edited && message.editedAt && !message.deleted;
-	if (seen || edited) {
+	const auto reactions = isGroup() && !message.reactions.empty();
+	if (seen || edited || reactions) {
 		_menu->addSeparator(&st::historyMenuSeparator);
+	}
+	if (reactions) {
+		_menu->addAction(CreateReactionsAction(_menu.get(), _session, message));
 	}
 	if (edited) {
 		_menu->addAction(CreateEditedAction(_menu.get(), message.editedAt));
@@ -1186,6 +1277,59 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 		st::normalFont->elided(QuoteText(quote), available));
 }
 
+void ListWidget::paintReactions(QPainter &p, const Element &element) const {
+	const auto outgoing = element.data.outgoing;
+	const auto &reactions = element.data.reactions;
+	const auto ratio = style::DevicePixelRatio();
+	const auto size = Ui::Emoji::GetSizeNormal();
+	const auto &padding = st::historyReactionPadding;
+	for (auto i = 0, count = int(element.reactionRects.size()); i != count; ++i) {
+		const auto &reaction = reactions[i];
+		const auto rect = element.reactionRects[i].translated(
+			element.bubble.topLeft());
+		auto background = (outgoing ? st::msgFileOutBg : st::msgFileInBg)->c;
+		if (!reaction.chosen) {
+			background.setAlphaF(st::historyReactionBgOpacity);
+		}
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(background);
+			p.drawRoundedRect(rect, rect.height() / 2., rect.height() / 2.);
+		}
+		const auto emojiTop = rect.y() + (rect.height() - size / ratio) / 2;
+		if (const auto emoji = Ui::Emoji::Find(reaction.emoji)) {
+			Ui::Emoji::Draw(p, emoji, size, rect.x() + padding.left(), emojiTop);
+		}
+		const auto &font = st::historyReactionFont;
+		p.setFont(font);
+		p.setPen(reaction.chosen
+			? (outgoing ? st::historyFileOutIconFg : st::historyFileInIconFg)
+			: (outgoing ? st::msgOutServiceFg : st::msgInServiceFg));
+		const auto left = rect.x()
+			+ padding.left()
+			+ size / ratio
+			+ st::historyReactionCountSkip;
+		p.drawText(
+			QRect(left, rect.y(), rect.x() + rect.width() - left, rect.height()),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			QString::number(reaction.reactors.size()));
+	}
+}
+
+void ListWidget::toggleReaction(
+		const Data::Message &message,
+		const QString &emoji) {
+	const auto chosen = ranges::find_if(
+		message.reactions,
+		[&](const Data::Reaction &reaction) {
+			return reaction.chosen && reaction.emoji == emoji;
+		});
+	_session->service()->react(
+		message.id,
+		(chosen != end(message.reactions)) ? QString() : emoji);
+}
+
 void ListWidget::paintElement(Painter &p, const Element &element) const {
 	const auto outgoing = element.data.outgoing;
 	const auto bubble = element.bubble;
@@ -1223,6 +1367,7 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	if (element.data.quote) {
 		paintQuote(p, element);
 	}
+	paintReactions(p, element);
 	for (const auto &media : element.media) {
 		if (Visual(media.data)) {
 			paintVisual(p, element, media);

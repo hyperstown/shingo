@@ -99,6 +99,12 @@ pub enum Command {
     LoadReceipts {
         message_id: i64,
     },
+    /// Our reaction to a message, replacing the one we had; `None` takes
+    /// it back.
+    React {
+        message_id: i64,
+        emoji: Option<String>,
+    },
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -933,6 +939,85 @@ impl Shared {
         }
     }
 
+    /// Reacts to a message, replacing our earlier reaction, or takes it
+    /// back. It shows right away and is undone if it can't be sent.
+    /// Mirrors Signal-Desktop's `ts/reactions/enqueueReactionForSend.preload.ts`.
+    async fn react(self: Arc<Self>, id: i64, emoji: Option<String>) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let message = match self.store.stored_message(id) {
+            Ok(Some(message)) => message,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        let never_sent = message.outgoing
+            && matches!(
+                message.status,
+                messages::MessageStatus::Failed | messages::MessageStatus::Sending
+            );
+        if message.service || message.deleted || never_sent {
+            return;
+        }
+        let previous = self.store.own_reaction(id).ok().flatten();
+        // Taking a reaction back names the emoji being taken back.
+        let (sent_emoji, remove) = match (&emoji, &previous) {
+            (Some(emoji), _) => (emoji.clone(), false),
+            (None, Some(previous)) => (previous.clone(), true),
+            (None, None) => return,
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't react while offline.");
+            return;
+        };
+        let local_aci = self.store.local_aci();
+        let timestamp = now_millis();
+        let applied = self
+            .store
+            .set_reaction(id, &local_aci, emoji.as_deref(), timestamp);
+        if let Err(error) = applied {
+            log::error!("database error: {error}");
+            return;
+        }
+        self.push_message(id);
+
+        let result = async {
+            let destination = self.destination(&chat, &message.conversation_id).await?;
+            let data = proto::DataMessage {
+                reaction: Some(proto::data_message::Reaction {
+                    emoji: Some(sent_emoji),
+                    remove: Some(remove),
+                    target_author_aci: Some(message.author.clone()),
+                    target_sent_timestamp: Some(message.sent_at),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            outgoing
+                .send(&chat, &destination, timestamp, Outbound::Data(data))
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            log::error!("failed to send a reaction: {error}");
+            let restored = self.store.set_reaction(
+                id,
+                &local_aci,
+                previous.as_deref(),
+                timestamp,
+            );
+            if let Err(error) = restored {
+                log::error!("database error: {error}");
+            }
+            self.push_message(id);
+            self.push_error("Couldn't send the reaction.");
+        }
+    }
+
     /// Sends a new version of one of our messages. Mirrors Signal-Desktop's
     /// `ts/util/sendEditedMessage.preload.ts`.
     async fn edit_message(self: Arc<Self>, id: i64, body: String) {
@@ -1307,6 +1392,10 @@ impl Core {
                         .clone()
                         .delete_messages(message_ids, for_everyone),
                 );
+            }
+            Command::React { message_id, emoji } => {
+                self.runtime
+                    .spawn(self.shared.clone().react(message_id, emoji));
             }
             Command::LoadReceipts { message_id } => {
                 let shared = self.shared.clone();

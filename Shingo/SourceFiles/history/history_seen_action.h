@@ -30,6 +30,13 @@ namespace History {
 	not_null<Data::Session*> session,
 	const Data::Message &message);
 
+// Who reacted to a message in a group: "3 Reactions" with their
+// userpics, which opens the list of who reacted with what.
+[[nodiscard]] base::unique_qptr<Ui::Menu::ItemBase> CreateReactionsAction(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<Data::Session*> session,
+	const Data::Message &message);
+
 // Who saw our message in a group: "3 Seen" with their userpics, which
 // opens the list of who got and read it, and when.
 [[nodiscard]] base::unique_qptr<Ui::Menu::ItemBase> CreateSeenAction(

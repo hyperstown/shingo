@@ -99,6 +99,17 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     /// The message this one replies to.
     pub quote: Option<Quote>,
+    /// One entry per emoji, in the order they were first used.
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Reaction {
+    pub emoji: String,
+    /// Who reacted with it, oldest first.
+    pub reactors: Vec<String>,
+    /// Whether one of them is us.
+    pub chosen: bool,
 }
 
 /// A reply's view of the message it quotes.
@@ -578,6 +589,7 @@ impl Store {
             deleted: false,
             attachments: Vec::new(),
             quote: None,
+            reactions: Vec::new(),
         }))
     }
 
@@ -715,7 +727,80 @@ impl Store {
         if let Some(quote) = row.quote {
             message.quote = Some(self.resolve_quote(connection, quote)?);
         }
+        message.reactions = self.reactions_of(connection, message.id)?;
         Ok(message)
+    }
+
+    fn reactions_of(
+        &self,
+        connection: &rusqlite::Connection,
+        message_id: i64,
+    ) -> Result<Vec<Reaction>> {
+        let local_aci = self.local_aci();
+        let mut statement = connection.prepare_cached(
+            "SELECT emoji, reactor FROM reactions WHERE message_id = ?1 ORDER BY sent_at",
+        )?;
+        let mut result: Vec<Reaction> = Vec::new();
+        let rows = statement.query_map([message_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (emoji, reactor) = row?;
+            let chosen = reactor == local_aci;
+            match result.iter_mut().find(|reaction| reaction.emoji == emoji) {
+                Some(reaction) => {
+                    reaction.chosen |= chosen;
+                    reaction.reactors.push(reactor);
+                }
+                None => result.push(Reaction {
+                    emoji,
+                    reactors: vec![reactor],
+                    chosen,
+                }),
+            }
+        }
+        Ok(result)
+    }
+
+    /// `reactor` reacted to message `id` with `emoji` at `sent_at`, or took
+    /// their reaction back. Older reactions than the stored one are ignored,
+    /// since they can arrive out of order. Returns whether anything changed.
+    pub fn set_reaction(
+        &self,
+        id: i64,
+        reactor: &str,
+        emoji: Option<&str>,
+        sent_at: u64,
+    ) -> Result<bool> {
+        let connection = self.connection();
+        let changed = match emoji {
+            Some(emoji) => connection.execute(
+                "INSERT INTO reactions (message_id, reactor, emoji, sent_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (message_id, reactor) DO UPDATE
+                 SET emoji = excluded.emoji, sent_at = excluded.sent_at
+                 WHERE excluded.sent_at >= sent_at",
+                params![id, reactor, emoji, sent_at as i64],
+            )?,
+            None => connection.execute(
+                "DELETE FROM reactions
+                 WHERE message_id = ?1 AND reactor = ?2 AND sent_at <= ?3",
+                params![id, reactor, sent_at as i64],
+            )?,
+        };
+        Ok(changed > 0)
+    }
+
+    /// Our current reaction to message `id`.
+    pub fn own_reaction(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT emoji FROM reactions WHERE message_id = ?1 AND reactor = ?2",
+                params![id, self.local_aci()],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Finds the quoted message here, for jumping to it and showing its
@@ -1228,6 +1313,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             deleted: row.get(10)?,
             attachments: Vec::new(),
             quote: None,
+            reactions: Vec::new(),
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {
@@ -1584,5 +1670,35 @@ mod tests {
         assert_eq!(body, "look at this");
         assert_eq!(forwarded.len(), 1);
         assert_eq!(forwarded[0].file.as_deref(), Some("attachments/photo.jpg"));
+    }
+
+    #[test]
+    fn reactions_are_one_per_person() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_local_aci("me");
+        store.ensure_conversation("group", ConversationKind::Group).unwrap();
+        let message = store.insert_message(&message("group", 100, "hi")).unwrap().unwrap();
+        let heart = "\u{2764}\u{FE0F}";
+
+        assert!(store.set_reaction(message.id, "alice", Some(heart), 200).unwrap());
+        assert!(store.set_reaction(message.id, "me", Some("\u{1F44D}"), 300).unwrap());
+        assert!(store.set_reaction(message.id, "bob", Some(heart), 400).unwrap());
+        // An older reaction arriving late doesn't replace a newer one.
+        assert!(!store.set_reaction(message.id, "bob", Some("\u{1F622}"), 350).unwrap());
+        // A new one does.
+        assert!(store.set_reaction(message.id, "me", Some(heart), 500).unwrap());
+
+        let loaded = store.message(message.id).unwrap().unwrap();
+        assert_eq!(
+            loaded.reactions,
+            [Reaction {
+                emoji: heart.into(),
+                reactors: vec!["alice".into(), "bob".into(), "me".into()],
+                chosen: true,
+            }]
+        );
+        assert_eq!(store.own_reaction(message.id).unwrap().as_deref(), Some(heart));
+        assert!(store.set_reaction(message.id, "me", None, 600).unwrap());
+        assert_eq!(store.message(message.id).unwrap().unwrap().reactions[0].reactors.len(), 2);
     }
 }

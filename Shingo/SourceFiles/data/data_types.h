@@ -84,6 +84,12 @@ struct OutgoingFile {
 	QSize dimensions;
 };
 
+struct Reaction {
+	QString emoji;
+	std::vector<QString> reactors;
+	bool chosen = false; // One of the reactors is us.
+};
+
 // A reply's view of the message it quotes.
 struct Quote {
 	int64 messageId = 0; // The quoted message here, 0 if we don't have it.
@@ -108,6 +114,7 @@ struct Message {
 	bool deleted = false;
 	std::vector<Attachment> attachments;
 	std::optional<Quote> quote;
+	std::vector<Reaction> reactions;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

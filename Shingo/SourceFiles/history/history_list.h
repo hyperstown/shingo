@@ -81,11 +81,14 @@ private:
 		int textTop = 0;
 		// The block showing what this replies to, relative to the bubble.
 		QRect quoteRect;
+		// One per reaction, relative to the bubble.
+		std::vector<QRect> reactionRects;
 	};
 	struct Hit {
 		int element = -1;
 		int media = -1;
 		bool quote = false;
+		int reaction = -1;
 
 		friend inline bool operator==(Hit, Hit) = default;
 	};
@@ -118,6 +121,8 @@ private:
 	void paintElement(Painter &p, const Element &element) const;
 	void paintBubble(QPainter &p, const Element &element) const;
 	void paintQuote(QPainter &p, const Element &element) const;
+	void paintReactions(QPainter &p, const Element &element) const;
+	void toggleReaction(const Data::Message &message, const QString &emoji);
 	void paintHighlight(QPainter &p, const Element &element) const;
 	void paintVisual(
 		QPainter &p,

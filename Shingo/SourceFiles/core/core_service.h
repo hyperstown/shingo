@@ -78,6 +78,8 @@ public:
 	void deleteMessages(const std::vector<int64> &messageIds, bool forEveryone);
 	void editMessage(int64 messageId, const QString &body);
 	void loadReceipts(int64 messageId);
+	// Replaces our reaction to a message; an empty emoji takes it back.
+	void react(int64 messageId, const QString &emoji);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;

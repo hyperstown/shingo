@@ -113,6 +113,24 @@ namespace {
 	};
 }
 
+[[nodiscard]] std::vector<Data::Reaction> ParseReactions(
+		const QCborArray &list) {
+	auto result = std::vector<Data::Reaction>();
+	for (const auto &item : list) {
+		const auto map = item.toMap();
+		auto reactors = std::vector<QString>();
+		for (const auto &reactor : map[u"reactors"_q].toArray()) {
+			reactors.push_back(reactor.toString());
+		}
+		result.push_back({
+			.emoji = map[u"emoji"_q].toString(),
+			.reactors = std::move(reactors),
+			.chosen = map[u"chosen"_q].toBool(),
+		});
+	}
+	return result;
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -132,6 +150,7 @@ namespace {
 		.deleted = map[u"deleted"_q].toBool(),
 		.attachments = std::move(attachments),
 		.quote = ParseQuote(map[u"quote"_q]),
+		.reactions = ParseReactions(map[u"reactions"_q].toArray()),
 	};
 }
 
@@ -408,6 +427,14 @@ void Service::deleteMessages(
 		{ u"type"_q, u"delete_messages"_q },
 		{ u"message_ids"_q, ids },
 		{ u"for_everyone"_q, forEveryone },
+	});
+}
+
+void Service::react(int64 messageId, const QString &emoji) {
+	send(QCborMap{
+		{ u"type"_q, u"react"_q },
+		{ u"message_id"_q, messageId },
+		{ u"emoji"_q, emoji.isEmpty() ? QCborValue(nullptr) : QCborValue(emoji) },
 	});
 }
 

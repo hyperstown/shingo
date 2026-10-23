@@ -3,6 +3,7 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "ui/emoji_config.h"
 #include "ui/format.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
@@ -26,6 +27,8 @@ struct Reader {
 	QString name;
 	uint64 at = 0;
 	bool read = false;
+	// Shown instead of the time in the list of who reacted.
+	QString emoji;
 };
 
 // Readers first, newest first, then those it was only delivered to.
@@ -93,13 +96,19 @@ ReaderAction::ReaderAction(
 , _dummyAction(Ui::CreateChild<QAction>(menu->menu().get()))
 , _st(menu->menu()->st())
 , _reader(std::move(reader))
-, _date((_reader.read ? QString() : u"delivered "_q)
-	+ Ui::FormatSeenTime(_reader.at)) {
+, _date(!_reader.at
+	? QString()
+	: (_reader.read ? QString() : u"delivered "_q)
+		+ Ui::FormatSeenTime(_reader.at)) {
 	const auto dateLeft = _reader.read ? st::historySeenDateSkip : 0;
+	const auto emoji = _reader.emoji.isEmpty()
+		? 0
+		: (st::historySeenEmojiSkip + Ui::Emoji::GetSizeNormal() / style::DevicePixelRatio());
 	setMinWidth(st::historySeenNameLeft
 		+ std::max(
 			_st.itemStyle.font->width(_reader.name),
 			dateLeft + st::historySeenDateFont->width(_date))
+		+ emoji
 		+ _st.itemPadding.right());
 	fitToMenuWidth();
 	paintRequest(
@@ -135,13 +144,28 @@ void ReaderAction::paint(QPainter &p) {
 		QRect(st::historySeenPhotoLeft, (height() - size) / 2, size, size));
 
 	const auto left = st::historySeenNameLeft;
-	const auto available = width() - left - _st.itemPadding.right();
+	auto available = width() - left - _st.itemPadding.right();
+	if (!_reader.emoji.isEmpty()) {
+		const auto ratio = style::DevicePixelRatio();
+		const auto size = Ui::Emoji::GetSizeNormal();
+		const auto x = width() - _st.itemPadding.right() - size / ratio;
+		if (const auto emoji = Ui::Emoji::Find(_reader.emoji)) {
+			Ui::Emoji::Draw(p, emoji, size, x, (height() - size / ratio) / 2);
+		}
+		available -= size / ratio + st::historySeenEmojiSkip;
+	}
+	const auto nameTop = _date.isEmpty()
+		? (height() - _st.itemStyle.font->height) / 2
+		: st::historySeenNameTop;
 	p.setFont(_st.itemStyle.font);
 	p.setPen(selected ? _st.itemFgOver : _st.itemFg);
 	p.drawText(
-		QRect(left, st::historySeenNameTop, available, _st.itemStyle.font->height),
+		QRect(left, nameTop, available, _st.itemStyle.font->height),
 		Qt::AlignLeft | Qt::AlignTop,
 		_st.itemStyle.font->elided(_reader.name, available));
+	if (_date.isEmpty()) {
+		return;
+	}
 
 	auto dateLeft = left;
 	if (_reader.read) {
@@ -252,6 +276,11 @@ public:
 		not_null<Ui::PopupMenu*> menu,
 		not_null<Data::Session*> session,
 		const Data::Message &message);
+	// Who reacted, instead of who saw it.
+	SeenAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Data::Session*> session,
+		std::vector<Reader> reactors);
 
 	bool isEnabled() const override;
 	not_null<QAction*> action() const override;
@@ -273,6 +302,7 @@ private:
 	const style::Menu &_st;
 	const Data::Message _message;
 	const bool _group = false;
+	const bool _reactions = false;
 	bool _loaded = false;
 	std::vector<Reader> _readers;
 	QString _text;
@@ -320,6 +350,37 @@ SeenAction::SeenAction(
 	service->loadReceipts(_message.id);
 }
 
+SeenAction::SeenAction(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<Data::Session*> session,
+	std::vector<Reader> reactors)
+: ItemBase(menu->menu(), menu->menu()->st())
+, _menu(menu)
+, _session(session)
+, _dummyAction(Ui::CreateChild<QAction>(menu->menu().get()))
+, _st(menu->menu()->st())
+, _group(true)
+, _reactions(true)
+, _loaded(true)
+, _readers(std::move(reactors)) {
+	_text = computeText();
+	const auto &padding = st::historySeenPadding;
+	const auto &font = _st.itemStyle.font;
+	setMinWidth(padding.left()
+		+ font->width(_text)
+		+ font->spacew
+		+ userpicsWidth()
+		+ padding.right());
+	fitToMenuWidth();
+	paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(this);
+		paint(p);
+	}, lifetime());
+	enableMouseSelecting();
+	Ui::PostponeCall(this, [=] { populateSubmenu(); });
+}
+
 void SeenAction::apply(const std::vector<Data::Receipt> &receipts) {
 	_loaded = true;
 	_readers = Readers(_session, receipts);
@@ -338,6 +399,10 @@ QString SeenAction::computeText() const {
 	using Status = Data::MessageStatus;
 	if (!_loaded) {
 		return u"Loading…"_q;
+	} else if (_reactions) {
+		return (_readers.size() == 1)
+			? _readers.front().name
+			: u"%1 Reactions"_q.arg(_readers.size());
 	}
 	const auto read = ranges::count(_readers, true, &Reader::read);
 	if (read == 1) {
@@ -385,6 +450,9 @@ int SeenAction::contentHeight() const {
 }
 
 int SeenAction::userpicsCount() const {
+	if (_reactions) {
+		return std::min(int(_readers.size()), kMaxUserpics);
+	}
 	// Those who read it, or those who got it when nobody read it yet.
 	const auto read = int(ranges::count(_readers, true, &Reader::read));
 	return std::min(read ? read : int(_readers.size()), kMaxUserpics);
@@ -406,6 +474,8 @@ void SeenAction::paint(QPainter &p) {
 	}
 	const auto &icon = !_loaded
 		? st::historySeenChecksDisabled
+		: _reactions
+		? st::historySeenReactions
 		: st::historySeenChecks;
 	icon.paint(p, st::historySeenIconPosition, width());
 
@@ -449,6 +519,25 @@ void SeenAction::paint(QPainter &p) {
 }
 
 } // namespace
+
+base::unique_qptr<Ui::Menu::ItemBase> CreateReactionsAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Data::Session*> session,
+		const Data::Message &message) {
+	auto reactors = std::vector<Reader>();
+	for (const auto &reaction : message.reactions) {
+		for (const auto &reactor : reaction.reactors) {
+			reactors.push_back({
+				.id = reactor,
+				.name = session->isSelf(reactor)
+					? u"You"_q
+					: session->name(reactor),
+				.emoji = reaction.emoji,
+			});
+		}
+	}
+	return base::make_unique_q<SeenAction>(menu, session, std::move(reactors));
+}
 
 base::unique_qptr<Ui::Menu::ItemBase> CreateEditedAction(
 		not_null<Ui::PopupMenu*> menu,

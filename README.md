@@ -22,6 +22,8 @@ Early. Implemented so far:
   arrive, files when clicked; sending files and photos with the attach
   button, by pasting or by dropping them on the chat; a photo viewer
 - Replies (click a quote to jump to the original) and forwarding
+- Reactions: Signal's quick reactions in the message menu, reaction
+  pills under messages, and who reacted in groups
 - Editing your messages and deleting messages, for everyone or just for
   you (on all your devices); messages that failed to send just disappear
 - Who saw your messages and when, in the message menu, like Telegram
@@ -32,8 +34,9 @@ Early. Implemented so far:
   your profile, and Night mode (Telegram's Night theme)
 
 Not yet: playing video and voice messages (they open in another app),
-animated GIFs, photo albums laid out as a grid, reactions, thumbnails in
-the replies we send, edit history, disappearing messages, creating or managing groups, accepting
+animated GIFs, photo albums laid out as a grid, reacting with any emoji
+(only Signal's six quick reactions so far), thumbnails in the replies we
+send, edit history, disappearing messages, creating or managing groups, accepting
 group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
 rest yet.
 

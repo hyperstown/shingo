@@ -199,6 +199,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE messages ADD COLUMN quote_text TEXT;
     ALTER TABLE messages ADD COLUMN quote_content_type TEXT;
     ALTER TABLE messages ADD COLUMN quote_file_name TEXT;",
+    // 10: reactions, one per person per message, like Signal allows.
+    "CREATE TABLE reactions (
+        message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        reactor TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        PRIMARY KEY (message_id, reactor)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -444,6 +452,7 @@ impl Store {
              DELETE FROM kyber_base_keys;
              DELETE FROM attachments;
              DELETE FROM receipts;
+             DELETE FROM reactions;
              DELETE FROM messages;
              DELETE FROM group_members;
              DELETE FROM groups;

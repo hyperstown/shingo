@@ -496,6 +496,14 @@ impl Receiver {
                 envelope.server_timestamp(),
             );
         }
+        if let Some(reaction) = &message.reaction {
+            return self.apply_reaction(
+                &conversation_id,
+                &sender.service_id,
+                reaction,
+                message.timestamp.unwrap_or(envelope.client_timestamp()),
+            );
+        }
         let sent_at = message.timestamp.unwrap_or(envelope.client_timestamp());
         let mut events = Vec::new();
         if let Some(change) = group.and_then(|group| group.change) {
@@ -572,6 +580,14 @@ impl Receiver {
                 envelope.server_timestamp(),
             );
         }
+        if let Some(reaction) = &message.reaction {
+            return self.apply_reaction(
+                &conversation_id,
+                &sender.service_id,
+                reaction,
+                sent.timestamp.or(message.timestamp).unwrap_or_default(),
+            );
+        }
         if group.is_none()
             && let Some(e164) = sent.destination_e164.as_deref().filter(|e164| !e164.is_empty())
         {
@@ -635,6 +651,40 @@ impl Receiver {
             return Ok(Vec::new());
         }
         self.store.mark_deleted(message.id)?;
+        self.updated_message_events(conversation_id, message.id)
+    }
+
+    /// `reactor` reacted to a message, or took their reaction back.
+    /// Mirrors Signal-Desktop's `ts/messageModifiers/Reactions.preload.ts`.
+    fn apply_reaction(
+        &self,
+        conversation_id: &str,
+        reactor: &str,
+        reaction: &proto::data_message::Reaction,
+        sent_at: u64,
+    ) -> Result<Vec<Event>> {
+        let Some(author) = parse_service_id(
+            reaction.target_author_aci_binary.as_deref(),
+            reaction.target_author_aci.as_deref(),
+        ) else {
+            return Err(ReceiveError::Malformed("reaction target"));
+        };
+        let Some(message) = self
+            .store
+            .find_message(&author.service_id_string(), reaction.target_sent_timestamp())?
+        else {
+            log::info!("dropping a reaction to a message we don't have");
+            return Ok(Vec::new());
+        };
+        if message.conversation_id != conversation_id || message.service || message.deleted {
+            log::warn!("dropping a reaction that doesn't match its message");
+            return Ok(Vec::new());
+        }
+        let emoji = reaction.emoji.as_deref().filter(|emoji| !emoji.is_empty());
+        let emoji = if reaction.remove() { None } else { emoji };
+        if !self.store.set_reaction(message.id, reactor, emoji, sent_at)? {
+            return Ok(Vec::new());
+        }
         self.updated_message_events(conversation_id, message.id)
     }
 

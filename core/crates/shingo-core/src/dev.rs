@@ -137,6 +137,28 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_group(&store, us, now)?;
     seed_media(&store, us, now)?;
     seed_replies(&store, us, now)?;
+    seed_reactions(&store, us, now)?;
+    Ok(())
+}
+
+fn seed_reactions(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let heart = "\u{2764}\u{FE0F}";
+    let alice = "00000000-0000-4000-8000-0000000000a1";
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let carol = "00000000-0000-4000-8000-0000000000e5";
+    let group = groups::conversation_id(&groups::secret_params(&[1u8; 32]).expect("valid master key"));
+    for message in store.messages(&group, None, 50)? {
+        if message.body == "Same here, I can drive two people" {
+            store.set_reaction(message.id, alice, Some(heart), now - 70 * MINUTE)?;
+            store.set_reaction(message.id, carol, Some(heart), now - 65 * MINUTE)?;
+            store.set_reaction(message.id, bob, Some("\u{1F44D}"), now - 60 * MINUTE)?;
+        }
+    }
+    for message in store.messages(bob, None, 50)? {
+        if message.body == "Near the hut, the sunrise was unreal" {
+            store.set_reaction(message.id, us, Some("\u{1F62E}"), now)?;
+        }
+    }
     Ok(())
 }
 

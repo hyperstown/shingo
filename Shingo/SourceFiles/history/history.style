@@ -109,6 +109,18 @@ historyComposeField: InputField(defaultInputField) {
 	duration: 100;
 }
 historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+// Reactions under a message, and the quick ones in its menu.
+historyReactionPadding: margins(8px, 4px, 9px, 4px);
+historyReactionCountSkip: 5px;
+historyReactionSkip: 6px;
+historyReactionsTop: 8px;
+historyReactionFont: font(13px semibold);
+historyReactionBgOpacity: 0.15;
+historyReactionsStripHeight: 46px;
+historyReactionsStripCell: 38px;
+historyReactionsStripPadding: 8px;
+historyReactionsStripChosenOpacity: 0.25;
+
 // The block in a reply's bubble showing what it replies to.
 historyQuotePadding: margins(10px, 4px, 8px, 5px);
 historyQuoteSkip: 4px;
@@ -172,6 +184,8 @@ historySeenPadding: margins(44px, 9px, 17px, 7px);
 historySeenIconPosition: point(15px, 7px);
 historySeenChecks: icon {{ "menu/read_ticks", windowBoldFg }};
 historySeenChecksDisabled: icon {{ "menu/read_ticks", menuFgDisabled }};
+historySeenReactions: icon {{ "menu/read_reactions", windowBoldFg }};
+historySeenEmojiSkip: 8px;
 historySeenUserpicSize: 22px;
 historySeenUserpicShift: 8px;
 historySeenUserpicStroke: 2px;
