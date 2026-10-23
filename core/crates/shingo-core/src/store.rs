@@ -172,6 +172,17 @@ const MIGRATIONS: &[&str] = &[
         state INTEGER NOT NULL
     );
     CREATE INDEX attachments_by_message ON attachments (message_id);",
+    // 6: profiles are refreshed when they get old, and once now so that
+    // avatars of people fetched before we kept avatars show up.
+    "ALTER TABLE conversations ADD COLUMN profile_fetched_at INTEGER NOT NULL DEFAULT 0;
+    UPDATE conversations SET profile_fetched_key = NULL;",
+    // 7: edits and deletes. `edited_at` is the timestamp of the latest
+    // edit, which receipts for it refer to; `deleted` marks messages their
+    // author deleted for everyone.
+    "ALTER TABLE messages ADD COLUMN edited_at INTEGER;
+    ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX messages_by_edit ON messages (edited_at) WHERE edited_at IS NOT NULL;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

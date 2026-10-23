@@ -38,7 +38,7 @@ use crate::account::Account;
 use crate::connection::ConnectionState;
 use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
 use crate::net::Network;
-use crate::outgoing::{Destination, Outgoing, SendError};
+use crate::outgoing::{Destination, Outbound, Outgoing, SendError};
 use crate::protocol_store::ProtocolStore;
 use crate::receiver::Receiver;
 use crate::store::{IdentityKind, Store};
@@ -75,6 +75,16 @@ pub enum Command {
     },
     DownloadAttachment {
         attachment_id: i64,
+    },
+    /// Deletes for everyone where Signal allows it (our own recent
+    /// messages), for this account's devices otherwise.
+    DeleteMessages {
+        message_ids: Vec<i64>,
+        for_everyone: bool,
+    },
+    EditMessage {
+        message_id: i64,
+        body: String,
     },
 }
 
@@ -135,7 +145,11 @@ pub enum Event {
     },
     MessageAdded { message: Message },
     MessageUpdated { message: Message },
+    /// Deleted for us, gone without a trace.
+    MessageRemoved { conversation_id: String, message_id: i64 },
     SendFailed { message_id: i64, reason: String },
+    /// Something the user asked for didn't work; shown as a toast.
+    Error { message: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -197,6 +211,39 @@ struct Shared {
 }
 
 const SELF_PROFILE_ITEM: &str = "self_profile";
+/// Profiles of people we talk to are refreshed this often, to pick up new
+/// names and avatars.
+const PROFILE_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
+/// Opening a chat refreshes its profile if it's older than this.
+const PROFILE_OPEN_AGE: u64 = 60 * 60 * 1000;
+/// Signal's limits for deleting a message for everyone and editing it,
+/// from Signal-Desktop's `ts/util/getDeleteMaxAgeMs.dom.ts` and
+/// `ts/util/canEditMessage.dom.ts`.
+const DELETE_FOR_EVERYONE_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
+const EDIT_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
+const MAX_EDITS: u32 = 10;
+
+/// How other devices refer to a conversation in sync messages.
+fn conversation_identifier(conversation_id: &str) -> proto::ConversationIdentifier {
+    use proto::conversation_identifier::Identifier;
+    let identifier = match conversation_id
+        .strip_prefix("group:")
+        .and_then(encoding::decode_base64)
+    {
+        Some(group_id) => Identifier::ThreadGroupId(group_id),
+        None => Identifier::ThreadServiceId(conversation_id.to_owned()),
+    };
+    proto::ConversationIdentifier {
+        identifier: Some(identifier),
+    }
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct SelfProfile {
@@ -294,7 +341,7 @@ impl Shared {
             if !self_refreshed {
                 self_refreshed = self.refresh_self_profile(&account).await;
             }
-            let pending = match self.store.profiles_to_fetch() {
+            let pending = match self.store.profiles_to_fetch(now_millis() - PROFILE_MAX_AGE) {
                 Ok(pending) => pending,
                 Err(error) => {
                     log::error!("database error: {error}");
@@ -311,8 +358,9 @@ impl Shared {
                 let profile = match profiles::fetch(&chat, aci, &key).await {
                     Ok(profile) => profile,
                     Err(profiles::ProfileError::Server(error)) => {
+                        // Likely rate limited; try the rest next time.
                         log::warn!("profile fetch failed: {error}");
-                        continue;
+                        break;
                     }
                     Err(error) => {
                         log::info!("no profile: {error}");
@@ -324,7 +372,10 @@ impl Shared {
                 };
                 self.update_profile_avatar(&id, profile.avatar.as_deref(), &key)
                     .await;
-                if let Err(error) = self.store.set_profile_name(&id, profile.name.as_deref(), &key) {
+                let saved =
+                    self.store
+                        .set_profile_name(&id, profile.name.as_deref(), &key, now_millis());
+                if let Err(error) = saved {
                     log::error!("database error: {error}");
                 }
                 self.push_conversation(&id);
@@ -514,12 +565,7 @@ impl Shared {
                 flags: (attachment.kind == AttachmentKind::Gif).then_some(8),
                 width: Some(attachment.width).filter(|width| *width > 0),
                 height: Some(attachment.height).filter(|height| *height > 0),
-                upload_timestamp: Some(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|duration| duration.as_millis() as u64)
-                        .unwrap_or_default(),
-                ),
+                upload_timestamp: Some(now_millis()),
                 ..Default::default()
             };
             self.store
@@ -574,7 +620,14 @@ impl Shared {
                     let pointers = self
                         .upload_attachments(&chat, &message, &attachments, contents)
                         .await?;
-                    outgoing.send(&chat, &message, &destination, pointers).await
+                    let data = proto::DataMessage {
+                        body: Some(message.body.clone()).filter(|body| !body.is_empty()),
+                        attachments: pointers,
+                        ..Default::default()
+                    };
+                    outgoing
+                        .send(&chat, &destination, message.sent_at, Outbound::Data(data))
+                        .await
                 };
                 sent.await
             }
@@ -601,6 +654,224 @@ impl Shared {
                 message_id: message.id,
                 reason: error.to_string(),
             });
+        }
+    }
+
+    /// Tells the authors (if our account sends read receipts) and our other
+    /// devices that we read these messages. Mirrors Signal-Desktop's
+    /// `sendReadReceiptsFor` and read syncs.
+    async fn send_read_receipts(&self, read: Vec<(String, u64)>) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        if let Err(error) = outgoing.send_read_sync(&chat, &read).await {
+            log::warn!("failed to sync read messages to our devices: {error}");
+        }
+        if !self.account().is_some_and(|account| account.read_receipts) {
+            return;
+        }
+        let mut by_author = std::collections::BTreeMap::<String, Vec<u64>>::new();
+        for (author, sent_at) in read {
+            by_author.entry(author).or_default().push(sent_at);
+        }
+        for (author, timestamps) in by_author {
+            let Some(author) = ServiceId::parse_from_service_id_string(&author) else {
+                continue;
+            };
+            if let Err(error) = outgoing.send_read_receipt(&chat, author, timestamps).await {
+                log::warn!("failed to send a read receipt: {error}");
+            }
+        }
+    }
+
+    fn push_error(&self, message: impl Into<String>) {
+        self.queue.push(Event::Error {
+            message: message.into(),
+        });
+    }
+
+    /// Removes a message here, as if it never existed.
+    fn remove_message(&self, id: i64) {
+        match self.store.delete_message(id) {
+            Ok(Some(conversation_id)) => {
+                self.queue.push(Event::MessageRemoved {
+                    conversation_id: conversation_id.clone(),
+                    message_id: id,
+                });
+                self.push_conversation(&conversation_id);
+            }
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
+        }
+    }
+
+    /// Deletes messages. Ones that never reached anyone vanish without a
+    /// trace. Our recent messages can go for everyone, which leaves a
+    /// notice; the rest are deleted here and on our other devices.
+    /// Mirrors Signal-Desktop's `ts/util/deleteForEveryone.preload.ts` and
+    /// `ts/util/deleteForMe.preload.ts`.
+    async fn delete_messages(self: Arc<Self>, ids: Vec<i64>, for_everyone: bool) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let chat = self.chat.read().await.clone();
+        let mut synced = Vec::new();
+        for id in ids {
+            let message = match self.store.stored_message(id) {
+                Ok(Some(message)) => message,
+                Ok(None) => continue,
+                Err(error) => {
+                    log::error!("database error: {error}");
+                    continue;
+                }
+            };
+            let never_sent = message.outgoing
+                && matches!(
+                    message.status,
+                    messages::MessageStatus::Failed | messages::MessageStatus::Sending
+                );
+            if never_sent {
+                self.remove_message(id);
+                continue;
+            }
+            let everyone = for_everyone
+                && message.outgoing
+                && !message.service
+                && !message.deleted
+                && now_millis().saturating_sub(message.sent_at) <= DELETE_FOR_EVERYONE_MAX_AGE;
+            if everyone {
+                let Some(chat) = &chat else {
+                    self.push_error("Can't delete for everyone while offline.");
+                    continue;
+                };
+                let result = async {
+                    let destination = self.destination(chat, &message.conversation_id).await?;
+                    let data = proto::DataMessage {
+                        delete: Some(proto::data_message::Delete {
+                            target_sent_timestamp: Some(message.sent_at),
+                        }),
+                        ..Default::default()
+                    };
+                    outgoing
+                        .send(chat, &destination, now_millis(), Outbound::Data(data))
+                        .await
+                }
+                .await;
+                match result.map_err(|error| error.to_string()).and_then(|()| {
+                    self.store
+                        .mark_deleted(id)
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(()) => {
+                        self.push_message(id);
+                        self.push_conversation(&message.conversation_id);
+                    }
+                    Err(error) => {
+                        log::error!("failed to delete a message for everyone: {error}");
+                        self.push_error("Couldn't delete the message for everyone.");
+                    }
+                }
+                continue;
+            }
+            synced.push((
+                conversation_identifier(&message.conversation_id),
+                message.author.clone(),
+                message.sent_at,
+            ));
+            self.remove_message(id);
+        }
+        if !synced.is_empty()
+            && let Some(chat) = &chat
+            && let Err(error) = outgoing.send_delete_sync(chat, &synced).await
+        {
+            log::warn!("failed to sync deleted messages to our devices: {error}");
+        }
+    }
+
+    /// Sends a new version of one of our messages. Mirrors Signal-Desktop's
+    /// `ts/util/sendEditedMessage.preload.ts`.
+    async fn edit_message(self: Arc<Self>, id: i64, body: String) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let message = match self.store.stored_message(id) {
+            Ok(Some(message)) => message,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        let note_to_self = self
+            .account()
+            .is_some_and(|account| account.aci == message.conversation_id);
+        let editable = message.outgoing
+            && !message.service
+            && !message.deleted
+            && !matches!(
+                message.status,
+                messages::MessageStatus::Failed | messages::MessageStatus::Sending
+            )
+            && (note_to_self
+                || (now_millis().saturating_sub(message.sent_at) <= EDIT_MAX_AGE
+                    && message.edit_count < MAX_EDITS));
+        if !editable {
+            self.push_error("This message can't be edited anymore.");
+            return;
+        }
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't edit messages while offline.");
+            return;
+        };
+        let attachments = match self.store.attachment_pointers(id) {
+            Ok(pointers) => pointers
+                .iter()
+                .filter_map(|pointer| proto::AttachmentPointer::decode(pointer.as_slice()).ok())
+                .collect(),
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        let timestamp = now_millis();
+        let result = async {
+            let destination = self.destination(&chat, &message.conversation_id).await?;
+            let data = proto::DataMessage {
+                body: Some(body.clone()),
+                attachments,
+                ..Default::default()
+            };
+            outgoing
+                .send(
+                    &chat,
+                    &destination,
+                    timestamp,
+                    Outbound::Edit {
+                        target: message.sent_at,
+                        data,
+                    },
+                )
+                .await
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                if let Err(error) = self.store.edit_message(id, &body, timestamp) {
+                    log::error!("database error: {error}");
+                }
+                self.push_message(id);
+                self.push_conversation(&message.conversation_id);
+            }
+            Err(error) => {
+                log::error!("failed to edit a message: {error}");
+                self.push_error("Couldn't edit the message.");
+            }
         }
     }
 
@@ -774,7 +1045,7 @@ impl Core {
             .map_err(StartError::Runtime)?;
         std::fs::create_dir_all(&data_dir).map_err(StartError::DataDir)?;
         let store = Arc::new(Store::open(&data_dir.join("shingo.db"))?);
-        store.reset_interrupted_transfers()?;
+        store.reset_interrupted_work()?;
         let account = Account::load(&store)?;
 
         let network = {
@@ -841,6 +1112,14 @@ impl Core {
             } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
+                    if before_id.is_none() {
+                        let expired = shared
+                            .store
+                            .expire_profile(&conversation_id, now_millis() - PROFILE_OPEN_AGE);
+                        if matches!(expired, Ok(true)) {
+                            shared.wanted.profiles.notify_one();
+                        }
+                    }
                     let messages = shared.store.messages(&conversation_id, before_id, limit);
                     shared.push_result(messages, |messages| Event::Messages {
                         conversation_id,
@@ -867,6 +1146,20 @@ impl Core {
                 self.runtime
                     .spawn(self.shared.clone().send_message(conversation_id, body, files));
             }
+            Command::DeleteMessages {
+                message_ids,
+                for_everyone,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .delete_messages(message_ids, for_everyone),
+                );
+            }
+            Command::EditMessage { message_id, body } => {
+                self.runtime
+                    .spawn(self.shared.clone().edit_message(message_id, body));
+            }
             Command::DownloadAttachment { attachment_id } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
@@ -882,13 +1175,17 @@ impl Core {
             }
             Command::MarkRead { conversation_id } => {
                 let shared = self.shared.clone();
-                self.runtime.spawn_blocking(move || {
-                    let result = shared
-                        .store
-                        .mark_read(&conversation_id)
-                        .and_then(|()| shared.store.conversation(&conversation_id));
-                    if let Ok(Some(conversation)) = result {
-                        shared.queue.push(Event::ConversationUpdated { conversation });
+                self.runtime.spawn(async move {
+                    let read = match shared.store.mark_read(&conversation_id) {
+                        Ok(read) => read,
+                        Err(error) => {
+                            log::error!("database error: {error}");
+                            return;
+                        }
+                    };
+                    shared.push_conversation(&conversation_id);
+                    if !read.is_empty() {
+                        shared.send_read_receipts(read).await;
                     }
                 });
             }

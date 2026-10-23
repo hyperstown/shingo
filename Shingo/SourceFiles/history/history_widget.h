@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/object_ptr.h"
 #include "data/data_types.h"
 #include "ui/rp_widget.h"
 
@@ -9,6 +10,7 @@ class Session;
 } // namespace Data
 
 namespace Ui {
+class BoxContent;
 class FlatLabel;
 class IconButton;
 class InputField;
@@ -22,7 +24,10 @@ class ListWidget;
 // The right column: one conversation with its composer.
 class Widget final : public Ui::RpWidget {
 public:
-	Widget(QWidget *parent, not_null<Data::Session*> session);
+	Widget(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 	void showConversation(const QString &id);
 
@@ -35,6 +40,10 @@ protected:
 private:
 	void setupTopBar();
 	void setupComposer();
+	void setupEditBar();
+	void startEditing(const Data::Message &message);
+	void cancelEditing();
+	void confirmDelete(const Data::Message &message);
 	void updateGeometry();
 	void updateTitle();
 	[[nodiscard]] bool canSend() const;
@@ -44,10 +53,12 @@ private:
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
 	void showMedia(const Data::Attachment &attachment);
 	void markRead();
+	void markReadIfActive();
 	void paintEmpty(QPainter &p);
 	[[nodiscard]] int composerHeight() const;
 
 	const not_null<Data::Session*> _session;
+	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
 	QString _id;
 
 	not_null<Ui::RpWidget*> _topBar;
@@ -59,6 +70,9 @@ private:
 	not_null<Ui::IconButton*> _attach;
 	not_null<Ui::InputField*> _field;
 	not_null<Ui::IconButton*> _send;
+	not_null<Ui::RpWidget*> _editBar;
+	not_null<Ui::IconButton*> _editCancel;
+	std::optional<Data::Message> _editing;
 
 	QImage _background;
 

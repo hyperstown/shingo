@@ -91,7 +91,23 @@ pub struct Message {
     pub status: MessageStatus,
     /// A centered notice, like a group change, instead of a bubble.
     pub service: bool,
+    pub edited: bool,
+    /// Deleted for everyone by its author; only a notice remains.
+    pub deleted: bool,
     pub attachments: Vec<Attachment>,
+}
+
+/// What we need to know to edit or delete a message.
+pub struct StoredMessage {
+    pub id: i64,
+    pub conversation_id: String,
+    pub author: String,
+    pub outgoing: bool,
+    pub sent_at: u64,
+    pub status: MessageStatus,
+    pub service: bool,
+    pub deleted: bool,
+    pub edit_count: u32,
 }
 
 const KIND_GROUP_CHANGE: i64 = 1;
@@ -359,28 +375,53 @@ impl Store {
     }
 
     /// People we talk to, directly or in a group, whose profile we haven't
-    /// fetched with the current profile key. Other contacts are left alone
-    /// to stay clear of the server's rate limits.
-    pub fn profiles_to_fetch(&self) -> Result<Vec<(String, Vec<u8>)>> {
+    /// fetched with the current profile key or not since `stale_before`.
+    /// Other contacts are left alone to stay clear of the server's rate
+    /// limits.
+    pub fn profiles_to_fetch(&self, stale_before: u64) -> Result<Vec<(String, Vec<u8>)>> {
         let connection = self.connection();
         let mut statement = connection.prepare(
             "SELECT c.id, c.profile_key FROM conversations c
              WHERE c.kind = 0 AND c.profile_key IS NOT NULL
-                AND (c.profile_fetched_key IS NULL OR c.profile_fetched_key != c.profile_key)
+                AND (c.profile_fetched_key IS NULL
+                    OR c.profile_fetched_key != c.profile_key
+                    OR c.profile_fetched_at < ?1)
                 AND (c.last_activity > 0
                     OR EXISTS (SELECT 1 FROM group_members g WHERE g.member = c.id)
                     OR EXISTS (SELECT 1 FROM messages m WHERE m.author = c.id))",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement.query_map([stale_before as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    pub fn set_profile_name(&self, id: &str, name: Option<&str>, fetched_with: &[u8]) -> Result<()> {
+    pub fn set_profile_name(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        fetched_with: &[u8],
+        fetched_at: u64,
+    ) -> Result<()> {
         self.connection().execute(
-            "UPDATE conversations SET profile_name = ?2, profile_fetched_key = ?3 WHERE id = ?1",
-            params![id, name, fetched_with],
+            "UPDATE conversations
+             SET profile_name = ?2, profile_fetched_key = ?3, profile_fetched_at = ?4
+             WHERE id = ?1",
+            params![id, name, fetched_with, fetched_at as i64],
         )?;
         Ok(())
+    }
+
+    /// Asks for the profile of a direct conversation to be fetched again
+    /// if it's older than `stale_before`. Returns whether it is.
+    pub fn expire_profile(&self, id: &str, stale_before: u64) -> Result<bool> {
+        let changed = self.connection().execute(
+            "UPDATE conversations SET profile_fetched_at = 0
+             WHERE id = ?1 AND kind = 0 AND profile_key IS NOT NULL
+                AND profile_fetched_at < ?2",
+            params![id, stale_before as i64],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Stores a message unless we already have it, which happens when the
@@ -442,6 +483,8 @@ impl Store {
             body: message.body.to_owned(),
             status: message.status,
             service: false,
+            edited: false,
+            deleted: false,
             attachments: self.attachments_of(&connection, id)?,
         }))
     }
@@ -493,6 +536,8 @@ impl Store {
             body: render_service(&connection, &local_aci, &data),
             status: MessageStatus::Delivered,
             service: true,
+            edited: false,
+            deleted: false,
             attachments: Vec::new(),
         }))
     }
@@ -510,7 +555,7 @@ impl Store {
                 let connection = self.connection();
                 let updated = connection.execute(
                     "UPDATE messages SET status = ?2
-                     WHERE outgoing = 1 AND sent_at = ?1 AND status < ?2",
+                     WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1) AND status < ?2",
                     params![timestamp as i64, status.column()],
                 )?;
                 if updated == 0 {
@@ -518,7 +563,9 @@ impl Store {
                 }
                 connection
                     .query_row(
-                        &format!("{MESSAGE_QUERY} WHERE outgoing = 1 AND sent_at = ?1"),
+                        &format!(
+                            "{MESSAGE_QUERY} WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1)"
+                        ),
                         [timestamp as i64],
                         message_from_row,
                     )
@@ -632,6 +679,100 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Looks a message up the way other clients address it.
+    pub fn find_message(&self, author: &str, sent_at: u64) -> Result<Option<StoredMessage>> {
+        Ok(self
+            .connection()
+            .query_row(
+                &format!("{STORED_MESSAGE_QUERY} WHERE author = ?1 AND sent_at = ?2"),
+                params![author, sent_at as i64],
+                stored_message_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn stored_message(&self, id: i64) -> Result<Option<StoredMessage>> {
+        Ok(self
+            .connection()
+            .query_row(
+                &format!("{STORED_MESSAGE_QUERY} WHERE id = ?1"),
+                [id],
+                stored_message_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Replaces the text of a message with an edit sent at `edited_at`.
+    /// Our own edits start their delivery status over.
+    pub fn edit_message(&self, id: i64, body: &str, edited_at: u64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE messages
+             SET body = ?2, edited_at = ?3, edit_count = edit_count + 1,
+                status = CASE WHEN outgoing = 1 THEN ?4 ELSE status END
+             WHERE id = ?1",
+            params![id, body, edited_at as i64, MessageStatus::Sent.column()],
+        )?;
+        Ok(())
+    }
+
+    /// The author deleted the message for everyone: only a notice stays.
+    pub fn mark_deleted(&self, id: i64) -> Result<()> {
+        self.remove_attachments(id)?;
+        self.connection().execute(
+            "UPDATE messages SET deleted = 1, body = NULL, data = NULL WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a message as if it never existed. A conversation left
+    /// without messages drops out of the chat list.
+    pub fn delete_message(&self, id: i64) -> Result<Option<String>> {
+        let Some(message) = self.stored_message(id)? else {
+            return Ok(None);
+        };
+        self.remove_attachments(id)?;
+        let connection = self.connection();
+        connection.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+        connection.execute(
+            "UPDATE conversations SET last_activity = COALESCE(
+                (SELECT MAX(sent_at) FROM messages WHERE conversation_id = ?1), 0)
+             WHERE id = ?1",
+            [&message.conversation_id],
+        )?;
+        Ok(Some(message.conversation_id))
+    }
+
+    fn remove_attachments(&self, message_id: i64) -> Result<()> {
+        let files: Vec<String> = {
+            let connection = self.connection();
+            let mut statement = connection.prepare(
+                "SELECT file FROM attachments WHERE message_id = ?1 AND file IS NOT NULL",
+            )?;
+            statement
+                .query_map([message_id], |row| row.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        self.connection()
+            .execute("DELETE FROM attachments WHERE message_id = ?1", [message_id])?;
+        for file in files {
+            self.remove_file(&file);
+        }
+        Ok(())
+    }
+
+    /// The encoded `AttachmentPointer`s of a message, in order, so an edit
+    /// can keep them.
+    pub fn attachment_pointers(&self, message_id: i64) -> Result<Vec<Vec<u8>>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT pointer FROM attachments
+             WHERE message_id = ?1 AND pointer IS NOT NULL ORDER BY position",
+        )?;
+        let rows = statement.query_map([message_id], |row| row.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Attachments waiting in the download queue.
     pub fn attachments_to_download(&self) -> Result<Vec<i64>> {
         let connection = self.connection();
@@ -707,9 +848,9 @@ impl Store {
         Ok(())
     }
 
-    /// Transfers don't survive a restart: downloads start over, uploads
-    /// show as failed.
-    pub fn reset_interrupted_transfers(&self) -> Result<()> {
+    /// Work doesn't survive a restart: downloads start over, uploads and
+    /// sends show as failed.
+    pub fn reset_interrupted_work(&self) -> Result<()> {
         let connection = self.connection();
         connection.execute(
             "UPDATE attachments SET state = ?2 WHERE state = ?1",
@@ -725,6 +866,10 @@ impl Store {
                 AttachmentState::Failed.column(),
             ],
         )?;
+        connection.execute(
+            "UPDATE messages SET status = ?2 WHERE status = ?1",
+            params![MessageStatus::Sending.column(), MessageStatus::Failed.column()],
+        )?;
         Ok(())
     }
 
@@ -736,12 +881,24 @@ impl Store {
         Ok(())
     }
 
-    pub fn mark_read(&self, conversation_id: &str) -> Result<()> {
-        self.connection().execute(
+    /// Marks a conversation read. Returns the incoming messages that were
+    /// unread, as (author, sent_at), to send read receipts for.
+    pub fn mark_read(&self, conversation_id: &str) -> Result<Vec<(String, u64)>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT author, sent_at FROM messages
+             WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0",
+        )?;
+        let unread = statement
+            .query_map([conversation_id], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        connection.execute(
             "UPDATE messages SET read = 1 WHERE conversation_id = ?1 AND read = 0",
             [conversation_id],
         )?;
-        Ok(())
+        Ok(unread)
     }
 
     /// Our other device read the message `(author, sent_at)` and so
@@ -775,7 +932,8 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = c.id),
         g.is_member,
         (SELECT a.kind FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
-        (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1)
+        (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
+        m.deleted
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -788,6 +946,7 @@ struct ConversationRow {
     conversation: Conversation,
     avatar: Option<String>,
     preview_change: Option<String>,
+    preview_deleted: bool,
 }
 
 impl ConversationRow {
@@ -795,13 +954,19 @@ impl ConversationRow {
         self.conversation.avatar = self
             .avatar
             .map(|file| store.file_path(&file).to_string_lossy().into_owned());
-        if let Some(data) = self.preview_change {
+        if self.preview_deleted {
+            self.conversation.preview = DELETED_NOTICE.to_owned();
+            self.conversation.preview_media = None;
+        } else if let Some(data) = self.preview_change {
             self.conversation.preview = render_service(connection, &store.local_aci(), &data);
             self.conversation.preview_author = None;
         }
         self.conversation
     }
 }
+
+/// What a message deleted for everyone shows in the chat list.
+const DELETED_NOTICE: &str = "This message was deleted.";
 
 fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRow> {
     let id: String = row.get(0)?;
@@ -830,6 +995,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             id,
         },
         avatar: row.get(5)?,
+        preview_deleted: row.get::<_, Option<bool>>(15)? == Some(true),
         preview_change: if message_kind == Some(KIND_GROUP_CHANGE) {
             Some(row.get::<_, Option<String>>(10)?.unwrap_or_default())
         } else {
@@ -838,8 +1004,9 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
     })
 }
 
-const MESSAGE_QUERY: &str =
-    "SELECT id, conversation_id, author, outgoing, sent_at, body, status, kind, data FROM messages";
+const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
+        kind, data, edited_at, deleted
+    FROM messages";
 
 /// A message row before service messages are rendered.
 struct MessageRow {
@@ -859,6 +1026,8 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
             status: MessageStatus::from_column(row.get(6)?),
             service,
+            edited: row.get::<_, Option<i64>>(9)?.is_some(),
+            deleted: row.get(10)?,
             attachments: Vec::new(),
         },
         data: if service {
@@ -866,6 +1035,24 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         } else {
             None
         },
+    })
+}
+
+const STORED_MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at,
+        status, kind, deleted, edit_count
+    FROM messages";
+
+fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
+    Ok(StoredMessage {
+        id: row.get(0)?,
+        conversation_id: row.get(1)?,
+        author: row.get(2)?,
+        outgoing: row.get(3)?,
+        sent_at: row.get::<_, i64>(4)? as u64,
+        status: MessageStatus::from_column(row.get(5)?),
+        service: row.get::<_, i64>(6)? == KIND_GROUP_CHANGE,
+        deleted: row.get(7)?,
+        edit_count: row.get(8)?,
     })
 }
 
@@ -1080,5 +1267,28 @@ mod tests {
 
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
+    }
+
+    #[test]
+    fn deleted_messages_leave_no_trace() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let kept = store.insert_message(&message("them", 100, "kept")).unwrap().unwrap();
+        let mut failed = message("them", 200, "never sent");
+        failed.author = "me";
+        failed.outgoing = true;
+        failed.status = MessageStatus::Failed;
+        let failed = store.insert_message(&failed).unwrap().unwrap();
+        assert_eq!(store.conversation("them").unwrap().unwrap().last_activity, 200);
+
+        assert_eq!(store.delete_message(failed.id).unwrap().as_deref(), Some("them"));
+        let conversation = store.conversation("them").unwrap().unwrap();
+        assert_eq!(conversation.last_activity, 100);
+        assert_eq!(conversation.preview, "kept");
+
+        store.delete_message(kept.id).unwrap();
+        let conversation = store.conversation("them").unwrap().unwrap();
+        assert_eq!(conversation.last_activity, 0, "an empty chat leaves the list");
+        assert!(store.messages("them", None, 10).unwrap().is_empty());
     }
 }

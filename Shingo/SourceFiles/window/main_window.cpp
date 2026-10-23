@@ -5,7 +5,9 @@
 #include "intro/intro_link.h"
 #include "window/session_widget.h"
 #include "window/window_main_menu.h"
+#include "ui/layers/box_content.h"
 #include "ui/layers/layer_widget.h"
+#include "ui/toast/toast.h"
 #include "styles/palette.h"
 #include "styles/style_shingo.h"
 
@@ -37,7 +39,12 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 			showContent(object_ptr<Intro::LinkWidget>(body(), _service));
 			break;
 		case Core::State::Linked: {
-			auto session = object_ptr<SessionWidget>(body(), _service);
+			auto session = object_ptr<SessionWidget>(
+				body(),
+				_service,
+				[=](object_ptr<Ui::BoxContent> box) {
+					showBox(std::move(box));
+				});
 			session->mainMenuRequests(
 			) | rpl::on_next([=] {
 				showMainMenu();
@@ -46,9 +53,22 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 		} break;
 		}
 	}, lifetime());
+
+	_service->errors(
+	) | rpl::on_next([=](const QString &text) {
+		Ui::Toast::Show(body(), text);
+	}, lifetime());
 }
 
 MainWindow::~MainWindow() = default;
+
+void MainWindow::showBox(object_ptr<Ui::BoxContent> box) {
+	ensureLayerCreated();
+	_layer->showBox(
+		std::move(box),
+		Ui::LayerOption::KeepOther,
+		anim::type::normal);
+}
 
 void MainWindow::showMainMenu() {
 	ensureLayerCreated();

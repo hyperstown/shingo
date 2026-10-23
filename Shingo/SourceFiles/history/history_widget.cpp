@@ -3,11 +3,14 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "base/event_filter.h"
 #include "history/history_list.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
 #include "window/window_theme.h"
+#include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
@@ -15,13 +18,19 @@
 #include "ui/qt_object_factory.h"
 #include <QtCore/QMimeData>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QTextEdit>
 #include "styles/palette.h"
 #include "styles/style_basic.h"
 #include "styles/style_history.h"
+#include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 
 namespace History {
 namespace {
+
+// Signal's default limit for deleting a message for everyone, from
+// Signal-Desktop's ts/util/getDeleteMaxAgeMs.dom.ts.
+constexpr auto kDeleteForEveryoneMaxAge = int64(24 * 60 * 60 * 1000);
 
 [[nodiscard]] QString Status(const Data::Conversation &conversation) {
 	if (conversation.group) {
@@ -39,9 +48,13 @@ namespace {
 
 } // namespace
 
-Widget::Widget(QWidget *parent, not_null<Data::Session*> session)
+Widget::Widget(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox)
 : RpWidget(parent)
 , _session(session)
+, _showBox(std::move(showBox))
 , _topBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _title(Ui::CreateChild<Ui::FlatLabel>(
 	_topBar.get(),
@@ -60,6 +73,10 @@ Widget::Widget(QWidget *parent, not_null<Data::Session*> session)
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Message"_q)))
 , _send(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historySend))
+, _editBar(Ui::CreateChild<Ui::RpWidget>(this))
+, _editCancel(Ui::CreateChild<Ui::IconButton>(
+	_editBar.get(),
+	st::historyReplyCancel))
 , _background(Window::Theme::ChatBackground()) {
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -69,13 +86,22 @@ Widget::Widget(QWidget *parent, not_null<Data::Session*> session)
 
 	setupTopBar();
 	setupComposer();
+	setupEditBar();
 
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return (conversation.id == _id);
 	}) | rpl::on_next([=] {
 		updateTitle();
+		markReadIfActive();
 	}, lifetime());
+
+	base::install_event_filter(this, window(), [=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::WindowActivate) {
+			markReadIfActive();
+		}
+		return base::EventFilterResult::Continue;
+	});
 
 	_scroll->scrollTopValue(
 	) | rpl::on_next([=](int top) {
@@ -111,7 +137,9 @@ void Widget::setupComposer() {
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_composer);
 		p.fillRect(clip, st::historyComposeAreaBg);
-		p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
+		if (!_editing) {
+			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
+		}
 		if (!canSend()) {
 			p.setFont(st::normalFont);
 			p.setPen(st::historyComposeAreaFgService);
@@ -149,6 +177,140 @@ void Widget::setupComposer() {
 		return files && sendMimeData(data);
 	});
 	setAcceptDrops(true);
+}
+
+void Widget::setupEditBar() {
+	_editBar->hide();
+	_editCancel->setClickedCallback([=] {
+		cancelEditing();
+	});
+	_editBar->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = Painter(_editBar);
+		const auto width = _editBar->width();
+		p.fillRect(_editBar->rect(), st::historyComposeAreaBg);
+		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
+		if (!_editing) {
+			return;
+		}
+		st::historyEditIcon.paint(p, st::historyReplyIconPosition, width);
+		const auto left = st::historyReplySkip;
+		const auto available = std::max(
+			width - left - _editCancel->width(),
+			0);
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowActiveTextFg);
+		p.drawTextLeft(
+			left,
+			st::historyEditTitleTop,
+			width,
+			st::semiboldFont->elided(u"Edit message"_q, available));
+		p.setFont(st::normalFont);
+		p.setPen(st::historyComposeAreaFg);
+		p.drawTextLeft(
+			left,
+			st::historyEditTextTop,
+			width,
+			st::normalFont->elided(_editing->body.simplified(), available));
+	}, _editBar->lifetime());
+
+	_field->cancelled(
+	) | rpl::filter([=] {
+		return _editing.has_value();
+	}) | rpl::on_next([=] {
+		cancelEditing();
+	}, _field->lifetime());
+
+	// Up in an empty field edits our last message, like in Telegram.
+	base::install_event_filter(this, _field->rawTextEdit(), [=](not_null<QEvent*> e) {
+		if (e->type() != QEvent::KeyPress) {
+			return base::EventFilterResult::Continue;
+		}
+		const auto key = static_cast<QKeyEvent*>(e.get());
+		const auto up = (key->key() == Qt::Key_Up)
+			&& (key->modifiers() == Qt::NoModifier)
+			&& !_editing
+			&& _list
+			&& _field->getLastText().isEmpty();
+		if (up) {
+			if (const auto message = _list->lastEditable()) {
+				startEditing(*message);
+				return base::EventFilterResult::Cancel;
+			}
+		}
+		return base::EventFilterResult::Continue;
+	});
+}
+
+void Widget::startEditing(const Data::Message &message) {
+	if (!canSend()) {
+		return;
+	}
+	_editing = message;
+	_field->setTextWithTags({ message.body, {} });
+	_field->setCursorPosition(message.body.size());
+	_field->setFocus();
+	_editBar->show();
+	_editBar->update();
+	_composer->update();
+	updateGeometry();
+}
+
+void Widget::cancelEditing() {
+	if (!_editing) {
+		return;
+	}
+	_editing = std::nullopt;
+	_field->clear();
+	_editBar->hide();
+	_composer->update();
+	updateGeometry();
+}
+
+void Widget::confirmDelete(const Data::Message &message) {
+	using Status = Data::MessageStatus;
+	const auto never = message.outgoing
+		&& (message.status == Status::Failed
+			|| message.status == Status::Sending);
+	const auto age = QDateTime::currentMSecsSinceEpoch()
+		- int64(message.sentAt);
+	const auto conversation = _session->conversation(_id);
+	const auto everyone = message.outgoing
+		&& !never
+		&& !message.deleted
+		&& !_session->isSelf(_id)
+		&& (age <= kDeleteForEveryoneMaxAge);
+	const auto everyoneLabel = (!conversation || conversation->group)
+		? u"Delete for everyone"_q
+		: u"Also delete for %1"_q.arg(conversation->title);
+	const auto text = never
+		? u"This message wasn't sent, so it will just disappear."_q
+		: u"Are you sure you want to delete this message?"_q;
+	const auto service = _session->service();
+	const auto id = message.id;
+	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Delete message"_q));
+		box->addRow(object_ptr<Ui::FlatLabel>(box, text, st::boxLabel));
+		const auto checkbox = everyone
+			? box->addRow(
+				object_ptr<Ui::Checkbox>(
+					box,
+					everyoneLabel,
+					true,
+					st::defaultBoxCheckbox),
+				st::historyDeleteCheckboxPadding)
+			: nullptr;
+		box->addButton(rpl::single(u"Delete"_q), [=] {
+			if (_editing && _editing->id == id) {
+				cancelEditing();
+			}
+			service->deleteMessages({ id }, checkbox && checkbox->checked());
+			box->closeBox();
+		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
 }
 
 void Widget::chooseFiles() {
@@ -192,6 +354,7 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	if (!canSend() || _id.isEmpty()) {
 		return;
 	}
+	cancelEditing();
 	const auto id = _id;
 	const auto caption = _field->getLastText().trimmed();
 	_field->clear();
@@ -233,6 +396,7 @@ void Widget::dropEvent(QDropEvent *e) {
 }
 
 void Widget::showConversation(const QString &id) {
+	cancelEditing();
 	_id = id;
 	const auto shown = !_id.isEmpty();
 	_topBar->setVisible(shown);
@@ -261,15 +425,17 @@ void Widget::showConversation(const QString &id) {
 	) | rpl::on_next([=](const Data::Attachment &attachment) {
 		showMedia(attachment);
 	}, _list->lifetime());
+	_list->editRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		startEditing(message);
+	}, _list->lifetime());
+	_list->deleteRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		confirmDelete(message);
+	}, _list->lifetime());
 	_list->heightAddedAbove(
 	) | rpl::on_next([=](int added) {
 		_scroll->scrollToY(_scroll->scrollTop() + added);
-	}, _list->lifetime());
-	_list->incomingAdded(
-	) | rpl::filter([=] {
-		return window()->isActiveWindow();
-	}) | rpl::on_next([=] {
-		markRead();
 	}, _list->lifetime());
 	_list->heightValue(
 	) | rpl::on_next([=] {
@@ -309,8 +475,22 @@ void Widget::markRead() {
 	}
 }
 
+void Widget::markReadIfActive() {
+	if (!_id.isEmpty() && isVisible() && window()->isActiveWindow()) {
+		markRead();
+	}
+}
+
 void Widget::send() {
 	const auto text = _field->getLastText().trimmed();
+	if (_editing) {
+		const auto editing = *_editing;
+		cancelEditing();
+		if (!text.isEmpty() && text != editing.body) {
+			_session->service()->editMessage(editing.id, text);
+		}
+		return;
+	}
 	if (_id.isEmpty() || text.isEmpty() || !canSend()) {
 		return;
 	}
@@ -359,8 +539,16 @@ void Widget::updateGeometry() {
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());
 
+	const auto edit = _editing ? st::historyReplyHeight : 0;
+	_editBar->setGeometry(0, height() - composer - edit, width(), edit);
+	_editCancel->moveToRight(0, 0);
+
 	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
-	_scroll->setGeometry(0, barHeight, width(), height() - barHeight - composer);
+	_scroll->setGeometry(
+		0,
+		barHeight,
+		width(),
+		height() - barHeight - composer - edit);
 	if (_list) {
 		_list->resizeToWidth(width());
 		if (wasAtBottom) {

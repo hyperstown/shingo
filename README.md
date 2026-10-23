@@ -21,16 +21,18 @@ Early. Implemented so far:
 - Photos, stickers and files: photos and stickers download as they
   arrive, files when clicked; sending files and photos with the attach
   button, by pasting or by dropping them on the chat; a photo viewer
-- Delivery and read status of the messages you send; chats you read on
-  your phone are marked read here
+- Editing your messages and deleting messages, for everyone or just for
+  you (on all your devices); messages that failed to send just disappear
+- Delivery and read status of the messages you send, read receipts for
+  messages you read (if your account sends them), and read state synced
+  with your phone both ways
 - A Telegram-style chat list and conversation view, the side menu with
   your profile, and Night mode (Telegram's Night theme)
 
 Not yet: playing video and voice messages (they open in another app),
-animated GIFs, photo albums laid out as a grid, replies, reactions, edits,
-disappearing messages, creating or managing groups, accepting group
-invites, sealed sender for outgoing messages, sending read receipts,
-calls, stories. The local database and attachments are not encrypted at
+animated GIFs, photo albums laid out as a grid, replies, reactions, edit
+history, disappearing messages, creating or managing groups, accepting
+group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
 rest yet.
 
 ## Building

@@ -113,6 +113,8 @@ namespace {
 		.body = map[u"body"_q].toString(),
 		.status = ParseMessageStatus(map[u"status"_q].toString()),
 		.service = map[u"service"_q].toBool(),
+		.edited = map[u"edited"_q].toBool(),
+		.deleted = map[u"deleted"_q].toBool(),
 		.attachments = std::move(attachments),
 	};
 }
@@ -221,6 +223,13 @@ void Service::handleEvent(const QCborMap &event) {
 		_messageAdded.fire(ParseMessage(event[u"message"_q].toMap()));
 	} else if (type == u"message_updated"_q) {
 		_messageUpdated.fire(ParseMessage(event[u"message"_q].toMap()));
+	} else if (type == u"message_removed"_q) {
+		_messageRemoved.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.messageId = event[u"message_id"_q].toInteger(),
+		});
+	} else if (type == u"error"_q) {
+		_errors.fire(event[u"message"_q].toString());
 	} else if (type == u"send_failed"_q) {
 		qWarning()
 			<< "Send failed:"
@@ -322,8 +331,8 @@ void Service::sendFiles(
 			{ u"path"_q, file.path },
 			{ u"content_type"_q, file.contentType },
 			{ u"file_name"_q, file.fileName },
-			{ u"width"_q, file.dimensions.width() },
-			{ u"height"_q, file.dimensions.height() },
+			{ u"width"_q, std::max(file.dimensions.width(), 0) },
+			{ u"height"_q, std::max(file.dimensions.height(), 0) },
 		});
 	}
 	send(QCborMap{
@@ -331,6 +340,28 @@ void Service::sendFiles(
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, body },
 		{ u"files"_q, list },
+	});
+}
+
+void Service::deleteMessages(
+		const std::vector<int64> &messageIds,
+		bool forEveryone) {
+	auto ids = QCborArray();
+	for (const auto id : messageIds) {
+		ids.append(id);
+	}
+	send(QCborMap{
+		{ u"type"_q, u"delete_messages"_q },
+		{ u"message_ids"_q, ids },
+		{ u"for_everyone"_q, forEveryone },
+	});
+}
+
+void Service::editMessage(int64 messageId, const QString &body) {
+	send(QCborMap{
+		{ u"type"_q, u"edit_message"_q },
+		{ u"message_id"_q, messageId },
+		{ u"body"_q, body },
 	});
 }
 
@@ -360,6 +391,14 @@ rpl::producer<Data::Message> Service::messageAdded() const {
 
 rpl::producer<Data::Message> Service::messageUpdated() const {
 	return _messageUpdated.events();
+}
+
+rpl::producer<Data::MessageRemoved> Service::messageRemoved() const {
+	return _messageRemoved.events();
+}
+
+rpl::producer<QString> Service::errors() const {
+	return _errors.events();
 }
 
 } // namespace Core

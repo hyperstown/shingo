@@ -22,6 +22,10 @@ use crate::{Event, Wanted, groups};
 use crate::protocol_store::ProtocolStore;
 use crate::store::{Store, StoreError};
 
+/// Edits and deletes of messages older than this are ignored: Signal's
+/// one day limit and a day of grace for delivery.
+const MAX_REMOTE_CHANGE_AGE: u64 = 2 * 24 * 60 * 60 * 1000;
+
 /// Signal's production certificate roots for sealed sender, from
 /// Signal-Desktop's `config/production.json`.
 const SERVER_TRUST_ROOTS: [&str; 2] = [
@@ -356,11 +360,28 @@ impl Receiver {
             Some(Content::DataMessage(message)) => {
                 self.handle_data_message(envelope, sender, &message)
             }
+            Some(Content::EditMessage(edit)) => {
+                let Some(message) = edit.data_message.as_ref() else {
+                    return Ok(Vec::new());
+                };
+                let (conversation_id, _) = self
+                    .conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+                self.apply_edit(
+                    &conversation_id,
+                    &sender.service_id,
+                    edit.target_sent_timestamp(),
+                    message,
+                    envelope.server_timestamp(),
+                )
+            }
             Some(Content::SyncMessage(sync)) if sender.service_id == self.aci.service_id_string() => {
                 let mut events = self.handle_read_sync(&sync.read)?;
                 match &sync.content {
                     Some(sync_message::Content::Sent(sent)) => {
-                        events.extend(self.handle_sent_transcript(sender, sent)?);
+                        events.extend(self.handle_sent_transcript(envelope, sender, sent)?);
+                    }
+                    Some(sync_message::Content::DeleteForMe(delete)) => {
+                        events.extend(self.handle_delete_for_me(delete)?);
                     }
                     Some(sync_message::Content::FetchLatest(fetch))
                         if fetch.r#type() == sync_message::fetch_latest::Type::StorageManifest =>
@@ -437,6 +458,14 @@ impl Receiver {
         }
         let (conversation_id, group) =
             self.conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+        if let Some(delete) = &message.delete {
+            return self.apply_remote_delete(
+                &conversation_id,
+                &sender.service_id,
+                delete.target_sent_timestamp(),
+                envelope.server_timestamp(),
+            );
+        }
         let sent_at = message.timestamp.unwrap_or(envelope.client_timestamp());
         let mut events = Vec::new();
         if let Some(change) = group.and_then(|group| group.change) {
@@ -474,20 +503,44 @@ impl Receiver {
     /// A message we sent from another of our devices.
     fn handle_sent_transcript(
         &self,
+        envelope: &proto::Envelope,
         sender: &Sender,
         sent: &proto::sync_message::Sent,
     ) -> Result<Vec<Event>> {
-        let Some(message) = sent.message.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let (conversation_id, group) = self.conversation_for(message.group_v2.as_ref(), || {
+        let destination = || {
             let destination = parse_service_id(
                 sent.destination_service_id_binary.as_deref(),
                 sent.destination_service_id.as_deref(),
             )
             .ok_or(ReceiveError::Malformed("sent transcript destination"))?;
             Ok(destination.service_id_string())
-        })?;
+        };
+        if let Some(edit) = &sent.edit_message
+            && let Some(message) = edit.data_message.as_ref()
+        {
+            let (conversation_id, _) =
+                self.conversation_for(message.group_v2.as_ref(), destination)?;
+            return self.apply_edit(
+                &conversation_id,
+                &sender.service_id,
+                edit.target_sent_timestamp(),
+                message,
+                envelope.server_timestamp(),
+            );
+        }
+        let Some(message) = sent.message.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let (conversation_id, group) =
+            self.conversation_for(message.group_v2.as_ref(), destination)?;
+        if let Some(delete) = &message.delete {
+            return self.apply_remote_delete(
+                &conversation_id,
+                &sender.service_id,
+                delete.target_sent_timestamp(),
+                envelope.server_timestamp(),
+            );
+        }
         if group.is_none()
             && let Some(e164) = sent.destination_e164.as_deref().filter(|e164| !e164.is_empty())
         {
@@ -524,6 +577,114 @@ impl Receiver {
         })?;
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
+        Ok(events)
+    }
+
+    /// `author` deleted their message sent at `target` for everyone.
+    /// Mirrors `canReceiveDeleteForEveryone` in Signal-Desktop's
+    /// `ts/util/canDeleteForEveryone.preload.ts`.
+    fn apply_remote_delete(
+        &self,
+        conversation_id: &str,
+        author: &str,
+        target: u64,
+        server_timestamp: u64,
+    ) -> Result<Vec<Event>> {
+        let Some(message) = self.store.find_message(author, target)? else {
+            log::info!("dropping a delete for a message we don't have");
+            return Ok(Vec::new());
+        };
+        if message.conversation_id != conversation_id || message.service || message.deleted {
+            log::warn!("dropping a delete that doesn't match its message");
+            return Ok(Vec::new());
+        }
+        if server_timestamp.saturating_sub(message.sent_at) > MAX_REMOTE_CHANGE_AGE {
+            log::warn!("dropping a delete for an old message");
+            return Ok(Vec::new());
+        }
+        self.store.mark_deleted(message.id)?;
+        self.updated_message_events(conversation_id, message.id)
+    }
+
+    /// `author` edited their message sent at `target`. Mirrors
+    /// Signal-Desktop's `ts/util/handleEditMessage.preload.ts`.
+    fn apply_edit(
+        &self,
+        conversation_id: &str,
+        author: &str,
+        target: u64,
+        edit: &proto::DataMessage,
+        server_timestamp: u64,
+    ) -> Result<Vec<Event>> {
+        let Some(message) = self.store.find_message(author, target)? else {
+            log::info!("dropping an edit for a message we don't have");
+            return Ok(Vec::new());
+        };
+        if message.conversation_id != conversation_id || message.service || message.deleted {
+            log::warn!("dropping an edit that doesn't match its message");
+            return Ok(Vec::new());
+        }
+        let note_to_self = conversation_id == self.aci.service_id_string();
+        if !note_to_self && server_timestamp.saturating_sub(message.sent_at) > MAX_REMOTE_CHANGE_AGE
+        {
+            log::warn!("dropping an edit of an old message");
+            return Ok(Vec::new());
+        }
+        self.store.edit_message(
+            message.id,
+            edit.body.as_deref().unwrap_or_default(),
+            edit.timestamp(),
+        )?;
+        self.updated_message_events(conversation_id, message.id)
+    }
+
+    /// Messages we deleted on another device.
+    fn handle_delete_for_me(
+        &self,
+        delete: &proto::sync_message::DeleteForMe,
+    ) -> Result<Vec<Event>> {
+        use proto::addressable_message::Author;
+        let mut events = Vec::new();
+        for deletes in &delete.message_deletes {
+            for message in &deletes.messages {
+                let author = match &message.author {
+                    Some(Author::AuthorServiceId(id)) => ServiceId::parse_from_service_id_string(id),
+                    Some(Author::AuthorServiceIdBinary(id)) => {
+                        ServiceId::parse_from_service_id_binary(id)
+                    }
+                    _ => None,
+                };
+                let Some(author) = author else {
+                    continue;
+                };
+                let Some(stored) = self
+                    .store
+                    .find_message(&author.service_id_string(), message.sent_timestamp())?
+                else {
+                    continue;
+                };
+                if let Some(conversation_id) = self.store.delete_message(stored.id)? {
+                    events.push(Event::MessageRemoved {
+                        conversation_id: conversation_id.clone(),
+                        message_id: stored.id,
+                    });
+                    if let Some(conversation) = self.store.conversation(&conversation_id)? {
+                        events.push(Event::ConversationUpdated { conversation });
+                    }
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    fn updated_message_events(&self, conversation_id: &str, id: i64) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        if let Some(message) = self.store.message(id)? {
+            events.push(Event::MessageUpdated { message });
+        }
+        if let Some(conversation) = self.store.conversation(conversation_id)? {
+            events.push(Event::ConversationUpdated { conversation });
+        }
         Ok(events)
     }
 
@@ -821,7 +982,83 @@ mod tests {
         assert_eq!(receiver.store.groups_to_fetch().unwrap(), [(group_id, master_key)]);
         let sender = receiver.store.conversation(&alice.aci.service_id_string()).unwrap().unwrap();
         assert_eq!(sender.last_activity, 0, "the sender is a contact, not a chat");
-        assert_eq!(receiver.store.profiles_to_fetch().unwrap().len(), 1, "authors get names");
+        assert_eq!(receiver.store.profiles_to_fetch(0).unwrap().len(), 1, "authors get names");
+    }
+
+    fn deliver(
+        receiver: &Receiver,
+        our_address: &ProtocolAddress,
+        alice: &mut Alice,
+        content: &proto::Content,
+        timestamp: u64,
+    ) -> Vec<Event> {
+        let encrypted = futures::executor::block_on(message_encrypt(
+            &pad(content),
+            our_address,
+            &alice.address,
+            &mut alice.store.session_store,
+            &mut alice.store.identity_store,
+            SystemTime::now(),
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        let envelope = proto::Envelope {
+            r#type: Some(envelope::Type::PrekeyMessage.into()),
+            source_service_id: Some(alice.aci.service_id_string()),
+            source_device_id: Some(1),
+            destination_service_id: Some(our_address.name().to_owned()),
+            client_timestamp: Some(timestamp),
+            server_timestamp: Some(timestamp + 1),
+            content: Some(encrypted.serialize().to_vec()),
+            ..Default::default()
+        };
+        receiver.process(&envelope.encode_to_vec()).unwrap()
+    }
+
+    #[test]
+    fn edits_and_deletes_apply_to_the_authors_messages() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        deliver(&receiver, &our_address, &mut alice, &text("frist", now), now);
+        let edit = proto::Content {
+            content: Some(proto::content::Content::EditMessage(proto::EditMessage {
+                target_sent_timestamp: Some(now),
+                data_message: Some(proto::DataMessage {
+                    body: Some("first".into()),
+                    timestamp: Some(now + 10),
+                    ..Default::default()
+                }),
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &edit, now + 10);
+        let alice_id = alice.aci.service_id_string();
+        let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].body, "first");
+        assert!(messages[0].edited);
+
+        // Someone else can't delete Alice's message: it's addressed by
+        // author, so Alice's delete is the only one that finds it.
+        let delete = |target| proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                timestamp: Some(now + 20),
+                delete: Some(proto::data_message::Delete {
+                    target_sent_timestamp: Some(target),
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &delete(now + 999), now + 20);
+        assert!(!receiver.store.messages(&alice_id, None, 10).unwrap()[0].deleted);
+        deliver(&receiver, &our_address, &mut alice, &delete(now), now + 21);
+        let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+        assert_eq!(messages.len(), 1, "the delete itself isn't a message");
+        assert!(messages[0].deleted);
+        assert_eq!(messages[0].body, "");
+        let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
+        assert_eq!(conversation.preview, "This message was deleted.");
     }
 
     #[test]

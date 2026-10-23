@@ -4,6 +4,7 @@
 #include "data/data_session.h"
 #include "dialogs/dialogs_widget.h"
 #include "history/history_widget.h"
+#include "ui/layers/box_content.h"
 #include "ui/qt_object_factory.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
@@ -13,7 +14,8 @@ namespace Window {
 
 SessionWidget::SessionWidget(
 	QWidget *parent,
-	not_null<Core::Service*> service)
+	not_null<Core::Service*> service,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox)
 : RpWidget(parent)
 , _session(std::make_unique<Data::Session>(service)) {
 	const auto dialogs = Ui::CreateChild<Dialogs::Widget>(
@@ -21,7 +23,8 @@ SessionWidget::SessionWidget(
 		_session.get());
 	const auto history = Ui::CreateChild<History::Widget>(
 		this,
-		_session.get());
+		_session.get(),
+		std::move(showBox));
 	const auto separator = Ui::CreateChild<Ui::RpWidget>(this);
 	separator->paintRequest(
 	) | rpl::on_next([=](QRect clip) {

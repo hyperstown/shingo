@@ -157,6 +157,15 @@ pub struct Outgoing {
     profile_key: Vec<u8>,
 }
 
+pub enum Outbound {
+    Data(proto::DataMessage),
+    /// A new version of our message sent at `target`.
+    Edit {
+        target: u64,
+        data: proto::DataMessage,
+    },
+}
+
 pub enum Destination {
     Direct(ServiceId),
     Group {
@@ -210,20 +219,22 @@ impl Outgoing {
             .ok_or(SendError::Server("duplicate message timestamp".into()))
     }
 
+    /// Sends a data message, or an edit of one, to everyone in the
+    /// destination and a transcript of it to our other devices.
+    /// `timestamp` is the new message's own timestamp.
     pub async fn send(
         &self,
         chat: &AuthenticatedChatConnection,
-        message: &Message,
         destination: &Destination,
-        attachments: Vec<proto::AttachmentPointer>,
+        timestamp: u64,
+        outbound: Outbound,
     ) -> Result<()> {
-        let mut data = proto::DataMessage {
-            body: Some(message.body.clone()).filter(|body| !body.is_empty()),
-            attachments,
-            timestamp: Some(message.sent_at),
-            profile_key: Some(self.profile_key.clone()),
-            ..Default::default()
+        let (mut data, edit_target) = match outbound {
+            Outbound::Data(data) => (data, None),
+            Outbound::Edit { target, data } => (data, Some(target)),
         };
+        data.timestamp = Some(timestamp);
+        data.profile_key = Some(self.profile_key.clone());
         // Note to Self only goes to our other devices, as the transcript.
         let recipients = match destination {
             Destination::Direct(recipient) if *recipient == ServiceId::from(self.aci) => {
@@ -247,8 +258,15 @@ impl Outgoing {
                     .collect()
             }
         };
+        let edit = edit_target.map(|target| proto::EditMessage {
+            target_sent_timestamp: Some(target),
+            data_message: Some(data.clone()),
+        });
         let content = proto::Content {
-            content: Some(proto::content::Content::DataMessage(data.clone())),
+            content: Some(match &edit {
+                Some(edit) => proto::content::Content::EditMessage(edit.clone()),
+                None => proto::content::Content::DataMessage(data.clone()),
+            }),
             ..Default::default()
         };
         let padded = pad(&content);
@@ -257,7 +275,7 @@ impl Outgoing {
                 let padded = &padded;
                 async move {
                     let result = self
-                        .send_to(chat, recipient, message.sent_at, Payload::Message(padded))
+                        .send_to(chat, recipient, timestamp, Payload::Message(padded), true)
                         .await;
                     (recipient, result)
                 }
@@ -284,25 +302,29 @@ impl Outgoing {
             return Err(error);
         }
 
+        let mut sent = proto::sync_message::Sent {
+            destination_service_id: match destination {
+                Destination::Direct(recipient) => Some(recipient.service_id_string()),
+                Destination::Group { .. } => None,
+            },
+            timestamp: Some(timestamp),
+            unidentified_status: delivered
+                .iter()
+                .map(|recipient| proto::sync_message::sent::UnidentifiedDeliveryStatus {
+                    destination_service_id: Some(recipient.service_id_string()),
+                    unidentified: Some(false),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        match edit {
+            Some(edit) => sent.edit_message = Some(edit),
+            None => sent.message = Some(data),
+        }
         let transcript = proto::Content {
             content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::Sent(proto::sync_message::Sent {
-                    destination_service_id: match destination {
-                        Destination::Direct(recipient) => Some(recipient.service_id_string()),
-                        Destination::Group { .. } => None,
-                    },
-                    timestamp: Some(message.sent_at),
-                    message: Some(data),
-                    unidentified_status: delivered
-                        .iter()
-                        .map(|recipient| proto::sync_message::sent::UnidentifiedDeliveryStatus {
-                            destination_service_id: Some(recipient.service_id_string()),
-                            unidentified: Some(false),
-                            ..Default::default()
-                        })
-                        .collect(),
-                    ..Default::default()
-                })),
+                content: Some(proto::sync_message::Content::Sent(sent)),
                 ..Default::default()
             })),
             ..Default::default()
@@ -311,8 +333,9 @@ impl Outgoing {
             .send_to(
                 chat,
                 self.aci.into(),
-                message.sent_at,
+                timestamp,
                 Payload::SyncToOurDevices(&pad(&transcript)),
+                true,
             )
             .await
         {
@@ -322,12 +345,110 @@ impl Outgoing {
         Ok(())
     }
 
+    /// Tells our other devices we deleted these messages here, as
+    /// (conversation, author, sent_at).
+    pub async fn send_delete_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        deleted: &[(proto::ConversationIdentifier, String, u64)],
+    ) -> Result<()> {
+        let mut by_conversation: Vec<proto::sync_message::delete_for_me::MessageDeletes> =
+            Vec::new();
+        for (conversation, author, sent_at) in deleted {
+            let message = proto::AddressableMessage {
+                author: Some(proto::addressable_message::Author::AuthorServiceId(
+                    author.clone(),
+                )),
+                sent_timestamp: Some(*sent_at),
+            };
+            match by_conversation
+                .iter_mut()
+                .find(|deletes| deletes.conversation.as_ref() == Some(conversation))
+            {
+                Some(deletes) => deletes.messages.push(message),
+                None => by_conversation.push(proto::sync_message::delete_for_me::MessageDeletes {
+                    conversation: Some(conversation.clone()),
+                    messages: vec![message],
+                }),
+            }
+        }
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::DeleteForMe(
+                    proto::sync_message::DeleteForMe {
+                        message_deletes: by_conversation,
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
+    /// Tells `author` we read their messages sent at `timestamps`.
+    pub async fn send_read_receipt(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        author: ServiceId,
+        timestamps: Vec<u64>,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::ReceiptMessage(proto::ReceiptMessage {
+                r#type: Some(proto::receipt_message::Type::Read.into()),
+                timestamp: timestamps,
+            })),
+            ..Default::default()
+        };
+        self.send_to(chat, author, now_millis(), Payload::Message(&pad(&content)), false)
+            .await
+    }
+
+    /// Tells our other devices which messages we read here.
+    pub async fn send_read_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        read: &[(String, u64)],
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                read: read
+                    .iter()
+                    .map(|(author, timestamp)| proto::sync_message::Read {
+                        sender_aci: Some(author.clone()),
+                        timestamp: Some(*timestamp),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
     async fn send_to(
         &self,
         chat: &AuthenticatedChatConnection,
         destination: ServiceId,
         timestamp: u64,
         payload: Payload<'_>,
+        urgent: bool,
     ) -> Result<()> {
         let (plaintext, sync) = match payload {
             Payload::Message(plaintext) => (plaintext, false),
@@ -365,7 +486,7 @@ impl Outgoing {
             let timestamp = Timestamp::from_epoch_millis(timestamp);
             let mismatch = if sync {
                 match chat
-                    .as_typed(|chat| chat.send_sync_message(timestamp, &messages, true))
+                    .as_typed(|chat| chat.send_sync_message(timestamp, &messages, urgent))
                     .await
                 {
                     Ok(()) => return Ok(()),
@@ -375,7 +496,7 @@ impl Outgoing {
             } else {
                 match chat
                     .as_typed(|chat| {
-                        chat.send_message(destination, timestamp, &messages, false, true)
+                        chat.send_message(destination, timestamp, &messages, false, urgent)
                     })
                     .await
                 {

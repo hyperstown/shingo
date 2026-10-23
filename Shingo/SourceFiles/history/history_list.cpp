@@ -7,12 +7,15 @@
 #include "ui/format.h"
 #include "ui/painter.h"
 #include "ui/userpic.h"
+#include "ui/text/text_utilities.h"
 #include "ui/widgets/popup_menu.h"
 
 #include <QtCore/QDate>
 #include <QtCore/QFileInfo>
 #include <QtCore/QStandardPaths>
+#include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
@@ -35,6 +38,10 @@ constexpr auto kSpinnerPeriod = crl::time(1200);
 
 // Blurred previews are decoded this small and scaled up.
 constexpr auto kBlurSize = 32;
+
+// Signal lets you edit your messages for a day, from Signal-Desktop's
+// ts/util/canEditMessage.dom.ts.
+constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 
 [[nodiscard]] bool Attached(const Data::Message &a, const Data::Message &b) {
 	return !a.service
@@ -235,6 +242,13 @@ ListWidget::ListWidget(
 		updateMessage(message);
 	}, lifetime());
 
+	service->messageRemoved(
+	) | rpl::filter([=](const Data::MessageRemoved &removed) {
+		return (removed.conversationId == _conversationId);
+	}) | rpl::on_next([=](const Data::MessageRemoved &removed) {
+		removeMessage(removed.messageId);
+	}, lifetime());
+
 	// Names of group members arrive as their profiles are fetched.
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
@@ -256,12 +270,47 @@ rpl::producer<int> ListWidget::heightAddedAbove() const {
 	return _heightAddedAbove.events();
 }
 
-rpl::producer<> ListWidget::incomingAdded() const {
-	return _incomingAdded.events();
-}
-
 rpl::producer<Data::Attachment> ListWidget::mediaOpenRequests() const {
 	return _mediaOpenRequests.events();
+}
+
+rpl::producer<Data::Message> ListWidget::editRequests() const {
+	return _editRequests.events();
+}
+
+rpl::producer<Data::Message> ListWidget::deleteRequests() const {
+	return _deleteRequests.events();
+}
+
+bool ListWidget::canEdit(const Data::Message &message) const {
+	using Status = Data::MessageStatus;
+	const auto sent = (message.status == Status::Sent)
+		|| (message.status == Status::Delivered)
+		|| (message.status == Status::Read);
+	const auto age = QDateTime::currentMSecsSinceEpoch() - int64(message.sentAt);
+	const auto voice = ranges::any_of(
+		message.attachments,
+		[](const Data::Attachment &attachment) {
+			return attachment.kind == Data::AttachmentKind::Voice;
+		});
+	return message.outgoing
+		&& sent
+		&& !message.service
+		&& !message.deleted
+		&& !message.body.isEmpty()
+		&& !voice
+		&& (age <= kEditMaxAge || _session->isSelf(_conversationId));
+}
+
+std::optional<Data::Message> ListWidget::lastEditable() const {
+	for (auto i = _elements.rbegin(); i != _elements.rend(); ++i) {
+		if (i->data.outgoing && !i->data.service) {
+			return canEdit(i->data)
+				? std::make_optional(i->data)
+				: std::nullopt;
+		}
+	}
+	return std::nullopt;
 }
 
 auto ListWidget::makeElement(const Data::Message &message) const -> Element {
@@ -280,7 +329,16 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	result.sticker = (message.attachments.size() == 1)
 		&& (message.attachments.front().kind == Data::AttachmentKind::Sticker)
 		&& message.body.isEmpty();
-	result.text.setText(st::msgTextStyle, message.body);
+	if (message.deleted) {
+		result.text.setMarkedText(
+			st::msgTextStyle,
+			Ui::Text::Italic(u"This message was deleted."_q));
+	} else {
+		result.text.setText(st::msgTextStyle, message.body);
+	}
+	if (message.edited) {
+		result.time = u"edited "_q + result.time;
+	}
 	auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
 	if (message.outgoing) {
 		skip += StatusWidth();
@@ -335,9 +393,6 @@ void ListWidget::addMessage(const Data::Message &message) {
 	_elements.insert(position, makeElement(message));
 	refreshGrouping();
 	relayout();
-	if (!message.outgoing) {
-		_incomingAdded.fire({});
-	}
 }
 
 void ListWidget::updateMessage(const Data::Message &message) {
@@ -358,6 +413,19 @@ void ListWidget::updateMessage(const Data::Message &message) {
 			return;
 		}
 	}
+}
+
+void ListWidget::removeMessage(int64 id) {
+	const auto i = ranges::find(_elements, id, [](const Element &e) {
+		return e.data.id;
+	});
+	if (i == end(_elements)) {
+		return;
+	}
+	_elements.erase(i);
+	_over = _pressed = Hit();
+	refreshGrouping();
+	relayout();
 }
 
 void ListWidget::refreshGrouping() {
@@ -629,13 +697,14 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 	if (i == end(_elements) || !i->bubble.contains(point)) {
 		return {};
 	}
+	const auto index = int(i - begin(_elements));
 	const auto local = point - i->bubble.topLeft();
 	for (auto j = 0, count = int(i->media.size()); j != count; ++j) {
 		if (i->media[j].rect.contains(local)) {
-			return { int(i - begin(_elements)), j };
+			return { index, j };
 		}
 	}
-	return {};
+	return { index, -1 };
 }
 
 auto ListWidget::media(Hit hit) const -> const Media * {
@@ -712,23 +781,41 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
-	const auto found = media(hitTest(e->pos()));
-	if (!found
-		|| found->data.state != Data::AttachmentState::Ready
-		|| found->data.path.isEmpty()) {
+	const auto hit = hitTest(e->pos());
+	if (hit.element < 0 || _elements[hit.element].data.service) {
 		return;
 	}
-	const auto attachment = found->data;
+	const auto message = _elements[hit.element].data;
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::defaultPopupMenu);
-	_menu->addAction(u"Open"_q, [=] {
-		QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
-	});
-	_menu->addAction(u"Save As…"_q, [=] {
-		saveAs(attachment);
-	});
-	_menu->addAction(u"Show in Folder"_q, [=] {
-		QDesktopServices::openUrl(QUrl::fromLocalFile(
-			QFileInfo(attachment.path).absolutePath()));
+	const auto found = media(hit);
+	if (found
+		&& found->data.state == Data::AttachmentState::Ready
+		&& !found->data.path.isEmpty()) {
+		const auto attachment = found->data;
+		_menu->addAction(u"Open"_q, [=] {
+			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
+		});
+		_menu->addAction(u"Save As…"_q, [=] {
+			saveAs(attachment);
+		});
+		_menu->addAction(u"Show in Folder"_q, [=] {
+			QDesktopServices::openUrl(QUrl::fromLocalFile(
+				QFileInfo(attachment.path).absolutePath()));
+		});
+		_menu->addSeparator();
+	}
+	if (!message.body.isEmpty() && !message.deleted) {
+		_menu->addAction(u"Copy Text"_q, [=] {
+			QGuiApplication::clipboard()->setText(message.body);
+		});
+	}
+	if (canEdit(message)) {
+		_menu->addAction(u"Edit"_q, [=] {
+			_editRequests.fire_copy(message);
+		});
+	}
+	_menu->addAction(u"Delete"_q, [=] {
+		_deleteRequests.fire_copy(message);
 	});
 	_menu->popup(e->globalPos());
 }
@@ -889,7 +976,9 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 		}
 	}
 	if (!element.text.isEmpty()) {
-		p.setPen(outgoing ? st::historyTextOutFg : st::historyTextInFg);
+		p.setPen(element.data.deleted
+			? (outgoing ? st::msgOutDateFg : st::msgInDateFg)
+			: (outgoing ? st::historyTextOutFg : st::historyTextInFg));
 		element.text.drawLeft(
 			p,
 			bubble.x() + padding.left(),

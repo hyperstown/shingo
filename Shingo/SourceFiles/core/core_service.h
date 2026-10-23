@@ -67,6 +67,8 @@ public:
 		const QString &body,
 		const std::vector<Data::OutgoingFile> &files);
 	void downloadAttachment(int64 attachmentId);
+	void deleteMessages(const std::vector<int64> &messageIds, bool forEveryone);
+	void editMessage(int64 messageId, const QString &body);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -74,6 +76,9 @@ public:
 	[[nodiscard]] rpl::producer<Data::MessagesSlice> messagesLoaded() const;
 	[[nodiscard]] rpl::producer<Data::Message> messageAdded() const;
 	[[nodiscard]] rpl::producer<Data::Message> messageUpdated() const;
+	[[nodiscard]] rpl::producer<Data::MessageRemoved> messageRemoved() const;
+	// Things the user asked for that didn't work, to show as toasts.
+	[[nodiscard]] rpl::producer<QString> errors() const;
 
 private:
 	static void Wake(void *context);
@@ -96,6 +101,8 @@ private:
 	rpl::event_stream<Data::MessagesSlice> _messagesLoaded;
 	rpl::event_stream<Data::Message> _messageAdded;
 	rpl::event_stream<Data::Message> _messageUpdated;
+	rpl::event_stream<Data::MessageRemoved> _messageRemoved;
+	rpl::event_stream<QString> _errors;
 
 };
 

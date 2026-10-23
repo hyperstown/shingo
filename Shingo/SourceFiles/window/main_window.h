@@ -10,6 +10,7 @@ class Service;
 } // namespace Core
 
 namespace Ui {
+class BoxContent;
 class LayerStackWidget;
 } // namespace Ui
 
@@ -21,6 +22,7 @@ public:
 	~MainWindow();
 
 	void showMainMenu();
+	void showBox(object_ptr<Ui::BoxContent> box);
 
 private:
 	void showContent(object_ptr<Ui::RpWidget> content);

@@ -109,6 +109,14 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         }
     }
     store.mark_read("00000000-0000-4000-8000-0000000000d4")?;
+    let alice = "00000000-0000-4000-8000-0000000000a1";
+    for message in store.messages(alice, None, 50)? {
+        if message.body == "Ten minutes max" {
+            store.mark_deleted(message.id)?;
+        } else if message.body == "No worries, I just got here too." {
+            store.edit_message(message.id, "No worries, I only just got here too.", message.sent_at + MINUTE)?;
+        }
+    }
     store.set_local_aci(us);
     store.ensure_conversation(us, ConversationKind::Direct)?;
     store.set_avatar(

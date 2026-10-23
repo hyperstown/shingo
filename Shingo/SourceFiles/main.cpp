@@ -9,6 +9,7 @@
 #include "base/concurrent_timer.h"
 #include "base/invoke_queued.h"
 #include "ui/effects/animations.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/logo.h"
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
@@ -25,8 +26,10 @@ namespace {
 constexpr auto kScreenshotDelay = crl::time(1500);
 
 // Development aid: SHINGO_SCREENSHOT=file renders the window to an image
-// and quits, SHINGO_SCREENSHOT_CLICK=x,y[;x,y...] clicks there first, one
-// click per delay.
+// and quits. SHINGO_SCREENSHOT_CLICK lists steps to do first, one per
+// delay, separated by ';': "x,y" clicks there, "r:x,y" asks for the context
+// menu there, "menu:Text" picks that item of the open menu, "key:Up"
+// presses a key in the focused widget.
 void Click(not_null<QWidget*> window, QPoint point) {
 	const auto target = window->childAt(point);
 	if (!target) {
@@ -49,23 +52,79 @@ void Click(not_null<QWidget*> window, QPoint point) {
 	}
 }
 
+void ContextMenu(not_null<QWidget*> window, QPoint point) {
+	const auto target = window->childAt(point);
+	if (!target) {
+		return;
+	}
+	const auto local = target->mapFrom(window, point);
+	auto event = QContextMenuEvent(
+		QContextMenuEvent::Mouse,
+		local,
+		target->mapToGlobal(local));
+	QCoreApplication::sendEvent(target, &event);
+}
+
+void PickMenuItem(const QString &text) {
+	for (const auto widget : QApplication::topLevelWidgets()) {
+		const auto menu = dynamic_cast<Ui::PopupMenu*>(widget);
+		if (!menu || !menu->isVisible()) {
+			continue;
+		}
+		for (const auto action : menu->actions()) {
+			if (action->text() == text) {
+				// Menu callbacks are queued, so the menu has to stay alive.
+				action->trigger();
+				return;
+			}
+		}
+	}
+}
+
+void PressKey(const QString &name) {
+	const auto target = QApplication::focusWidget();
+	const auto key = QKeySequence::fromString(name);
+	if (!target || key.isEmpty()) {
+		return;
+	}
+	for (const auto type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+		auto event = QKeyEvent(type, key[0].key(), Qt::NoModifier);
+		QCoreApplication::sendEvent(target, &event);
+	}
+}
+
+void Step(not_null<QWidget*> window, const QString &step) {
+	if (step.startsWith(u"menu:"_q)) {
+		PickMenuItem(step.mid(5));
+	} else if (step.startsWith(u"key:"_q)) {
+		PressKey(step.mid(4));
+	} else {
+		const auto context = step.startsWith(u"r:"_q);
+		const auto coordinates = step.mid(context ? 2 : 0).split(',');
+		if (coordinates.size() != 2) {
+			return;
+		}
+		const auto point = QPoint(
+			coordinates[0].toInt(),
+			coordinates[1].toInt());
+		if (context) {
+			ContextMenu(window, point);
+		} else {
+			Click(window, point);
+		}
+	}
+}
+
 void ScheduleScreenshot(not_null<QWidget*> window) {
 	const auto path = qEnvironmentVariable("SHINGO_SCREENSHOT");
 	if (path.isEmpty()) {
 		return;
 	}
 	auto delay = kScreenshotDelay;
-	const auto clicks = qEnvironmentVariable("SHINGO_SCREENSHOT_CLICK")
+	const auto steps = qEnvironmentVariable("SHINGO_SCREENSHOT_CLICK")
 		.split(';', Qt::SkipEmptyParts);
-	for (const auto &click : clicks) {
-		const auto coordinates = click.split(',');
-		if (coordinates.size() != 2) {
-			continue;
-		}
-		const auto point = QPoint(
-			coordinates[0].toInt(),
-			coordinates[1].toInt());
-		base::call_delayed(delay, window, [=] { Click(window, point); });
+	for (const auto &step : steps) {
+		base::call_delayed(delay, window, [=] { Step(window, step); });
 		delay += kScreenshotDelay;
 	}
 	base::call_delayed(delay + kScreenshotDelay, window, [=] {
@@ -130,6 +189,10 @@ int main(int argc, char *argv[]) {
 	});
 
 	const auto result = sandbox.exec();
-	window = nullptr;
+
+	// Closing open layers animates, which needs a running event loop.
+	sandbox.customEnterFromEventLoop([&] {
+		window = nullptr;
+	});
 	return result;
 }

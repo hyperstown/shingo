@@ -11,12 +11,19 @@ namespace Data {
 class Session;
 } // namespace Data
 
+namespace Ui {
+class BoxContent;
+} // namespace Ui
+
 namespace Window {
 
 // Chat list on the left, the open conversation on the right.
 class SessionWidget final : public Ui::RpWidget {
 public:
-	SessionWidget(QWidget *parent, not_null<Core::Service*> service);
+	SessionWidget(
+		QWidget *parent,
+		not_null<Core::Service*> service,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 	~SessionWidget();
 
 	[[nodiscard]] rpl::producer<> mainMenuRequests() const;

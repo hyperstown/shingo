@@ -93,7 +93,15 @@ struct Message {
 	QString body;
 	MessageStatus status = MessageStatus::Sent;
 	bool service = false;
+	bool edited = false;
+	// Deleted for everyone by its author; only a notice remains.
+	bool deleted = false;
 	std::vector<Attachment> attachments;
+};
+
+struct MessageRemoved {
+	QString conversationId;
+	int64 messageId = 0;
 };
 
 struct MessagesSlice {

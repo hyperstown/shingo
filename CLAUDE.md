@@ -13,8 +13,9 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   `cargo run --example seed --features dev -- <dir>/Shingo` (same podman
   invocation), then run the app with `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`.
 - Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
-  optionally `SHINGO_SCREENSHOT_CLICK="x,y;x,y"` to click first (window
-  coordinates, the title bar is about 32px). UI settings live in
+  optionally `SHINGO_SCREENSHOT_CLICK="x,y;r:x,y;menu:Delete;key:Up"` to
+  click, open a context menu, pick a menu item or press a key first
+  (window coordinates, the title bar is about 32px). UI settings live in
   `<data dir>/Shingo/settings.ini`.
 - Reference sources for reading only live in `ref/` (gitignored):
   Signal-Desktop, libsignal, tdesktop. Signal-Desktop is the reference for

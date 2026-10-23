@@ -31,10 +31,14 @@ public:
 	// Fired with the added height when older messages were inserted above,
 	// so the scroll can keep the visible messages in place.
 	[[nodiscard]] rpl::producer<int> heightAddedAbove() const;
-	[[nodiscard]] rpl::producer<> incomingAdded() const;
 
 	// A downloaded photo or sticker the user clicked.
 	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
+	[[nodiscard]] rpl::producer<Data::Message> editRequests() const;
+	[[nodiscard]] rpl::producer<Data::Message> deleteRequests() const;
+
+	// Our newest message that can still be edited, for the Up key.
+	[[nodiscard]] std::optional<Data::Message> lastEditable() const;
 
 protected:
 	int resizeGetHeight(int newWidth) override;
@@ -82,6 +86,8 @@ private:
 	void applySlice(Data::MessagesSlice &&slice);
 	void addMessage(const Data::Message &message);
 	void updateMessage(const Data::Message &message);
+	void removeMessage(int64 id);
+	[[nodiscard]] bool canEdit(const Data::Message &message) const;
 	void refreshGrouping();
 	void relayout();
 	[[nodiscard]] int layout(int width);
@@ -138,8 +144,9 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
 	rpl::event_stream<int> _heightAddedAbove;
-	rpl::event_stream<> _incomingAdded;
 	rpl::event_stream<Data::Attachment> _mediaOpenRequests;
+	rpl::event_stream<Data::Message> _editRequests;
+	rpl::event_stream<Data::Message> _deleteRequests;
 
 };
 

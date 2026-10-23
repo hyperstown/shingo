@@ -109,6 +109,25 @@ historyComposeField: InputField(defaultInputField) {
 	duration: 100;
 }
 historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+historyReplyHeight: 49px;
+historyReplySkip: 53px;
+historyReplyIconPosition: point(7px, 7px);
+historyEditIcon: icon {{ "chat/input_edit", historyReplyIconFg }};
+historyEditTitleTop: 7px;
+historyEditTextTop: 26px;
+historyReplyCancel: IconButton(defaultIconButton) {
+	width: 49px;
+	height: 49px;
+	icon: icon {{ "box_button_close", historyReplyCancelFg }};
+	iconOver: icon {{ "box_button_close", historyReplyCancelFgOver }};
+	rippleAreaPosition: point(4px, 4px);
+	rippleAreaSize: 40px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: windowBgOver;
+	}
+}
+historyDeleteCheckboxPadding: margins(22px, 14px, 22px, 4px);
+
 historyAttach: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;
