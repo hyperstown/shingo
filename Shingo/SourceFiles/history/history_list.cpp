@@ -3,6 +3,7 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "history/history_seen_action.h"
 #include "ui/blurhash.h"
 #include "ui/format.h"
 #include "ui/painter.h"
@@ -781,12 +782,13 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
+	using Status = Data::MessageStatus;
 	const auto hit = hitTest(e->pos());
 	if (hit.element < 0 || _elements[hit.element].data.service) {
 		return;
 	}
 	const auto message = _elements[hit.element].data;
-	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::defaultPopupMenu);
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	const auto found = media(hit);
 	if (found
 		&& found->data.state == Data::AttachmentState::Ready
@@ -794,29 +796,48 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		const auto attachment = found->data;
 		_menu->addAction(u"Open"_q, [=] {
 			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
-		});
+		}, Visual(attachment) ? &st::historyMenuIconPhoto : &st::historyMenuIconFile);
 		_menu->addAction(u"Save As…"_q, [=] {
 			saveAs(attachment);
-		});
+		}, &st::historyMenuIconSaveAs);
 		_menu->addAction(u"Show in Folder"_q, [=] {
 			QDesktopServices::openUrl(QUrl::fromLocalFile(
 				QFileInfo(attachment.path).absolutePath()));
-		});
-		_menu->addSeparator();
+		}, &st::historyMenuIconShowInFolder);
 	}
 	if (!message.body.isEmpty() && !message.deleted) {
 		_menu->addAction(u"Copy Text"_q, [=] {
 			QGuiApplication::clipboard()->setText(message.body);
-		});
+		}, &st::historyMenuIconCopy);
 	}
 	if (canEdit(message)) {
 		_menu->addAction(u"Edit"_q, [=] {
 			_editRequests.fire_copy(message);
-		});
+		}, &st::historyMenuIconEdit);
 	}
 	_menu->addAction(u"Delete"_q, [=] {
 		_deleteRequests.fire_copy(message);
-	});
+	}, &st::historyMenuIconDelete);
+
+	const auto sent = (message.status == Status::Sent)
+		|| (message.status == Status::Delivered)
+		|| (message.status == Status::Read);
+	const auto seen = message.outgoing
+		&& sent
+		&& !message.deleted
+		&& !_session->isSelf(_conversationId);
+	const auto edited = message.edited && message.editedAt && !message.deleted;
+	if (seen || edited) {
+		_menu->addSeparator(&st::historyMenuSeparator);
+	}
+	if (edited) {
+		_menu->addAction(CreateEditedAction(_menu.get(), message.editedAt));
+	}
+	if (seen) {
+		_menu->addAction(isGroup()
+			? CreateSeenAction(_menu.get(), _session, message)
+			: CreateReadAction(_menu.get(), _session, message));
+	}
 	_menu->popup(e->globalPos());
 }
 

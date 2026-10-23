@@ -128,6 +128,48 @@ historyReplyCancel: IconButton(defaultIconButton) {
 }
 historyDeleteCheckboxPadding: margins(22px, 14px, 22px, 4px);
 
+historyMenuIconPhoto: icon {{ "menu/image", menuIconColor }};
+historyMenuIconFile: icon {{ "menu/file", menuIconColor }};
+historyMenuIconSaveAs: icon {{ "menu/download", menuIconColor }};
+historyMenuIconShowInFolder: icon {{ "menu/show_in_folder", menuIconColor }};
+historyMenuIconCopy: icon {{ "menu/copy", menuIconColor }};
+historyMenuIconEdit: icon {{ "menu/edit", menuIconColor }};
+historyMenuIconDelete: icon {{ "menu/delete", menuIconColor }};
+historyMenuSeparator: MenuSeparator(defaultMenuSeparator) {
+	padding: margins(0px, 4px, 0px, 4px);
+	width: 6px;
+}
+
+// The "Seen" row and its list, after Telegram's who-read menu.
+historySeenMenu: PopupMenu(popupMenuWithIcons) {
+	scrollPadding: margins(0px, 6px, 0px, 4px);
+	maxHeight: 400px;
+}
+historySeenPadding: margins(44px, 9px, 17px, 7px);
+historySeenIconPosition: point(15px, 7px);
+historySeenChecks: icon {{ "menu/read_ticks", windowBoldFg }};
+historySeenChecksDisabled: icon {{ "menu/read_ticks", menuFgDisabled }};
+historySeenUserpicSize: 22px;
+historySeenUserpicShift: 8px;
+historySeenUserpicStroke: 2px;
+historySeenPhotoLeft: 13px;
+historySeenPhotoSize: 30px;
+historySeenPhotoSkip: 5px;
+historySeenNameLeft: 57px;
+historySeenNameTop: 3px;
+historySeenDateTop: 20px;
+historySeenDateSkip: 15px;
+historySeenDateFont: font(12px);
+historySeenDateChecks: icon {{ "menu/read_ticks_s", windowSubTextFg }};
+historySeenDateChecksOver: icon {{ "menu/read_ticks_s", windowSubTextFgOver }};
+historySeenDateChecksPosition: point(-7px, -4px);
+historyWhenPadding: margins(34px, 3px, 17px, 4px);
+historyWhenIconPosition: point(8px, 0px);
+historyWhenFont: font(12px);
+historyWhenEdited: icon {{ "menu/edited_status", windowBoldFg }};
+historyWhenRead: icon {{ "menu/read_ticks", windowBoldFg }};
+historyWhenDelivered: icon {{ "menu/read_ticks", menuFgDisabled }};
+
 historyAttach: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;

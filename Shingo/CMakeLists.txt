@@ -52,6 +52,8 @@ PRIVATE
     dialogs/dialogs_widget.h
     history/history_list.cpp
     history/history_list.h
+    history/history_seen_action.cpp
+    history/history_seen_action.h
     history/history_widget.cpp
     history/history_widget.h
     intro/intro_link.cpp

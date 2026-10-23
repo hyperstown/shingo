@@ -19,14 +19,16 @@
 #include <QtGui/QScreen>
 #include <QtCore/qmath.h>
 
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <qpa/qplatformscreen.h>
 
 namespace {
 
 constexpr auto kScreenshotDelay = crl::time(1500);
 
-// Development aid: SHINGO_SCREENSHOT=file renders the window to an image
-// and quits. SHINGO_SCREENSHOT_CLICK lists steps to do first, one per
+// Development aid: SHINGO_SCREENSHOT=file renders the window (and any
+// open menus) to images and quits. SHINGO_SCREENSHOT_CLICK lists steps to do first, one per
 // delay, separated by ';': "x,y" clicks there, "r:x,y" asks for the context
 // menu there, "menu:Text" picks that item of the open menu, "key:Up"
 // presses a key in the focused widget.
@@ -82,7 +84,13 @@ void PickMenuItem(const QString &text) {
 }
 
 void PressKey(const QString &name) {
-	const auto target = QApplication::focusWidget();
+	// An open menu takes the keys, like it grabs the keyboard for real.
+	auto target = QApplication::focusWidget();
+	for (const auto widget : QApplication::topLevelWidgets()) {
+		if (dynamic_cast<Ui::PopupMenu*>(widget) && widget->isVisible()) {
+			target = widget;
+		}
+	}
 	const auto key = QKeySequence::fromString(name);
 	if (!target || key.isEmpty()) {
 		return;
@@ -129,6 +137,19 @@ void ScheduleScreenshot(not_null<QWidget*> window) {
 	}
 	base::call_delayed(delay + kScreenshotDelay, window, [=] {
 		window->grab().save(path);
+		// Popup menus are windows of their own: "out.png" gets
+		// "out-menu1.png" and so on next to it.
+		auto index = 0;
+		for (const auto widget : QApplication::topLevelWidgets()) {
+			if (dynamic_cast<Ui::PopupMenu*>(widget) && widget->isVisible()) {
+				const auto info = QFileInfo(path);
+				widget->grab().save(info.dir().filePath(
+					u"%1-menu%2.%3"_q.arg(
+						info.completeBaseName(),
+						QString::number(++index),
+						info.suffix())));
+			}
+		}
 		QCoreApplication::quit();
 	});
 }

@@ -114,7 +114,17 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         if message.body == "Ten minutes max" {
             store.mark_deleted(message.id)?;
         } else if message.body == "No worries, I just got here too." {
-            store.edit_message(message.id, "No worries, I only just got here too.", message.sent_at + MINUTE)?;
+            store.edit_message(
+                message.id,
+                "No worries, I only just got here too.",
+                message.sent_at + MINUTE,
+            )?;
+            store.record_receipts(
+                Some(alice),
+                &[message.sent_at],
+                MessageStatus::Read,
+                message.sent_at + 5 * MINUTE,
+            )?;
         }
     }
     store.set_local_aci(us);
@@ -309,6 +319,11 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         (bob, 15 * MINUTE, "Can someone lend me a harness?"),
         (bob, 14 * MINUTE, "Mine is still at the shop"),
     ];
+    let receipts = [
+        (bob, MessageStatus::Delivered, 79 * MINUTE),
+        (alice, MessageStatus::Read, 75 * MINUTE),
+        (carol, MessageStatus::Read, 60 * MINUTE),
+    ];
     for (author, ago, body) in messages {
         store.insert_message(&NewMessage {
             conversation_id: &id,
@@ -325,6 +340,16 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             },
             attachments: &[],
         })?;
+        if author == us {
+            for (recipient, status, received_ago) in receipts {
+                store.record_receipts(
+                    Some(recipient),
+                    &[now - 80 * MINUTE],
+                    status,
+                    now - received_ago,
+                )?;
+            }
+        }
     }
     Ok(())
 }

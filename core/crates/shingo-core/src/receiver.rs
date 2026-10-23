@@ -383,6 +383,12 @@ impl Receiver {
                     Some(sync_message::Content::DeleteForMe(delete)) => {
                         events.extend(self.handle_delete_for_me(delete)?);
                     }
+                    Some(sync_message::Content::Configuration(configuration)) => {
+                        if let Some(enabled) = configuration.read_receipts {
+                            log::info!("read receipts turned {}", if enabled { "on" } else { "off" });
+                            crate::account::set_read_receipts(&self.store, enabled)?;
+                        }
+                    }
                     Some(sync_message::Content::FetchLatest(fetch))
                         if fetch.r#type() == sync_message::fetch_latest::Type::StorageManifest =>
                     {
@@ -405,7 +411,12 @@ impl Receiver {
                 };
                 Ok(self
                     .store
-                    .update_outgoing_status(&receipt.timestamp, status)?
+                    .record_receipts(
+                        Some(&sender.service_id),
+                        &receipt.timestamp,
+                        status,
+                        envelope.server_timestamp(),
+                    )?
                     .into_iter()
                     .map(|message| Event::MessageUpdated { message })
                     .collect())

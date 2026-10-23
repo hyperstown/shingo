@@ -114,6 +114,7 @@ namespace {
 		.status = ParseMessageStatus(map[u"status"_q].toString()),
 		.service = map[u"service"_q].toBool(),
 		.edited = map[u"edited"_q].toBool(),
+		.editedAt = uint64(map[u"edited_at"_q].toInteger()),
 		.deleted = map[u"deleted"_q].toBool(),
 		.attachments = std::move(attachments),
 	};
@@ -227,6 +228,20 @@ void Service::handleEvent(const QCborMap &event) {
 		_messageRemoved.fire({
 			.conversationId = event[u"conversation_id"_q].toString(),
 			.messageId = event[u"message_id"_q].toInteger(),
+		});
+	} else if (type == u"receipts"_q) {
+		auto receipts = std::vector<Data::Receipt>();
+		for (const auto &item : event[u"receipts"_q].toArray()) {
+			const auto map = item.toMap();
+			receipts.push_back({
+				.recipient = map[u"recipient"_q].toString(),
+				.deliveredAt = uint64(map[u"delivered_at"_q].toInteger()),
+				.readAt = uint64(map[u"read_at"_q].toInteger()),
+			});
+		}
+		_receiptsLoaded.fire({
+			.messageId = event[u"message_id"_q].toInteger(),
+			.receipts = std::move(receipts),
 		});
 	} else if (type == u"error"_q) {
 		_errors.fire(event[u"message"_q].toString());
@@ -357,6 +372,13 @@ void Service::deleteMessages(
 	});
 }
 
+void Service::loadReceipts(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"load_receipts"_q },
+		{ u"message_id"_q, messageId },
+	});
+}
+
 void Service::editMessage(int64 messageId, const QString &body) {
 	send(QCborMap{
 		{ u"type"_q, u"edit_message"_q },
@@ -395,6 +417,10 @@ rpl::producer<Data::Message> Service::messageUpdated() const {
 
 rpl::producer<Data::MessageRemoved> Service::messageRemoved() const {
 	return _messageRemoved.events();
+}
+
+rpl::producer<Data::MessageReceipts> Service::receiptsLoaded() const {
+	return _receiptsLoaded.events();
 }
 
 rpl::producer<QString> Service::errors() const {

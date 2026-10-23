@@ -94,9 +94,22 @@ struct Message {
 	MessageStatus status = MessageStatus::Sent;
 	bool service = false;
 	bool edited = false;
+	uint64 editedAt = 0;
 	// Deleted for everyone by its author; only a notice remains.
 	bool deleted = false;
 	std::vector<Attachment> attachments;
+};
+
+// One recipient's receipts for one of our messages, in milliseconds.
+struct Receipt {
+	QString recipient;
+	uint64 deliveredAt = 0;
+	uint64 readAt = 0;
+};
+
+struct MessageReceipts {
+	int64 messageId = 0;
+	std::vector<Receipt> receipts;
 };
 
 struct MessageRemoved {

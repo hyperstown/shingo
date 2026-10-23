@@ -47,6 +47,17 @@ QDate TimestampDate(uint64 timestamp) {
 	return ToDateTime(timestamp).date();
 }
 
+QString FormatSeenTime(uint64 timestamp) {
+	const auto date = TimestampDate(timestamp);
+	const auto today = QDate::currentDate();
+	const auto day = (date == today)
+		? u"today"_q
+		: (date == today.addDays(-1))
+		? u"yesterday"_q
+		: QLocale().toString(date, QLocale::ShortFormat);
+	return u"%1 at %2"_q.arg(day, FormatTime(timestamp));
+}
+
 QString FormatSize(int64 bytes) {
 	constexpr auto kUnit = 1024.;
 	if (bytes < kUnit) {

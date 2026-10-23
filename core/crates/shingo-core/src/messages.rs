@@ -92,9 +92,19 @@ pub struct Message {
     /// A centered notice, like a group change, instead of a bubble.
     pub service: bool,
     pub edited: bool,
+    /// When the newest edit was sent.
+    pub edited_at: Option<u64>,
     /// Deleted for everyone by its author; only a notice remains.
     pub deleted: bool,
     pub attachments: Vec<Attachment>,
+}
+
+/// One recipient's receipts for one of our messages.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Receipt {
+    pub recipient: String,
+    pub delivered_at: Option<u64>,
+    pub read_at: Option<u64>,
 }
 
 /// What we need to know to edit or delete a message.
@@ -484,6 +494,7 @@ impl Store {
             status: message.status,
             service: false,
             edited: false,
+            edited_at: None,
             deleted: false,
             attachments: self.attachments_of(&connection, id)?,
         }))
@@ -537,6 +548,7 @@ impl Store {
             status: MessageStatus::Delivered,
             service: true,
             edited: false,
+            edited_at: None,
             deleted: false,
             attachments: Vec::new(),
         }))
@@ -549,10 +561,35 @@ impl Store {
         sent_at: &[u64],
         status: MessageStatus,
     ) -> Result<Vec<Message>> {
+        self.record_receipts(None, sent_at, status, 0)
+    }
+
+    /// A receipt from `recipient` for our messages sent at `sent_at`,
+    /// arriving at `at`. Raises the messages' status and remembers who
+    /// got or read them; returns the messages whose status changed.
+    pub fn record_receipts(
+        &self,
+        recipient: Option<&str>,
+        sent_at: &[u64],
+        status: MessageStatus,
+        at: u64,
+    ) -> Result<Vec<Message>> {
         let mut changed = Vec::new();
         for &timestamp in sent_at {
             let message = {
                 let connection = self.connection();
+                if let Some(recipient) = recipient {
+                    let read = status >= MessageStatus::Read;
+                    connection.execute(
+                        "INSERT INTO receipts (message_id, recipient, delivered_at, read_at)
+                         SELECT id, ?2, ?3, CASE WHEN ?4 THEN ?3 END FROM messages
+                         WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1)
+                         ON CONFLICT (message_id, recipient) DO UPDATE SET
+                            delivered_at = COALESCE(delivered_at, excluded.delivered_at),
+                            read_at = COALESCE(read_at, excluded.read_at)",
+                        params![timestamp as i64, recipient, at as i64, read],
+                    )?;
+                }
                 let updated = connection.execute(
                     "UPDATE messages SET status = ?2
                      WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1) AND status < ?2",
@@ -674,6 +711,23 @@ impl Store {
                     .get::<_, Option<String>>(8)?
                     .map(|file| self.file_path(&file).to_string_lossy().into_owned()),
                 state: AttachmentState::from_column(row.get(9)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Who got and read one of our messages.
+    pub fn receipts(&self, message_id: i64) -> Result<Vec<Receipt>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT recipient, delivered_at, read_at FROM receipts
+             WHERE message_id = ?1 ORDER BY COALESCE(read_at, delivered_at) DESC",
+        )?;
+        let rows = statement.query_map([message_id], |row| {
+            Ok(Receipt {
+                recipient: row.get(0)?,
+                delivered_at: row.get::<_, Option<i64>>(1)?.map(|at| at as u64),
+                read_at: row.get::<_, Option<i64>>(2)?.map(|at| at as u64),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1027,6 +1081,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             status: MessageStatus::from_column(row.get(6)?),
             service,
             edited: row.get::<_, Option<i64>>(9)?.is_some(),
+            edited_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
             deleted: row.get(10)?,
             attachments: Vec::new(),
         },
@@ -1290,5 +1345,47 @@ mod tests {
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.last_activity, 0, "an empty chat leaves the list");
         assert!(store.messages("them", None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn receipts_are_kept_per_recipient() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("group", ConversationKind::Group).unwrap();
+        let mut sent = message("group", 100, "hello all");
+        sent.author = "me";
+        sent.outgoing = true;
+        sent.status = MessageStatus::Sent;
+        let sent = store.insert_message(&sent).unwrap().unwrap();
+
+        let changed = store
+            .record_receipts(Some("alice"), &[100], MessageStatus::Delivered, 1000)
+            .unwrap();
+        assert_eq!(changed.len(), 1);
+        store
+            .record_receipts(Some("bob"), &[100], MessageStatus::Read, 2000)
+            .unwrap();
+        store
+            .record_receipts(Some("alice"), &[100], MessageStatus::Read, 3000)
+            .unwrap();
+        // A late duplicate doesn't move the times.
+        store
+            .record_receipts(Some("alice"), &[100], MessageStatus::Read, 4000)
+            .unwrap();
+        assert_eq!(
+            store.receipts(sent.id).unwrap(),
+            [
+                Receipt {
+                    recipient: "alice".into(),
+                    delivered_at: Some(1000),
+                    read_at: Some(3000),
+                },
+                Receipt {
+                    recipient: "bob".into(),
+                    delivered_at: Some(2000),
+                    read_at: Some(2000),
+                },
+            ]
+        );
+        assert_eq!(store.message(sent.id).unwrap().unwrap().status, MessageStatus::Read);
     }
 }

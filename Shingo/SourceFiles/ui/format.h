@@ -11,6 +11,9 @@ namespace Ui {
 [[nodiscard]] QString FormatDayTitle(uint64 timestamp);
 [[nodiscard]] QDate TimestampDate(uint64 timestamp);
 
+// "today at 12:34", "yesterday at 12:34" or "12.10.26 at 12:34".
+[[nodiscard]] QString FormatSeenTime(uint64 timestamp);
+
 // "340 B", "1.2 MB" and so on.
 [[nodiscard]] QString FormatSize(int64 bytes);
 

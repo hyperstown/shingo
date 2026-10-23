@@ -26,7 +26,11 @@ use crate::messages::ConversationKind;
 use crate::proto::{self, manifest_record, storage_record};
 use crate::store::{Store, StoreError};
 
-const VERSION_ITEM: &str = "storage_version";
+/// The manifest version we last read everything from. Renamed from
+/// "storage_version" when we started reading the account record, so that
+/// existing installs read all records once more.
+const VERSION_ITEM: &str = "storage_manifest_version";
+const OLD_VERSION_ITEM: &str = "storage_version";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_READ_KEYS: usize = 1000;
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
@@ -123,6 +127,8 @@ fn storage_request<'a>(
 pub struct Synced {
     pub contacts: usize,
     pub groups: usize,
+    /// The account's read receipt setting, if the manifest had our record.
+    pub read_receipts: Option<bool>,
 }
 
 /// Reads the manifest and, if it changed since the last sync, every
@@ -166,7 +172,10 @@ pub async fn sync(
         .identifiers
         .iter()
         .filter(|identifier| {
-            matches!(identifier.r#type(), Type::Contact | Type::Groupv2)
+            matches!(
+                identifier.r#type(),
+                Type::Contact | Type::Groupv2 | Type::Account
+            )
         })
         .map(|identifier| identifier.raw.clone())
         .collect();
@@ -207,11 +216,16 @@ pub async fn sync(
                         synced.groups += 1;
                     }
                 }
+                Some(storage_record::Record::Account(record)) => {
+                    crate::account::set_read_receipts(store, record.read_receipts)?;
+                    synced.read_receipts = Some(record.read_receipts);
+                }
                 _ => {}
             }
         }
     }
     store.put_item(VERSION_ITEM, &manifest.version)?;
+    store.remove_item(OLD_VERSION_ITEM)?;
     Ok(synced)
 }
 
@@ -300,5 +314,11 @@ mod tests {
         };
         assert!(apply_group(&store, &group).unwrap());
         assert_eq!(store.groups_to_fetch().unwrap().len(), 1);
+
+        let identity = libsignal_protocol::IdentityKeyPair::generate(&mut rand::rng());
+        let account = crate::account::tests::sample(&identity);
+        assert!(!crate::account::read_receipts(&store, &account));
+        crate::account::set_read_receipts(&store, true).unwrap();
+        assert!(crate::account::read_receipts(&store, &account));
     }
 }

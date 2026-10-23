@@ -101,6 +101,23 @@ pub struct Account {
     pub read_receipts: bool,
 }
 
+const READ_RECEIPTS_ITEM: &str = "read_receipts";
+
+/// Whether we send read receipts: the phone's setting, which comes with
+/// linking and later from the storage service and configuration syncs,
+/// like `read-receipt-setting` in Signal-Desktop.
+pub fn read_receipts(store: &Store, account: &Account) -> bool {
+    store
+        .item(READ_RECEIPTS_ITEM)
+        .ok()
+        .flatten()
+        .unwrap_or(account.read_receipts)
+}
+
+pub fn set_read_receipts(store: &Store, enabled: bool) -> Result<(), StoreError> {
+    store.put_item(READ_RECEIPTS_ITEM, &enabled)
+}
+
 impl Account {
     pub fn load(store: &Store) -> Result<Option<Self>, StoreError> {
         store.item(ACCOUNT_ITEM)

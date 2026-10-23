@@ -183,6 +183,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX messages_by_edit ON messages (edited_at) WHERE edited_at IS NOT NULL;",
+    // 8: delivery and read receipts of our messages, per recipient, with
+    // the server time they arrived at.
+    "CREATE TABLE receipts (
+        message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL,
+        delivered_at INTEGER,
+        read_at INTEGER,
+        PRIMARY KEY (message_id, recipient)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -296,6 +305,12 @@ impl Store {
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             params![key, serde_json::to_string(value)?],
         )?;
+        Ok(())
+    }
+
+    pub fn remove_item(&self, key: &str) -> Result<()> {
+        self.connection()
+            .execute("DELETE FROM items WHERE key = ?1", [key])?;
         Ok(())
     }
 
@@ -421,6 +436,7 @@ impl Store {
              DELETE FROM sender_keys;
              DELETE FROM kyber_base_keys;
              DELETE FROM attachments;
+             DELETE FROM receipts;
              DELETE FROM messages;
              DELETE FROM group_members;
              DELETE FROM groups;

@@ -86,6 +86,10 @@ pub enum Command {
         message_id: i64,
         body: String,
     },
+    /// Who got and read one of our messages, answered with `Receipts`.
+    LoadReceipts {
+        message_id: i64,
+    },
 }
 
 /// A file the user picked, described by the UI, which can look inside
@@ -147,6 +151,7 @@ pub enum Event {
     MessageUpdated { message: Message },
     /// Deleted for us, gone without a trace.
     MessageRemoved { conversation_id: String, message_id: i64 },
+    Receipts { message_id: i64, receipts: Vec<messages::Receipt> },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
@@ -446,11 +451,12 @@ impl Shared {
                 continue;
             };
             match storage::sync(&chat, &self.store, &account).await {
-                Ok(synced) if synced.contacts + synced.groups > 0 => {
+                Ok(synced) if synced.contacts + synced.groups > 0 || synced.read_receipts.is_some() => {
                     log::info!(
-                        "storage service: {} contacts, {} groups",
+                        "storage service: {} contacts, {} groups, read receipts {:?}",
                         synced.contacts,
-                        synced.groups
+                        synced.groups,
+                        synced.read_receipts,
                     );
                     self.push_result(self.store.conversations(), |conversations| {
                         Event::Conversations { conversations }
@@ -671,7 +677,11 @@ impl Shared {
         if let Err(error) = outgoing.send_read_sync(&chat, &read).await {
             log::warn!("failed to sync read messages to our devices: {error}");
         }
-        if !self.account().is_some_and(|account| account.read_receipts) {
+        let enabled = self
+            .account()
+            .is_some_and(|account| account::read_receipts(&self.store, &account));
+        if !enabled {
+            log::info!("not sending read receipts, they are turned off for this account");
             return;
         }
         let mut by_author = std::collections::BTreeMap::<String, Vec<u64>>::new();
@@ -1155,6 +1165,17 @@ impl Core {
                         .clone()
                         .delete_messages(message_ids, for_everyone),
                 );
+            }
+            Command::LoadReceipts { message_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    shared.push_result(shared.store.receipts(message_id), |receipts| {
+                        Event::Receipts {
+                            message_id,
+                            receipts,
+                        }
+                    });
+                });
             }
             Command::EditMessage { message_id, body } => {
                 self.runtime

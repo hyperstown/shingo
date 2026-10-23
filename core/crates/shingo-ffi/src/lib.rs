@@ -10,6 +10,10 @@ use std::sync::Arc;
 
 use shingo_core::{Command, Core, Event, Waker};
 
+/// libsignal logs its websocket keepalive pings as warnings; only its
+/// errors are worth showing. RUST_LOG overrides this.
+const LOG_FILTER: &str = "info,libsignal_net_infra::ws=error";
+
 pub struct ShingoCore {
     core: Core,
 }
@@ -60,7 +64,7 @@ pub unsafe extern "C" fn shingo_core_new(
     wake: extern "C" fn(*mut c_void),
     wake_context: *mut c_void,
 ) -> *mut ShingoCore {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG_FILTER))
         .try_init();
     let data_dir = unsafe { std::slice::from_raw_parts(data_dir, data_dir_len) };
     let Ok(data_dir) = std::str::from_utf8(data_dir) else {
