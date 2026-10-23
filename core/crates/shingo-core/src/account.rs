@@ -134,7 +134,7 @@ impl Account {
 }
 
 /// Key IDs are 24-bit and start at a random point, like the official apps.
-fn random_key_id() -> u32 {
+pub(crate) fn random_key_id() -> u32 {
     rand::rng().random_range(1..0x00FF_FFFF)
 }
 
@@ -170,16 +170,17 @@ pub(crate) fn generate_last_resort_kyber_prekey(
     )?)
 }
 
+/// A signed key as the server takes it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct UploadSignedPreKey {
+pub(crate) struct UploadSignedPreKey {
     key_id: u32,
     public_key: String,
     signature: String,
 }
 
 impl UploadSignedPreKey {
-    fn signed(record: &SignedPreKeyRecord) -> Result<Self, LinkError> {
+    pub(crate) fn signed(record: &SignedPreKeyRecord) -> Result<Self, LinkError> {
         Ok(Self {
             key_id: record.id()?.into(),
             public_key: BASE64.encode(record.public_key()?.serialize()),
@@ -187,7 +188,7 @@ impl UploadSignedPreKey {
         })
     }
 
-    fn kyber(record: &KyberPreKeyRecord) -> Result<Self, LinkError> {
+    pub(crate) fn kyber(record: &KyberPreKeyRecord) -> Result<Self, LinkError> {
         Ok(Self {
             key_id: record.id()?.into(),
             public_key: BASE64.encode(record.public_key()?.serialize()),

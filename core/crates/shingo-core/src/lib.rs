@@ -14,6 +14,7 @@ mod encoding;
 mod groups;
 mod https;
 mod info;
+mod keys;
 mod messages;
 mod net;
 mod outgoing;
@@ -253,6 +254,8 @@ pub(crate) struct Wanted {
     pub expiry: tokio::sync::Notify,
     /// The phone sent its contact list, or we're online to ask for it.
     pub contacts: tokio::sync::Notify,
+    /// We're online, so our keys on the server can be checked.
+    pub keys: tokio::sync::Notify,
 }
 
 struct Shared {
@@ -1216,6 +1219,28 @@ impl Shared {
         }
     }
 
+    /// Keeps our keys on the server stocked and fresh, checking when we
+    /// come online and every two days.
+    async fn refresh_keys(self: Arc<Self>, account: Account) {
+        loop {
+            let wait = keys::until_next_check(&self.store, now_millis());
+            tokio::select! {
+                () = tokio::time::sleep(std::time::Duration::from_millis(wait)) => {}
+                () = self.wanted.keys.notified() => {}
+            }
+            if keys::until_next_check(&self.store, now_millis()) > 0 {
+                continue;
+            }
+            let Some(chat) = self.chat.read().await.clone() else {
+                self.wanted.keys.notified().await;
+                continue;
+            };
+            if let Err(error) = keys::refresh(&chat, &self.store, &account, now_millis()).await {
+                log::warn!("failed to refresh our keys: {error}");
+            }
+        }
+    }
+
     /// Asks the phone once for its contact list, which has each chat's
     /// disappearing message timer, and applies the lists it sends.
     async fn sync_contacts(self: Arc<Self>) {
@@ -1451,6 +1476,7 @@ impl Shared {
                 tokio::spawn(shared.clone().download_attachments()),
                 tokio::spawn(shared.clone().expire_messages()),
                 tokio::spawn(shared.clone().sync_contacts()),
+                tokio::spawn(shared.clone().refresh_keys(account.clone())),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;

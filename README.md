@@ -10,7 +10,9 @@ Shingo is an unofficial client: it is not made or endorsed by Signal.
 
 Early. Implemented so far:
 
-- Linking to a phone as a secondary device (QR code)
+- Linking to a phone as a secondary device (QR code), and keeping this
+  device's encryption keys on Signal's server stocked and rotated like
+  Signal Desktop does
 - 1:1 and group conversations: receiving (including sealed sender),
   sending, and messages you send from your phone
 - Groups: names, avatars and members from Signal's group servers, and

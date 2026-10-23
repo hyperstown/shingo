@@ -221,6 +221,9 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE messages ADD COLUMN expire_timer INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE messages ADD COLUMN expires_at INTEGER;
     CREATE INDEX messages_by_expiry ON messages (expires_at) WHERE expires_at IS NOT NULL;",
+    // 14: one-time keys remember when they were made, so that the ones
+    // nobody used are dropped eventually.
+    "ALTER TABLE prekeys ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

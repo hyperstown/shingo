@@ -145,6 +145,7 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
                         caught_up = true;
                         shared.wanted.storage.notify_one();
                         shared.wanted.contacts.notify_one();
+                        shared.wanted.keys.notify_one();
                     }
                     shared.wanted.groups.notify_one();
                     shared.wanted.profiles.notify_one();
