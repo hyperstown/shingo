@@ -17,6 +17,7 @@ use prost::Message as _;
 use crate::account::Account;
 use crate::disappearing::Timer;
 use crate::safety::VerifiedState;
+use crate::text;
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
     NewQuote,
@@ -105,10 +106,12 @@ fn quote(message: &proto::DataMessage) -> Option<NewQuote> {
     let quote = message.quote.as_ref()?;
     let author = parse_service_id(quote.author_aci_binary.as_deref(), quote.author_aci.as_deref())?;
     let first = quote.attachments.first();
+    let text = quote.text.clone().unwrap_or_default();
     Some(NewQuote {
         sent_at: quote.id?,
         author: author.service_id_string(),
-        text: quote.text.clone().unwrap_or_default(),
+        ranges: text::ranges_of(&text, &quote.body_ranges),
+        text,
         content_type: first
             .and_then(|attachment| attachment.content_type.clone())
             .filter(|content_type| !content_type.is_empty()),
@@ -554,6 +557,7 @@ impl Receiver {
             quote: quote(message).as_ref(),
             expire_timer: message.expire_timer(),
             expires_at: None,
+            body_ranges: &text::ranges_of(body, &message.body_ranges),
         })?;
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
@@ -655,6 +659,7 @@ impl Receiver {
             quote: quote(message).as_ref(),
             expire_timer: timer.seconds,
             expires_at: timer.expires_at(start),
+            body_ranges: &text::ranges_of(body, &message.body_ranges),
         })?;
         self.wanted.expiry.notify_one();
         self.queue_downloads(&attachments);
@@ -798,9 +803,11 @@ impl Receiver {
             log::warn!("dropping an edit of an old message");
             return Ok(Vec::new());
         }
+        let body = edit.body.as_deref().unwrap_or_default();
         self.store.edit_message(
             message.id,
-            edit.body.as_deref().unwrap_or_default(),
+            body,
+            &text::ranges_of(body, &edit.body_ranges),
             edit.timestamp(),
         )?;
         self.updated_message_events(conversation_id, message.id)
@@ -1263,6 +1270,52 @@ mod tests {
             3,
             "the same timer adds no notice"
         );
+    }
+
+    #[test]
+    fn mentions_keep_their_ranges_and_quotes_read_as_text() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let alice_id = alice.aci.service_id_string();
+        receiver
+            .store
+            .ensure_conversation(&alice_id, ConversationKind::Direct)
+            .unwrap();
+        receiver
+            .store
+            .set_conversation_title(&alice_id, "Alice")
+            .unwrap();
+        let mention = |start| proto::BodyRange {
+            start: Some(start),
+            length: Some(1),
+            associated_value: Some(proto::body_range::AssociatedValue::MentionAci(
+                alice_id.clone(),
+            )),
+        };
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some("hi \u{FFFC}".into()),
+                body_ranges: vec![mention(3), mention(30)],
+                timestamp: Some(now),
+                quote: Some(proto::data_message::Quote {
+                    id: Some(now - 100),
+                    author_aci: Some(alice_id.clone()),
+                    text: Some("\u{FFFC} said so".into()),
+                    body_ranges: vec![mention(0)],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &content, now);
+        let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+        let message = messages.last().unwrap();
+        assert_eq!(message.body_ranges.len(), 1, "a range past the body is dropped");
+        assert_eq!(message.body_ranges[0].mention.as_deref(), Some(alice_id.as_str()));
+        assert_eq!(message.quote.as_ref().unwrap().text, "@Alice said so");
+        let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
+        assert_eq!(conversation.preview, "hi @Alice");
     }
 
     #[test]

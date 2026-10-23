@@ -110,6 +110,24 @@ struct OutgoingFile {
 	QSize dimensions;
 };
 
+enum class TextStyle {
+	Bold,
+	Italic,
+	Spoiler,
+	Strikethrough,
+	Monospace,
+};
+
+// A style or a mention over part of a message's body, in UTF-16 units.
+struct BodyRange {
+	int start = 0;
+	int length = 0;
+	QString mention; // The mentioned person, over a U+FFFC.
+	std::optional<TextStyle> style;
+
+	friend bool operator==(const BodyRange &, const BodyRange &) = default;
+};
+
 struct Reaction {
 	QString emoji;
 	std::vector<QString> reactors;
@@ -143,6 +161,7 @@ struct Message {
 	std::vector<Reaction> reactions;
 	int expireTimer = 0;
 	uint64 expiresAt = 0; // Once its countdown started.
+	std::vector<BodyRange> bodyRanges;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

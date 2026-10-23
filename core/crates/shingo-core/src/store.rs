@@ -226,6 +226,8 @@ const MIGRATIONS: &[&str] = &[
     // 14: one-time keys remember when they were made, so that the ones
     // nobody used are dropped eventually.
     "ALTER TABLE prekeys ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;",
+    // 15: formatting and mentions in the body, as JSON `BodyRange`s.
+    "ALTER TABLE messages ADD COLUMN body_ranges TEXT;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

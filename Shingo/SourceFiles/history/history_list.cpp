@@ -3,6 +3,7 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "data/data_text.h"
 #include "history/history_reactions.h"
 #include "history/history_seen_action.h"
 #include "ui/blurhash.h"
@@ -10,6 +11,8 @@
 #include "ui/format.h"
 #include "ui/painter.h"
 #include "ui/userpic.h"
+#include "ui/basic_click_handlers.h"
+#include "ui/text/text_extended_data.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/popup_menu.h"
 
@@ -240,6 +243,7 @@ ListWidget::ListWidget(
 : RpWidget(parent)
 , _session(session)
 , _conversationId(conversationId)
+, _repaint([=] { update(); })
 , _loadingAnimation([=] { updateLoadingAnimation(); }) {
 	setMouseTracking(true);
 	const auto service = _session->service();
@@ -306,6 +310,10 @@ rpl::producer<Data::Message> ListWidget::deleteRequests() const {
 
 rpl::producer<Data::Message> ListWidget::replyRequests() const {
 	return _replyRequests.events();
+}
+
+rpl::producer<QString> ListWidget::profileRequests() const {
+	return _profileRequests.events();
 }
 
 rpl::producer<Data::Message> ListWidget::forwardRequests() const {
@@ -402,7 +410,17 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 			st::msgTextStyle,
 			Ui::Text::Italic(u"This message was deleted."_q));
 	} else {
-		result.text.setText(st::msgTextStyle, message.body);
+		result.text.setMarkedText(
+			st::msgTextStyle,
+			Data::RichText(_session, Data::MessageText(message)),
+			kMarkupTextOptions,
+			{ .repaint = _repaint });
+		if (result.text.hasSpoilers()) {
+			// Spoilers only take clicks with a filter; `activate` reveals.
+			result.text.setSpoilerLinkFilter([](const ClickContext &) {
+				return true;
+			});
+		}
 	}
 	if (message.edited) {
 		result.time = u"edited "_q + result.time;
@@ -888,7 +906,37 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 			return { index, j };
 		}
 	}
+	if (!i->data.service && !i->text.isEmpty()) {
+		const auto &padding = st::msgPadding;
+		const auto state = i->text.getStateLeft(
+			local - QPoint(padding.left(), i->textTop),
+			i->bubble.width() - padding.left() - padding.right(),
+			i->bubble.width());
+		if (state.link) {
+			return { .element = index, .link = state.link };
+		}
+	}
 	return { index, -1 };
+}
+
+void ListWidget::activate(const Hit &hit) {
+	if (dynamic_cast<Ui::Text::SpoilerClickHandler*>(hit.link.get())) {
+		// The handler points at the text where it was made, which moves
+		// with the elements, so the reveal goes through the element.
+		_elements[hit.element].text.setSpoilerRevealed(
+			true,
+			anim::type::normal);
+		return;
+	}
+	const auto url = dynamic_cast<UrlClickHandler*>(hit.link.get());
+	const auto mention = url
+		? Data::MentionFromUrl(url->originalUrl())
+		: QString();
+	if (!mention.isEmpty()) {
+		_profileRequests.fire_copy(mention);
+	} else {
+		hit.link->onClick({ Qt::LeftButton });
+	}
 }
 
 auto ListWidget::media(Hit hit) const -> const Media * {
@@ -944,7 +992,10 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = hitTest(e->pos());
 	if (_over != over) {
 		_over = over;
-		setCursor((media(over) || over.quote || over.reaction >= 0)
+		setCursor((media(over)
+				|| over.quote
+				|| over.reaction >= 0
+				|| over.link)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -961,7 +1012,9 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton || pressed != hitTest(e->pos())) {
 		return;
 	}
-	if (pressed.reaction >= 0) {
+	if (pressed.link) {
+		activate(pressed);
+	} else if (pressed.reaction >= 0) {
 		const auto &message = _elements[pressed.element].data;
 		toggleReaction(message, message.reactions[pressed.reaction].emoji);
 	} else if (pressed.quote) {
@@ -1006,7 +1059,10 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	}
 	if (!message.body.isEmpty() && !message.deleted) {
 		_menu->addAction(u"Copy Text"_q, [=] {
-			QGuiApplication::clipboard()->setText(message.body);
+			QGuiApplication::clipboard()->setText(Data::PlainText(
+				_session,
+				Data::MessageText(message),
+				false));
 		}, &st::historyMenuIconCopy);
 	}
 	const auto found = media(hit);
@@ -1365,12 +1421,20 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 		p.setPen(element.data.deleted
 			? (outgoing ? st::msgOutDateFg : st::msgInDateFg)
 			: (outgoing ? st::historyTextOutFg : st::historyTextInFg));
-		element.text.drawLeft(
-			p,
-			bubble.x() + padding.left(),
-			bubble.y() + element.textTop,
-			bubble.width() - padding.left() - padding.right(),
-			width());
+		const auto left = bubble.x() + padding.left();
+		element.text.draw(p, {
+			.position = { left, bubble.y() + element.textTop },
+			.outerWidth = width(),
+			.availableWidth = bubble.width()
+				- padding.left()
+				- padding.right(),
+			.palette = (outgoing
+				? &st::historyTextOutPalette
+				: &st::historyTextInPalette),
+			.spoiler = Ui::Text::DefaultSpoilerCache(),
+			.now = crl::now(),
+			.paused = !window()->isActiveWindow(),
+		});
 	}
 	paintDate(p, element);
 }

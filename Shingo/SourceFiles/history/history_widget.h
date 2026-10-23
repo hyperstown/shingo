@@ -3,7 +3,7 @@
 
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
-#include "data/data_types.h"
+#include "data/data_text.h"
 #include "ui/rp_widget.h"
 
 namespace Data {
@@ -37,6 +37,8 @@ public:
 
 	// The chat header and its info button toggle the info column.
 	[[nodiscard]] rpl::producer<> infoToggleRequests() const;
+	// A mention was clicked: the person's id.
+	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	void setInfoShown(bool shown);
 	void showMedia(const Data::Attachment &attachment);
 
@@ -71,6 +73,7 @@ private:
 	void markReadIfActive();
 	void paintEmpty(QPainter &p);
 	[[nodiscard]] int composerHeight() const;
+	[[nodiscard]] Data::FormattedText composedText() const;
 
 	const not_null<Data::Session*> _session;
 	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
@@ -81,6 +84,7 @@ private:
 	not_null<Ui::FlatLabel*> _status;
 	not_null<Ui::IconButton*> _infoToggle;
 	rpl::event_stream<> _infoToggleRequests;
+	rpl::event_stream<QString> _profileRequests;
 	not_null<Ui::ScrollArea*> _scroll;
 	ListWidget *_list = nullptr;
 	not_null<Ui::RpWidget*> _composer;

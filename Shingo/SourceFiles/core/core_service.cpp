@@ -174,6 +174,62 @@ namespace {
 	};
 }
 
+constexpr auto kTextStyles = std::array{
+	Data::TextStyle::Bold,
+	Data::TextStyle::Italic,
+	Data::TextStyle::Spoiler,
+	Data::TextStyle::Strikethrough,
+	Data::TextStyle::Monospace,
+};
+
+[[nodiscard]] QString SerializeStyle(Data::TextStyle style) {
+	using Style = Data::TextStyle;
+	switch (style) {
+	case Style::Bold: return u"bold"_q;
+	case Style::Italic: return u"italic"_q;
+	case Style::Spoiler: return u"spoiler"_q;
+	case Style::Strikethrough: return u"strikethrough"_q;
+	case Style::Monospace: return u"monospace"_q;
+	}
+	Unexpected("Style in SerializeStyle.");
+}
+
+[[nodiscard]] std::vector<Data::BodyRange> ParseRanges(const QCborArray &list) {
+	auto result = std::vector<Data::BodyRange>();
+	for (const auto &item : list) {
+		const auto map = item.toMap();
+		const auto style = map[u"style"_q].toString();
+		const auto i = ranges::find(kTextStyles, style, SerializeStyle);
+		result.push_back({
+			.start = int(map[u"start"_q].toInteger()),
+			.length = int(map[u"length"_q].toInteger()),
+			.mention = map[u"mention"_q].toString(),
+			.style = (i != end(kTextStyles))
+				? std::make_optional(*i)
+				: std::nullopt,
+		});
+	}
+	return result;
+}
+
+[[nodiscard]] QCborArray SerializeRanges(
+		const std::vector<Data::BodyRange> &list) {
+	auto result = QCborArray();
+	for (const auto &range : list) {
+		auto map = QCborMap{
+			{ u"start"_q, range.start },
+			{ u"length"_q, range.length },
+		};
+		if (!range.mention.isEmpty()) {
+			map.insert(u"mention"_q, range.mention);
+		} else if (range.style) {
+			map.insert(u"style"_q, SerializeStyle(*range.style));
+		}
+		result.append(map);
+	}
+	return result;
+}
+
 [[nodiscard]] std::vector<Data::Reaction> ParseReactions(
 		const QCborArray &list) {
 	auto result = std::vector<Data::Reaction>();
@@ -214,6 +270,7 @@ namespace {
 		.reactions = ParseReactions(map[u"reactions"_q].toArray()),
 		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
 		.expiresAt = uint64(map[u"expires_at"_q].toInteger()),
+		.bodyRanges = ParseRanges(map[u"body_ranges"_q].toArray()),
 	};
 }
 
@@ -452,19 +509,20 @@ void Service::markRead(const QString &conversationId) {
 
 void Service::sendText(
 		const QString &conversationId,
-		const QString &body,
+		const Data::FormattedText &text,
 		int64 quoteId) {
 	send(QCborMap{
 		{ u"type"_q, u"send_text"_q },
 		{ u"conversation_id"_q, conversationId },
-		{ u"body"_q, body },
+		{ u"body"_q, text.body },
+		{ u"ranges"_q, SerializeRanges(text.ranges) },
 		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
 	});
 }
 
 void Service::sendFiles(
 		const QString &conversationId,
-		const QString &body,
+		const Data::FormattedText &caption,
 		const std::vector<Data::OutgoingFile> &files,
 		int64 quoteId) {
 	auto list = QCborArray();
@@ -480,7 +538,8 @@ void Service::sendFiles(
 	send(QCborMap{
 		{ u"type"_q, u"send_files"_q },
 		{ u"conversation_id"_q, conversationId },
-		{ u"body"_q, body },
+		{ u"body"_q, caption.body },
+		{ u"ranges"_q, SerializeRanges(caption.ranges) },
 		{ u"files"_q, list },
 		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
 	});
@@ -586,11 +645,14 @@ void Service::setMutedUntil(const QString &conversationId, uint64 until) {
 	});
 }
 
-void Service::editMessage(int64 messageId, const QString &body) {
+void Service::editMessage(
+		int64 messageId,
+		const Data::FormattedText &text) {
 	send(QCborMap{
 		{ u"type"_q, u"edit_message"_q },
 		{ u"message_id"_q, messageId },
-		{ u"body"_q, body },
+		{ u"body"_q, text.body },
+		{ u"ranges"_q, SerializeRanges(text.ranges) },
 	});
 }
 

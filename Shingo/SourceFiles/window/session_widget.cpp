@@ -43,6 +43,13 @@ SessionWidget::SessionWidget(
 	) | rpl::on_next([=] {
 		toggleInfo();
 	}, lifetime());
+	_history->profileRequests(
+	) | rpl::on_next([=](const QString &id) {
+		if (!_infoShown) {
+			toggleInfo();
+		}
+		_info->showProfile(id);
+	}, lifetime());
 	_info->closeRequests(
 	) | rpl::on_next([=] {
 		toggleInfo();

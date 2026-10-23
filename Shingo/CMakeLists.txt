@@ -46,6 +46,8 @@ PRIVATE
     core/settings.h
     data/data_session.cpp
     data/data_session.h
+    data/data_text.cpp
+    data/data_text.h
     data/data_types.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h

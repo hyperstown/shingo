@@ -232,6 +232,21 @@ historyAttach: IconButton(defaultIconButton) {
 		color: lightButtonBgOver;
 	}
 }
+historyTextInPalette: TextPalette(defaultTextPalette) {
+	linkFg: historyLinkInFg;
+	monoFg: msgInMonoFg;
+	spoilerFg: historyTextInFg;
+}
+historyTextOutPalette: TextPalette(defaultTextPalette) {
+	linkFg: historyLinkOutFg;
+	monoFg: msgOutMonoFg;
+	spoilerFg: historyTextOutFg;
+	selectBg: msgOutBgSelected;
+	selectLinkFg: historyLinkOutFgSelected;
+	selectMonoFg: msgOutMonoFgSelected;
+	selectSpoilerFg: msgOutDateFgSelected;
+}
+
 historyMessagesTTL: IconButtonWithText {
 	iconButton: IconButton(historyAttach) {
 		icon: icon {{ "chat/input_autodelete", historyComposeIconFg }};

@@ -5,6 +5,7 @@
 #include "core/core_service.h"
 #include "core/settings.h"
 #include "data/data_session.h"
+#include "data/data_text.h"
 #include "media/media_prepare.h"
 #include "ui/logo.h"
 #include "ui/painter.h"
@@ -48,9 +49,11 @@ constexpr auto kImageSize = 96;
 	}
 }
 
-[[nodiscard]] QString MessageText(const Data::Message &message) {
+[[nodiscard]] QString MessageText(
+		not_null<Data::Session*> session,
+		const Data::Message &message) {
 	if (!message.body.isEmpty()) {
-		return message.body;
+		return Data::PlainText(session, Data::MessageText(message), true);
 	} else if (!message.attachments.empty()) {
 		return AttachmentLabel(message.attachments.front());
 	}
@@ -167,7 +170,7 @@ void Notifications::show(
 	const auto preview = Core::NotificationPreviewSetting();
 	const auto conversation = _session->conversation(conversationId);
 	const auto group = conversation && conversation->group;
-	const auto text = MessageText(message);
+	const auto text = MessageText(_session, message);
 	const auto summary = !preview
 		? u"Shingo"_q
 		: _session->name(conversationId);
@@ -341,7 +344,7 @@ void Notifications::notificationReplied(uint id, const QString &text) {
 		return;
 	}
 	const auto service = _session->service();
-	service->sendText(i->first, text.trimmed());
+	service->sendText(i->first, { text.trimmed() });
 	service->markRead(i->first);
 }
 

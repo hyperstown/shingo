@@ -224,6 +224,7 @@ mod tests {
                 quote: None,
                 expire_timer,
                 expires_at: None,
+                body_ranges: &[],
             })
             .unwrap()
             .unwrap()

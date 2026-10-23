@@ -30,6 +30,7 @@ use serde::Deserialize;
 
 use crate::account::Account;
 use crate::disappearing::Timer;
+use crate::text::BodyRange;
 use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage, NewQuote};
 use crate::proto;
 use crate::protocol_store::ProtocolStore;
@@ -204,6 +205,7 @@ impl Outgoing {
         &self,
         conversation_id: &str,
         body: &str,
+        body_ranges: &[BodyRange],
         attachments: &[NewAttachment],
         quote: Option<&NewQuote>,
         timer: Timer,
@@ -223,6 +225,7 @@ impl Outgoing {
                 quote,
                 expire_timer: timer.seconds,
                 expires_at: timer.expires_at(sent_at),
+                body_ranges,
             })?
             .ok_or(SendError::Server("duplicate message timestamp".into()))
     }

@@ -30,6 +30,8 @@ public:
 
 	// Starts over with the profile of the chat that is open.
 	void showConversation(const QString &id);
+	// Someone's profile on top of what is shown, like from a member list.
+	void showProfile(const QString &id);
 
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// "Message" on someone's profile.

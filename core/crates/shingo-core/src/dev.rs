@@ -13,6 +13,7 @@ use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
 };
 use crate::safety::VerifiedState;
+use crate::text::{BodyRange, TextStyle};
 use crate::store::{Store, StoreError};
 
 const HOUR: u64 = 60 * 60 * 1000;
@@ -109,6 +110,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
                 quote: None,
                 expire_timer: 0,
                 expires_at: None,
+                body_ranges: &[],
             })?;
         }
     }
@@ -140,6 +142,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
             store.edit_message(
                 message.id,
                 "No worries, I only just got here too.",
+                &[],
                 message.sent_at + MINUTE,
             )?;
             store.record_receipts(
@@ -222,6 +225,7 @@ fn seed_replies(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             quote: quote.as_ref(),
             expire_timer: 0,
             expires_at: None,
+            body_ranges: &[],
         })?;
     }
     Ok(())
@@ -320,6 +324,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         quote: None,
         expire_timer: 0,
         expires_at: None,
+        body_ranges: &[],
     })?;
     for (author, ago, body, attachments) in messages {
         store.insert_message(&NewMessage {
@@ -339,6 +344,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             quote: None,
             expire_timer: 0,
             expires_at: None,
+            body_ranges: &[],
         })?;
     }
     Ok(())
@@ -437,6 +443,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             quote: None,
             expire_timer: 0,
             expires_at: None,
+            body_ranges: &[],
         })?;
         if author == us {
             for (recipient, status, received_ago) in receipts {
@@ -449,5 +456,43 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             }
         }
     }
+
+    // Formatting and a mention, as Signal sends them.
+    let body = "\u{FFFC} can you bring the rope? The hut code is 4711, \
+                directions at https://example.com/crag and the knot is figure eight.";
+    let at = |needle: &str| body[..body.find(needle).expect("in body")].encode_utf16().count() as u32;
+    let style = |needle: &str, style| BodyRange {
+        start: at(needle),
+        length: needle.encode_utf16().count() as u32,
+        mention: None,
+        style: Some(style),
+    };
+    let ranges = [
+        BodyRange {
+            start: 0,
+            length: 1,
+            mention: Some(bob.into()),
+            style: None,
+        },
+        style("rope", TextStyle::Bold),
+        style("4711", TextStyle::Spoiler),
+        style("figure eight", TextStyle::Monospace),
+        style("directions", TextStyle::Italic),
+    ];
+    store.insert_message(&NewMessage {
+        conversation_id: &id,
+        author: alice,
+        author_device: 1,
+        sent_at: now - 10 * MINUTE,
+        received_at: now - 10 * MINUTE,
+        outgoing: false,
+        body,
+        status: MessageStatus::Delivered,
+        attachments: &[],
+        quote: None,
+        expire_timer: 0,
+        expires_at: None,
+        body_ranges: &ranges,
+    })?;
     Ok(())
 }

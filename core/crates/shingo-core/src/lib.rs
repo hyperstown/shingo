@@ -26,6 +26,9 @@ mod receiver;
 mod safety;
 mod storage;
 mod store;
+mod text;
+
+use text::BodyRange;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -72,6 +75,9 @@ pub enum Command {
     SendText {
         conversation_id: String,
         body: String,
+        /// Formatting and mentions in `body`.
+        #[serde(default)]
+        ranges: Vec<BodyRange>,
         #[serde(default)]
         quote: Option<i64>,
     },
@@ -79,6 +85,8 @@ pub enum Command {
     SendFiles {
         conversation_id: String,
         body: String,
+        #[serde(default)]
+        ranges: Vec<BodyRange>,
         files: Vec<OutgoingFile>,
         #[serde(default)]
         quote: Option<i64>,
@@ -99,6 +107,8 @@ pub enum Command {
     EditMessage {
         message_id: i64,
         body: String,
+        #[serde(default)]
+        ranges: Vec<BodyRange>,
     },
     /// Who got and read one of our messages, answered with `Receipts`.
     LoadReceipts {
@@ -709,6 +719,7 @@ impl Shared {
         self: Arc<Self>,
         conversation_id: String,
         body: String,
+        ranges: Vec<BodyRange>,
         files: Vec<OutgoingFile>,
         quote: Option<i64>,
     ) {
@@ -723,7 +734,8 @@ impl Shared {
                 }
             }
         }
-        self.send_message(conversation_id, body, uploads, quote).await;
+        self.send_message(conversation_id, body, ranges, uploads, quote)
+            .await;
     }
 
     /// Sends messages again to other conversations, like Signal does:
@@ -739,7 +751,7 @@ impl Shared {
                         continue;
                     }
                 };
-                let (body, attachments) = source;
+                let (body, ranges, attachments) = source;
                 let uploads = attachments
                     .into_iter()
                     .map(|attachment| self.forwarded_attachment(attachment))
@@ -747,7 +759,7 @@ impl Shared {
                 match uploads {
                     Ok(uploads) => {
                         self.clone()
-                            .send_message(conversation_id.clone(), body, uploads, None)
+                            .send_message(conversation_id.clone(), body, ranges, uploads, None)
                             .await;
                     }
                     Err(error) => {
@@ -763,6 +775,7 @@ impl Shared {
         self: Arc<Self>,
         conversation_id: String,
         body: String,
+        ranges: Vec<BodyRange>,
         uploads: Vec<Upload>,
         quote: Option<i64>,
     ) {
@@ -792,6 +805,7 @@ impl Shared {
         let message = match outgoing.prepare(
             &conversation_id,
             &body,
+            &ranges,
             &attachments,
             quote.as_ref(),
             timer,
@@ -816,11 +830,13 @@ impl Shared {
                     let pointers = self.upload_attachments(&chat, &message, uploads).await?;
                     let data = proto::DataMessage {
                         body: Some(message.body.clone()).filter(|body| !body.is_empty()),
+                        body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
                         attachments: pointers,
                         quote: quote.as_ref().map(|quote| proto::data_message::Quote {
                             id: Some(quote.sent_at),
                             author_aci: Some(quote.author.clone()),
                             text: Some(quote.text.clone()),
+                            body_ranges: quote.ranges.iter().map(BodyRange::to_proto).collect(),
                             attachments: quote
                                 .content_type
                                 .iter()
@@ -1092,7 +1108,7 @@ impl Shared {
 
     /// Sends a new version of one of our messages. Mirrors Signal-Desktop's
     /// `ts/util/sendEditedMessage.preload.ts`.
-    async fn edit_message(self: Arc<Self>, id: i64, body: String) {
+    async fn edit_message(self: Arc<Self>, id: i64, body: String, ranges: Vec<BodyRange>) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             return;
         };
@@ -1149,6 +1165,7 @@ impl Shared {
             let destination = self.destination(&chat, &message.conversation_id).await?;
             let data = proto::DataMessage {
                 body: Some(body.clone()),
+                body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
                 attachments,
                 expire_timer: (expire_timer > 0).then_some(expire_timer),
                 ..Default::default()
@@ -1168,7 +1185,7 @@ impl Shared {
         .await;
         match result {
             Ok(()) => {
-                if let Err(error) = self.store.edit_message(id, &body, timestamp) {
+                if let Err(error) = self.store.edit_message(id, &body, &ranges, timestamp) {
                     log::error!("database error: {error}");
                 }
                 self.push_message(id);
@@ -1716,24 +1733,26 @@ impl Core {
             Command::SendText {
                 conversation_id,
                 body,
+                ranges,
                 quote,
             } => {
                 self.runtime.spawn(
                     self.shared
                         .clone()
-                        .send_message(conversation_id, body, Vec::new(), quote),
+                        .send_message(conversation_id, body, ranges, Vec::new(), quote),
                 );
             }
             Command::SendFiles {
                 conversation_id,
                 body,
+                ranges,
                 files,
                 quote,
             } => {
                 self.runtime.spawn(
                     self.shared
                         .clone()
-                        .send_files(conversation_id, body, files, quote),
+                        .send_files(conversation_id, body, ranges, files, quote),
                 );
             }
             Command::ForwardMessages {
@@ -1844,9 +1863,13 @@ impl Core {
                     Err(error) => log::error!("database error: {error}"),
                 }
             }
-            Command::EditMessage { message_id, body } => {
+            Command::EditMessage {
+                message_id,
+                body,
+                ranges,
+            } => {
                 self.runtime
-                    .spawn(self.shared.clone().edit_message(message_id, body));
+                    .spawn(self.shared.clone().edit_message(message_id, body, ranges));
             }
             Command::DownloadAttachment { attachment_id } => {
                 let shared = self.shared.clone();

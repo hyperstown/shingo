@@ -37,6 +37,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::Message> editRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> deleteRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> replyRequests() const;
+	// A mention was clicked: the person's id.
+	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> forwardRequests() const;
 
 	// Where the list wants to scroll to show a message: its top.
@@ -89,8 +91,9 @@ private:
 		int media = -1;
 		bool quote = false;
 		int reaction = -1;
+		ClickHandlerPtr link; // In the text.
 
-		friend inline bool operator==(Hit, Hit) = default;
+		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
 
 	[[nodiscard]] Element makeElement(const Data::Message &message) const;
@@ -114,6 +117,7 @@ private:
 	[[nodiscard]] Hit hitTest(QPoint point) const;
 	[[nodiscard]] const Media *media(Hit hit) const;
 	void activate(const Data::Attachment &attachment);
+	void activate(const Hit &hit);
 	void saveAs(const Data::Attachment &attachment);
 
 	void paintDay(QPainter &p, const QString &title, int top) const;
@@ -147,6 +151,7 @@ private:
 
 	const not_null<Data::Session*> _session;
 	const QString _conversationId;
+	const Fn<void()> _repaint;
 	std::vector<Element> _elements;
 	bool _loading = false;
 	bool _loadedAll = false;
@@ -170,6 +175,7 @@ private:
 	rpl::event_stream<Data::Message> _editRequests;
 	rpl::event_stream<Data::Message> _deleteRequests;
 	rpl::event_stream<Data::Message> _replyRequests;
+	rpl::event_stream<QString> _profileRequests;
 	rpl::event_stream<Data::Message> _forwardRequests;
 	rpl::event_stream<int> _scrollToRequests;
 

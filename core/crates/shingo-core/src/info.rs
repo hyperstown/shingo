@@ -207,6 +207,7 @@ mod tests {
                     quote: None,
                     expire_timer: 0,
                     expires_at: None,
+                    body_ranges: &[],
                 })
                 .unwrap();
         }

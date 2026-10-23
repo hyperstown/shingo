@@ -23,6 +23,10 @@ Early. Implemented so far:
 - Photos, stickers and files: photos and stickers download as they
   arrive, files when clicked; sending files and photos with the attach
   button, by pasting or by dropping them on the chat; a photo viewer
+- Formatting and mentions: bold, italic, strikethrough, monospace and
+  spoilers (click to reveal), @mentions that open the person's profile,
+  and clickable links; your own messages take formatting through the
+  usual shortcuts (Ctrl+B, Ctrl+I...), the field's menu or `**markdown**`
 - Replies (click a quote to jump to the original) and forwarding
 - Reactions: Signal's quick reactions in the message menu, reaction
   pills under messages, and who reacted in groups
@@ -54,8 +58,8 @@ Early. Implemented so far:
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, reacting with any emoji
-(only Signal's six quick reactions so far), thumbnails in the replies we
-send, edit history, creating or managing groups, accepting
+(only Signal's six quick reactions so far), mentioning people from the
+composer, thumbnails in the replies we send, edit history, creating or managing groups, accepting
 group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
 rest yet.
 

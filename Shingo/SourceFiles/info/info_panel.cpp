@@ -92,6 +92,13 @@ void Panel::showConversation(const QString &id) {
 	}
 }
 
+void Panel::showProfile(const QString &id) {
+	if (_stack.empty() || _stack.back().conversationId != id
+		|| _stack.back().media) {
+		push({ .conversationId = id });
+	}
+}
+
 rpl::producer<> Panel::closeRequests() const {
 	return _closeRequests.events();
 }

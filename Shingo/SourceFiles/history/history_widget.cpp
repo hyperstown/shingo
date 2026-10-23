@@ -3,6 +3,7 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "data/data_text.h"
 #include "base/event_filter.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
@@ -183,6 +184,19 @@ void Widget::setupComposer() {
 	}, _composer->lifetime());
 
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
+	// Only what Signal has: no underline, quotes or links.
+	_field->setMarkdownReplacesEnabled(rpl::single(Ui::MarkdownEnabledState{
+		Ui::MarkdownEnabled{
+			.tagsSubset = {
+				Ui::InputField::kTagBold,
+				Ui::InputField::kTagItalic,
+				Ui::InputField::kTagStrikeOut,
+				Ui::InputField::kTagCode,
+				Ui::InputField::kTagPre,
+				Ui::InputField::kTagSpoiler,
+			},
+		},
+	}));
 	_field->submits(
 	) | rpl::on_next([=] {
 		send();
@@ -242,7 +256,10 @@ void Widget::setupEditBar() {
 				? u"yourself"_q
 				: _session->name(message->author));
 		const auto text = !message->body.isEmpty()
-			? message->body.simplified()
+			? Data::PlainText(
+				_session,
+				Data::MessageText(*message),
+				true).simplified()
 			: message->attachments.empty()
 			? QString()
 			: u"Attachment"_q;
@@ -297,8 +314,9 @@ void Widget::startEditing(const Data::Message &message) {
 	}
 	_replyTo = std::nullopt;
 	_editing = message;
-	_field->setTextWithTags({ message.body, {} });
-	_field->setCursorPosition(message.body.size());
+	const auto text = Data::ComposeText(_session, Data::MessageText(message));
+	_field->setTextWithTags(text);
+	_field->setCursorPosition(text.text.size());
 	_field->setFocus();
 	_editBar->show();
 	_editBar->update();
@@ -466,7 +484,7 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	}
 	cancelEditing();
 	const auto id = _id;
-	const auto caption = _field->getLastText().trimmed();
+	const auto caption = composedText();
 	const auto quote = _replyTo ? _replyTo->id : int64();
 	cancelReplying();
 	_field->clear();
@@ -515,6 +533,10 @@ rpl::producer<> Widget::infoToggleRequests() const {
 	return _infoToggleRequests.events();
 }
 
+rpl::producer<QString> Widget::profileRequests() const {
+	return _profileRequests.events();
+}
+
 void Widget::setInfoShown(bool shown) {
 	_infoToggle->setIconOverride(
 		shown ? &st::historyTopBarInfoActive : nullptr,
@@ -560,6 +582,8 @@ void Widget::showConversation(const QString &id) {
 	) | rpl::on_next([=](const Data::Message &message) {
 		startReplying(message);
 	}, _list->lifetime());
+	_list->profileRequests(
+	) | rpl::start_to_stream(_profileRequests, _list->lifetime());
 	_list->forwardRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		chooseForwardTarget(message);
@@ -646,17 +670,21 @@ void Widget::markReadIfActive() {
 	}
 }
 
+Data::FormattedText Widget::composedText() const {
+	return Data::ParseComposed(_field->getTextWithAppliedMarkdown());
+}
+
 void Widget::send() {
-	const auto text = _field->getLastText().trimmed();
+	const auto text = composedText();
 	if (_editing) {
 		const auto editing = *_editing;
 		cancelEditing();
-		if (!text.isEmpty() && text != editing.body) {
+		if (!text.body.isEmpty() && text != Data::MessageText(editing)) {
 			_session->service()->editMessage(editing.id, text);
 		}
 		return;
 	}
-	if (_id.isEmpty() || text.isEmpty() || !canSend()) {
+	if (_id.isEmpty() || text.body.isEmpty() || !canSend()) {
 		return;
 	} else if (confirmSafety([=] { send(); })) {
 		return;

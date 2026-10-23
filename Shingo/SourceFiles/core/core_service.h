@@ -2,7 +2,7 @@
 #pragma once
 
 #include "base/weak_ptr.h"
-#include "data/data_types.h"
+#include "data/data_text.h"
 
 class QCborMap;
 struct ShingoCore;
@@ -64,11 +64,11 @@ public:
 	// quoteId is the message we reply to, 0 for none.
 	void sendText(
 		const QString &conversationId,
-		const QString &body,
+		const Data::FormattedText &text,
 		int64 quoteId = 0);
 	void sendFiles(
 		const QString &conversationId,
-		const QString &body,
+		const Data::FormattedText &caption,
 		const std::vector<Data::OutgoingFile> &files,
 		int64 quoteId = 0);
 	void forwardMessages(
@@ -76,7 +76,7 @@ public:
 		const std::vector<QString> &conversationIds);
 	void downloadAttachment(int64 attachmentId);
 	void deleteMessages(const std::vector<int64> &messageIds, bool forEveryone);
-	void editMessage(int64 messageId, const QString &body);
+	void editMessage(int64 messageId, const Data::FormattedText &text);
 	void loadReceipts(int64 messageId);
 	// Replaces our reaction to a message; an empty emoji takes it back.
 	void react(int64 messageId, const QString &emoji);

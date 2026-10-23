@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
 use crate::safety::VerifiedState;
+use crate::text::BodyRange;
 use crate::store::{Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -117,6 +118,8 @@ pub struct Message {
     pub expire_timer: u32,
     /// When it disappears (milliseconds), once its countdown started.
     pub expires_at: Option<u64>,
+    /// Formatting and mentions; a mention covers a U+FFFC in the body.
+    pub body_ranges: Vec<BodyRange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -148,6 +151,8 @@ pub struct NewQuote {
     pub sent_at: u64,
     pub author: String,
     pub text: String,
+    /// Formatting and mentions in `text`; stored quotes keep plain text.
+    pub ranges: Vec<BodyRange>,
     pub content_type: Option<String>,
     pub file_name: Option<String>,
 }
@@ -196,6 +201,7 @@ pub struct NewMessage<'a> {
     /// Seconds, 0 for a message that doesn't disappear.
     pub expire_timer: u32,
     pub expires_at: Option<u64>,
+    pub body_ranges: &'a [BodyRange],
 }
 
 /// How an attachment is shown.
@@ -524,8 +530,9 @@ impl Store {
             "INSERT OR IGNORE INTO messages
                 (conversation_id, author, author_device, sent_at, received_at,
                  outgoing, body, status, read, quote_sent_at, quote_author,
-                 quote_text, quote_content_type, quote_file_name, expire_timer, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 quote_text, quote_content_type, quote_file_name, expire_timer, expires_at,
+                 body_ranges)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 message.conversation_id,
                 message.author,
@@ -537,11 +544,16 @@ impl Store {
                 message.status.column(),
                 message.quote.map(|quote| quote.sent_at as i64),
                 message.quote.map(|quote| quote.author.as_str()),
-                message.quote.map(|quote| quote.text.as_str()),
+                message.quote.map(|quote| {
+                    crate::text::plain(&quote.text, &quote.ranges, |id| {
+                        display_name(&connection, id)
+                    })
+                }),
                 message.quote.and_then(|quote| quote.content_type.as_deref()),
                 message.quote.and_then(|quote| quote.file_name.as_deref()),
                 message.expire_timer,
                 message.expires_at.map(|at| at as i64),
+                ranges_column(message.body_ranges)?,
             ],
         )?;
         if inserted == 0 {
@@ -637,6 +649,7 @@ impl Store {
             reactions: Vec::new(),
             expire_timer: 0,
             expires_at: None,
+            body_ranges: Vec::new(),
         }))
     }
 
@@ -887,7 +900,7 @@ impl Store {
         let connection = self.connection();
         let found = connection
             .query_row(
-                "SELECT author, sent_at, body FROM messages
+                "SELECT author, sent_at, body, body_ranges FROM messages
                  WHERE id = ?1 AND kind = 0 AND deleted = 0",
                 [id],
                 |row| {
@@ -895,11 +908,12 @@ impl Store {
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)? as u64,
                         row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        ranges_from_column(row.get(3)?),
                     ))
                 },
             )
             .optional()?;
-        let Some((author, sent_at, text)) = found else {
+        let Some((author, sent_at, text, ranges)) = found else {
             return Ok(None);
         };
         let first = connection
@@ -914,23 +928,33 @@ impl Store {
             sent_at,
             author,
             text,
+            ranges,
             content_type: first.as_ref().map(|(content_type, _)| content_type.clone()),
             file_name: first.and_then(|(_, file_name)| file_name),
         }))
     }
 
-    /// The text and attachments of message `id`, to send them again
-    /// somewhere else.
-    pub fn forward_source(&self, id: i64) -> Result<Option<(String, Vec<NewAttachment>)>> {
+    /// The text, its formatting and the attachments of message `id`, to
+    /// send them again somewhere else.
+    pub fn forward_source(
+        &self,
+        id: i64,
+    ) -> Result<Option<(String, Vec<BodyRange>, Vec<NewAttachment>)>> {
         let connection = self.connection();
-        let body: Option<String> = connection
+        let text = connection
             .query_row(
-                "SELECT body FROM messages WHERE id = ?1 AND kind = 0 AND deleted = 0",
+                "SELECT body, body_ranges FROM messages
+                 WHERE id = ?1 AND kind = 0 AND deleted = 0",
                 [id],
-                |row| Ok(row.get::<_, Option<String>>(0)?.unwrap_or_default()),
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                        ranges_from_column(row.get(1)?),
+                    ))
+                },
             )
             .optional()?;
-        let Some(body) = body else {
+        let Some((body, ranges)) = text else {
             return Ok(None);
         };
         let mut statement = connection.prepare(
@@ -958,7 +982,7 @@ impl Store {
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(Some((body, attachments)))
+        Ok(Some((body, ranges, attachments)))
     }
 
     fn attachments_of(
@@ -1038,13 +1062,25 @@ impl Store {
 
     /// Replaces the text of a message with an edit sent at `edited_at`.
     /// Our own edits start their delivery status over.
-    pub fn edit_message(&self, id: i64, body: &str, edited_at: u64) -> Result<()> {
+    pub fn edit_message(
+        &self,
+        id: i64,
+        body: &str,
+        ranges: &[BodyRange],
+        edited_at: u64,
+    ) -> Result<()> {
         self.connection().execute(
             "UPDATE messages
-             SET body = ?2, edited_at = ?3, edit_count = edit_count + 1,
-                status = CASE WHEN outgoing = 1 THEN ?4 ELSE status END
+             SET body = ?2, body_ranges = ?3, edited_at = ?4, edit_count = edit_count + 1,
+                status = CASE WHEN outgoing = 1 THEN ?5 ELSE status END
              WHERE id = ?1",
-            params![id, body, edited_at as i64, MessageStatus::Sent.column()],
+            params![
+                id,
+                body,
+                ranges_column(ranges)?,
+                edited_at as i64,
+                MessageStatus::Sent.column()
+            ],
         )?;
         Ok(())
     }
@@ -1270,6 +1306,7 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT a.kind FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
         (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
         m.deleted,
+        m.body_ranges,
         c.muted_until,
         COALESCE(g.timer, c.expire_timer),
         (SELECT i.verified FROM identities i WHERE i.address = c.id),
@@ -1289,6 +1326,7 @@ struct ConversationRow {
     avatar: Option<String>,
     preview_change: Option<String>,
     preview_deleted: bool,
+    preview_ranges: Vec<BodyRange>,
 }
 
 impl ConversationRow {
@@ -1302,9 +1340,28 @@ impl ConversationRow {
         } else if let Some(data) = self.preview_change {
             self.conversation.preview = render_service(connection, &store.local_aci(), &data);
             self.conversation.preview_author = None;
+        } else if !self.preview_ranges.is_empty() {
+            self.conversation.preview =
+                crate::text::plain(&self.conversation.preview, &self.preview_ranges, |id| {
+                    display_name(connection, id)
+                });
         }
         self.conversation
     }
+}
+
+fn ranges_column(ranges: &[BodyRange]) -> Result<Option<String>> {
+    Ok(if ranges.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(ranges)?)
+    })
+}
+
+fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
+    column
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
 }
 
 /// The columns `Store::attachment_from_row` reads, from `attachments a`.
@@ -1323,7 +1380,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| fallback_title(&id, kind, e164.clone()));
     let message_kind: Option<i64> = row.get(9)?;
-    let verified = VerifiedState::from_column(row.get::<_, Option<i64>>(18)?.unwrap_or_default());
+    let verified = VerifiedState::from_column(row.get::<_, Option<i64>>(19)?.unwrap_or_default());
     Ok(ConversationRow {
         conversation: Conversation {
             title,
@@ -1339,12 +1396,12 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             preview_author: row.get(8)?,
             members: row.get(11)?,
             left: row.get::<_, Option<bool>>(12)? == Some(false),
-            muted: row.get::<_, i64>(16)? as u64 > now_millis(),
-            muted_until: row.get::<_, i64>(16)? as u64,
-            expire_timer: row.get(17)?,
+            muted: row.get::<_, i64>(17)? as u64 > now_millis(),
+            muted_until: row.get::<_, i64>(17)? as u64,
+            expire_timer: row.get(18)?,
             verified,
             untrusted: if kind == ConversationKind::Group {
-                row.get::<_, Option<String>>(19)?
+                row.get::<_, Option<String>>(20)?
                     .map(|members| members.split(',').map(str::to_owned).collect())
                     .unwrap_or_default()
             } else if verified == VerifiedState::Unverified {
@@ -1356,6 +1413,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
         },
         avatar: row.get(5)?,
         preview_deleted: row.get::<_, Option<bool>>(15)? == Some(true),
+        preview_ranges: ranges_from_column(row.get(16)?),
         preview_change: if message_kind == Some(KIND_GROUP_CHANGE) {
             Some(row.get::<_, Option<String>>(10)?.unwrap_or_default())
         } else {
@@ -1366,7 +1424,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
-        quote_content_type, quote_file_name, expire_timer, expires_at
+        quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -1396,12 +1454,14 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             reactions: Vec::new(),
             expire_timer: row.get(16)?,
             expires_at: row.get::<_, Option<i64>>(17)?.map(|at| at as u64),
+            body_ranges: ranges_from_column(row.get(18)?),
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {
                 sent_at: sent_at as u64,
                 author: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
                 text: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                ranges: Vec::new(),
                 content_type: row.get(14)?,
                 file_name: row.get(15)?,
             }),
@@ -1565,6 +1625,7 @@ mod tests {
             quote: None,
             expire_timer: 0,
             expires_at: None,
+            body_ranges: &[],
         }
     }
 
@@ -1750,7 +1811,7 @@ mod tests {
         assert_eq!(shown.media.as_deref(), Some("Photo"));
         assert!(shown.thumbnail.unwrap().ends_with("attachments/photo.jpg"));
 
-        let (body, forwarded) = store.forward_source(original.id).unwrap().unwrap();
+        let (body, _, forwarded) = store.forward_source(original.id).unwrap().unwrap();
         assert_eq!(body, "look at this");
         assert_eq!(forwarded.len(), 1);
         assert_eq!(forwarded[0].file.as_deref(), Some("attachments/photo.jpg"));
