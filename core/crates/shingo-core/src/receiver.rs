@@ -13,10 +13,12 @@ use libsignal_protocol::{
 };
 use prost::Message as _;
 
-use crate::Event;
 use crate::account::Account;
-use crate::messages::{ConversationKind, MessageStatus, NewMessage};
-use crate::proto::{self, envelope, receipt_message};
+use crate::messages::{
+    AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
+};
+use crate::proto::{self, envelope, receipt_message, sync_message};
+use crate::{Event, Wanted, groups};
 use crate::protocol_store::ProtocolStore;
 use crate::store::{Store, StoreError};
 
@@ -43,11 +45,16 @@ type Result<T> = std::result::Result<T, ReceiveError>;
 
 pub struct Receiver {
     store: Arc<Store>,
+    wanted: Arc<Wanted>,
     aci: Aci,
     device_id: DeviceId,
     aci_store: ProtocolStore,
     pni: Option<(ServiceId, ProtocolStore)>,
     trust_roots: Vec<PublicKey>,
+}
+
+struct GroupContext {
+    change: Option<groups::GroupChange>,
 }
 
 /// Who sent a decrypted message, and how.
@@ -84,34 +91,56 @@ fn parse_service_id(binary: Option<&[u8]>, text: Option<&str>) -> Option<Service
         .or_else(|| text.and_then(ServiceId::parse_from_service_id_string))
 }
 
-fn group_conversation_id(group: &proto::GroupContextV2) -> Option<String> {
-    let master_key: [u8; 32] = group.master_key.as_deref()?.try_into().ok()?;
-    let params = zkgroup::groups::GroupSecretParams::derive_from_master_key(
-        zkgroup::groups::GroupMasterKey::new(master_key),
-    );
-    Some(format!(
-        "group:{}",
-        base64::engine::general_purpose::STANDARD.encode(params.get_group_identifier())
-    ))
-}
 
-/// Short text for messages we can't show yet.
-fn describe(message: &proto::DataMessage) -> Option<String> {
-    if let Some(body) = message.body.as_deref().filter(|body| !body.is_empty()) {
-        return Some(body.to_owned());
-    }
-    if !message.attachments.is_empty() {
-        return Some("\u{1F4CE} Attachment".to_owned());
-    }
-    if message.sticker.is_some() {
-        return Some("Sticker".to_owned());
-    }
-    None
+/// The attachments and sticker of a message, ready to store. Small media
+/// is queued for download right away.
+fn attachments(message: &proto::DataMessage) -> Vec<NewAttachment> {
+    let sticker = message
+        .sticker
+        .as_ref()
+        .and_then(|sticker| sticker.data.as_ref())
+        .map(|pointer| (pointer, true));
+    message
+        .attachments
+        .iter()
+        .map(|pointer| (pointer, false))
+        .chain(sticker)
+        .map(|(pointer, sticker)| {
+            let content_type = pointer
+                .content_type
+                .clone()
+                .filter(|content_type| !content_type.is_empty())
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            let kind = if sticker {
+                AttachmentKind::Sticker
+            } else {
+                AttachmentKind::classify(&content_type, pointer.flags())
+            };
+            let size = u64::from(pointer.size());
+            NewAttachment {
+                kind,
+                content_type,
+                file_name: pointer.file_name.clone().filter(|name| !name.is_empty()),
+                size,
+                width: pointer.width(),
+                height: pointer.height(),
+                blur_hash: pointer.blur_hash.clone().filter(|hash| !hash.is_empty()),
+                pointer: Some(pointer.encode_to_vec()),
+                file: None,
+                state: if kind.downloads_automatically(size) {
+                    AttachmentState::Queued
+                } else {
+                    AttachmentState::Pending
+                },
+            }
+        })
+        .collect()
 }
 
 impl Receiver {
     pub fn new(
         store: Arc<Store>,
+        wanted: Arc<Wanted>,
         account: &Account,
         aci_store: ProtocolStore,
         pni_store: Option<ProtocolStore>,
@@ -133,6 +162,7 @@ impl Receiver {
             .collect();
         Self {
             store,
+            wanted,
             aci,
             device_id: DeviceId::try_from(account.device_id).expect("valid device id"),
             aci_store,
@@ -328,8 +358,16 @@ impl Receiver {
             }
             Some(Content::SyncMessage(sync)) if sender.service_id == self.aci.service_id_string() => {
                 let mut events = self.handle_read_sync(&sync.read)?;
-                if let Some(proto::sync_message::Content::Sent(sent)) = &sync.content {
-                    events.extend(self.handle_sent_transcript(sender, sent)?);
+                match &sync.content {
+                    Some(sync_message::Content::Sent(sent)) => {
+                        events.extend(self.handle_sent_transcript(sender, sent)?);
+                    }
+                    Some(sync_message::Content::FetchLatest(fetch))
+                        if fetch.r#type() == sync_message::fetch_latest::Type::StorageManifest =>
+                    {
+                        self.wanted.storage.notify_one();
+                    }
+                    _ => {}
                 }
                 Ok(events)
             }
@@ -355,43 +393,82 @@ impl Receiver {
         }
     }
 
+    /// The conversation a message belongs to. Groups are remembered with
+    /// the revision the message was sent at, so the group state is fetched
+    /// when we're behind.
+    fn conversation_for(
+        &self,
+        group: Option<&proto::GroupContextV2>,
+        direct: impl FnOnce() -> Result<String>,
+    ) -> Result<(String, Option<GroupContext>)> {
+        let Some(group) = group else {
+            let id = direct()?;
+            self.store.ensure_conversation(&id, ConversationKind::Direct)?;
+            return Ok((id, None));
+        };
+        let master_key = group.master_key.as_deref().unwrap_or_default();
+        let secret =
+            groups::secret_params(master_key).ok_or(ReceiveError::Malformed("group context"))?;
+        let id = groups::conversation_id(&secret);
+        self.store.ensure_group(&id, master_key, group.revision())?;
+        self.wanted.groups.notify_one();
+        let change = group
+            .group_change
+            .as_deref()
+            .filter(|change| !change.is_empty())
+            .and_then(|change| groups::decode_change(&secret, change));
+        Ok((id, Some(GroupContext { change })))
+    }
+
     fn handle_data_message(
         &self,
         envelope: &proto::Envelope,
         sender: &Sender,
         message: &proto::DataMessage,
     ) -> Result<Vec<Event>> {
-        let (conversation_id, kind) = match message.group_v2.as_ref() {
-            Some(group) => (
-                group_conversation_id(group).ok_or(ReceiveError::Malformed("group context"))?,
-                ConversationKind::Group,
-            ),
-            None => (sender.service_id.clone(), ConversationKind::Direct),
-        };
-        self.store.ensure_conversation(&conversation_id, kind)?;
-        if kind == ConversationKind::Direct {
-            if let Some(e164) = &sender.e164 {
-                self.store.set_conversation_e164(&conversation_id, e164)?;
-            }
-            if let Some(profile_key) = message.profile_key.as_deref().filter(|key| key.len() == 32) {
-                self.store
-                    .set_conversation_profile_key(&conversation_id, profile_key)?;
-            }
+        self.store
+            .ensure_conversation(&sender.service_id, ConversationKind::Direct)?;
+        if let Some(e164) = &sender.e164 {
+            self.store.set_conversation_e164(&sender.service_id, e164)?;
         }
-        let Some(body) = describe(message) else {
-            return Ok(Vec::new());
-        };
+        if let Some(profile_key) = message.profile_key.as_deref().filter(|key| key.len() == 32) {
+            self.store
+                .set_conversation_profile_key(&sender.service_id, profile_key)?;
+        }
+        let (conversation_id, group) =
+            self.conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+        let sent_at = message.timestamp.unwrap_or(envelope.client_timestamp());
+        let mut events = Vec::new();
+        if let Some(change) = group.and_then(|group| group.change) {
+            let stored = self.store.insert_group_change(
+                &conversation_id,
+                &sender.service_id,
+                sender.device.into(),
+                sent_at,
+                now_millis(),
+                &change,
+            )?;
+            events.extend(self.message_events(&conversation_id, stored)?);
+        }
+        let body = message.body.as_deref().unwrap_or_default();
+        let attachments = attachments(message);
+        if body.is_empty() && attachments.is_empty() {
+            return Ok(events);
+        }
         let stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
             author_device: sender.device.into(),
-            sent_at: message.timestamp.unwrap_or(envelope.client_timestamp()),
+            sent_at,
             received_at: now_millis(),
             outgoing: false,
-            body: &body,
+            body,
             status: MessageStatus::Delivered,
+            attachments: &attachments,
         })?;
-        self.message_events(&conversation_id, stored)
+        self.queue_downloads(&attachments);
+        events.extend(self.message_events(&conversation_id, stored)?);
+        Ok(events)
     }
 
     /// A message we sent from another of our devices.
@@ -403,38 +480,60 @@ impl Receiver {
         let Some(message) = sent.message.as_ref() else {
             return Ok(Vec::new());
         };
-        let (conversation_id, kind) = match message.group_v2.as_ref() {
-            Some(group) => (
-                group_conversation_id(group).ok_or(ReceiveError::Malformed("group context"))?,
-                ConversationKind::Group,
-            ),
-            None => {
-                let destination = parse_service_id(
-                    sent.destination_service_id_binary.as_deref(),
-                    sent.destination_service_id.as_deref(),
-                )
-                .ok_or(ReceiveError::Malformed("sent transcript destination"))?;
-                (destination.service_id_string(), ConversationKind::Direct)
-            }
-        };
-        self.store.ensure_conversation(&conversation_id, kind)?;
-        if let Some(e164) = sent.destination_e164.as_deref().filter(|e164| !e164.is_empty()) {
+        let (conversation_id, group) = self.conversation_for(message.group_v2.as_ref(), || {
+            let destination = parse_service_id(
+                sent.destination_service_id_binary.as_deref(),
+                sent.destination_service_id.as_deref(),
+            )
+            .ok_or(ReceiveError::Malformed("sent transcript destination"))?;
+            Ok(destination.service_id_string())
+        })?;
+        if group.is_none()
+            && let Some(e164) = sent.destination_e164.as_deref().filter(|e164| !e164.is_empty())
+        {
             self.store.set_conversation_e164(&conversation_id, e164)?;
         }
-        let Some(body) = describe(message) else {
-            return Ok(Vec::new());
-        };
+        let sent_at = sent.timestamp.or(message.timestamp).unwrap_or_default();
+        let mut events = Vec::new();
+        if let Some(change) = group.and_then(|group| group.change) {
+            let stored = self.store.insert_group_change(
+                &conversation_id,
+                &sender.service_id,
+                sender.device.into(),
+                sent_at,
+                now_millis(),
+                &change,
+            )?;
+            events.extend(self.message_events(&conversation_id, stored)?);
+        }
+        let body = message.body.as_deref().unwrap_or_default();
+        let attachments = attachments(message);
+        if body.is_empty() && attachments.is_empty() {
+            return Ok(events);
+        }
         let stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
             author_device: sender.device.into(),
-            sent_at: sent.timestamp.or(message.timestamp).unwrap_or_default(),
+            sent_at,
             received_at: now_millis(),
             outgoing: true,
-            body: &body,
+            body,
             status: MessageStatus::Sent,
+            attachments: &attachments,
         })?;
-        self.message_events(&conversation_id, stored)
+        self.queue_downloads(&attachments);
+        events.extend(self.message_events(&conversation_id, stored)?);
+        Ok(events)
+    }
+
+    fn queue_downloads(&self, attachments: &[NewAttachment]) {
+        if attachments
+            .iter()
+            .any(|attachment| attachment.state == AttachmentState::Queued)
+        {
+            self.wanted.attachments.notify_one();
+        }
     }
 
     fn handle_read_sync(&self, read: &[proto::sync_message::Read]) -> Result<Vec<Event>> {
@@ -537,7 +636,13 @@ mod tests {
         store.save_signed_prekey(IdentityKind::Aci, &signed).unwrap();
         store.save_kyber_prekey(IdentityKind::Aci, &kyber, true).unwrap();
         let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, identity, 1234);
-        let receiver = Receiver::new(store, &account(our_aci, &identity), protocol, None);
+        let receiver = Receiver::new(
+            store,
+            Arc::default(),
+            &account(our_aci, &identity),
+            protocol,
+            None,
+        );
         let our_address = ProtocolAddress::new(
             our_aci.service_id_string(),
             DeviceId::try_from(OUR_DEVICE).unwrap(),
@@ -666,6 +771,57 @@ mod tests {
         assert_eq!(conversations[0].id, alice.aci.service_id_string());
         assert_eq!(conversations[0].title, "+15550001111");
         assert_eq!(conversations[0].unread, 2);
+    }
+
+    #[test]
+    fn group_messages_remember_the_group() {
+        let (receiver, our_address, mut alice) = setup();
+        let master_key = vec![4u8; 32];
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some("hi group".into()),
+                timestamp: Some(3000),
+                profile_key: Some(vec![8; 32]),
+                group_v2: Some(proto::GroupContextV2 {
+                    master_key: Some(master_key.clone()),
+                    revision: Some(5),
+                    group_change: None,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let encrypted = futures::executor::block_on(message_encrypt(
+            &pad(&content),
+            &our_address,
+            &alice.address,
+            &mut alice.store.session_store,
+            &mut alice.store.identity_store,
+            SystemTime::now(),
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        let envelope = proto::Envelope {
+            r#type: Some(envelope::Type::PrekeyMessage.into()),
+            source_service_id: Some(alice.aci.service_id_string()),
+            source_device_id: Some(1),
+            destination_service_id: Some(our_address.name().to_owned()),
+            client_timestamp: Some(3000),
+            server_timestamp: Some(3001),
+            content: Some(encrypted.serialize().to_vec()),
+            ..Default::default()
+        };
+        let events = receiver.process(&envelope.encode_to_vec()).unwrap();
+        assert_eq!(added_bodies(&events), ["hi group"]);
+
+        let group_id = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
+        let conversation = receiver.store.conversation(&group_id).unwrap().unwrap();
+        assert_eq!(conversation.kind, ConversationKind::Group);
+        assert_eq!(conversation.preview_author.as_deref(), Some(alice.aci.service_id_string().as_str()));
+        assert_eq!(receiver.store.groups_to_fetch().unwrap(), [(group_id, master_key)]);
+        let sender = receiver.store.conversation(&alice.aci.service_id_string()).unwrap().unwrap();
+        assert_eq!(sender.last_activity, 0, "the sender is a contact, not a chat");
+        assert_eq!(receiver.store.profiles_to_fetch().unwrap().len(), 1, "authors get names");
     }
 
     #[test]

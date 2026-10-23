@@ -9,7 +9,9 @@ class Service;
 
 namespace Data {
 
-// The conversation list as the UI shows it, newest activity first.
+// Every conversation and contact the core knows, newest activity first.
+// The chat list shows the ones with activity; the rest are there for
+// names and avatars of group members.
 class Session final {
 public:
 	explicit Session(not_null<Core::Service*> service);
@@ -18,15 +20,31 @@ public:
 
 	[[nodiscard]] const std::vector<Conversation> &conversations() const;
 	[[nodiscard]] const Conversation *conversation(const QString &id) const;
+	[[nodiscard]] bool isSelf(const QString &id) const;
+	[[nodiscard]] QString name(const QString &id) const;
+
+	// The avatar cut to a circle of `size` logical pixels, null if the
+	// conversation has none.
+	[[nodiscard]] QImage userpic(const QString &id, int size) const;
+
 	[[nodiscard]] rpl::producer<> conversationsChanged() const;
 	[[nodiscard]] rpl::producer<Conversation> conversationUpdated() const;
 
 private:
+	struct Photo {
+		QString path;
+		QImage original;
+		base::flat_map<int, QImage> circles;
+	};
+
 	void apply(Conversation conversation);
+	void prepare(Conversation &conversation) const;
 	void sort();
 
 	const not_null<Core::Service*> _service;
 	std::vector<Conversation> _conversations;
+	base::flat_map<QString, int> _indices;
+	mutable base::flat_map<QString, Photo> _photos;
 	rpl::event_stream<> _conversationsChanged;
 	rpl::event_stream<Conversation> _conversationUpdated;
 	rpl::lifetime _lifetime;

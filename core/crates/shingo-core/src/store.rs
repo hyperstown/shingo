@@ -1,10 +1,11 @@
-//! Local SQLite storage for account state and, later, messages.
+//! Local SQLite storage for account state, conversations and messages.
+//! Images (avatars, later attachments) are files next to the database.
 //!
 //! TODO: the database is not encrypted at rest yet. SQLCipher has to be
 //! built against the BoringSSL that libsignal already links, or the two
 //! crypto libraries collide inside libshingocore.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use libsignal_protocol::{GenericSignedPreKey as _, KyberPreKeyRecord, SignedPreKeyRecord};
@@ -20,6 +21,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Protocol(#[from] libsignal_protocol::SignalProtocolError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -126,11 +129,60 @@ const MIGRATIONS: &[&str] = &[
         remote_path TEXT NOT NULL,
         image BLOB NOT NULL
     );",
+    // 4: groups, contact names from the storage service, avatars as files
+    // and service messages (kind 1: a group change, described by `data`).
+    "CREATE TABLE groups (
+        id TEXT PRIMARY KEY REFERENCES conversations (id),
+        master_key BLOB NOT NULL,
+        revision INTEGER NOT NULL DEFAULT -1,
+        wanted_revision INTEGER NOT NULL DEFAULT 0,
+        is_member INTEGER NOT NULL DEFAULT 1,
+        description TEXT,
+        timer INTEGER NOT NULL DEFAULT 0,
+        announcements_only INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE group_members (
+        group_id TEXT NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+        member TEXT NOT NULL,
+        admin INTEGER NOT NULL,
+        PRIMARY KEY (group_id, member)
+    );
+    CREATE INDEX group_members_by_member ON group_members (member);
+    ALTER TABLE conversations ADD COLUMN contact_name TEXT;
+    ALTER TABLE conversations ADD COLUMN avatar TEXT;
+    ALTER TABLE conversations ADD COLUMN avatar_remote TEXT;
+    ALTER TABLE messages ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN data TEXT;
+    DROP TABLE avatars;",
+    // 5: attachments. `pointer` is the AttachmentPointer to download from,
+    // `file` the decrypted file once we have it.
+    "CREATE TABLE attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        kind INTEGER NOT NULL,
+        content_type TEXT NOT NULL,
+        file_name TEXT,
+        size INTEGER NOT NULL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        blur_hash TEXT,
+        pointer BLOB,
+        file TEXT,
+        state INTEGER NOT NULL
+    );
+    CREATE INDEX attachments_by_message ON attachments (message_id);",
 ];
+
+const AVATARS_DIR: &str = "avatars";
+pub(crate) const ATTACHMENTS_DIR: &str = "attachments";
 
 pub struct Store {
     connection: Mutex<Connection>,
     protocol: Mutex<()>,
+    /// Where files referenced from the database live.
+    dir: PathBuf,
+    local_aci: Mutex<String>,
 }
 
 impl Store {
@@ -141,6 +193,8 @@ impl Store {
         let store = Self {
             connection: Mutex::new(connection),
             protocol: Mutex::new(()),
+            dir: path.parent().map(Path::to_owned).unwrap_or_default(),
+            local_aci: Mutex::new(String::new()),
         };
         store.migrate()?;
         Ok(store)
@@ -148,12 +202,45 @@ impl Store {
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("shingo-test-{}", hex::encode(rand::random::<[u8; 8]>())));
         let store = Self {
             connection: Mutex::new(Connection::open_in_memory()?),
             protocol: Mutex::new(()),
+            dir,
+            local_aci: Mutex::new(String::new()),
         };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Our ACI, which service messages show as "you".
+    pub fn set_local_aci(&self, aci: &str) {
+        *self.local_aci.lock().expect("not poisoned") = aci.to_owned();
+    }
+
+    pub fn local_aci(&self) -> String {
+        self.local_aci.lock().expect("not poisoned").clone()
+    }
+
+    /// The absolute path of a file the database refers to by `name`.
+    pub fn file_path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// Writes a file under `subdir` and returns its name for the database.
+    pub(crate) fn write_file(&self, subdir: &str, name: &str, contents: &[u8]) -> Result<String> {
+        let dir = self.dir.join(subdir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), contents)?;
+        Ok(format!("{subdir}/{name}"))
+    }
+
+    pub(crate) fn remove_file(&self, name: &str) {
+        if let Err(error) = std::fs::remove_file(self.dir.join(name))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("failed to remove {name}: {error}");
+        }
     }
 
     /// Held around every libsignal operation that reads and then writes
@@ -255,27 +342,59 @@ impl Store {
         Ok(())
     }
 
-    /// The avatar stored for `id`, with the CDN path it came from.
-    pub fn avatar(&self, id: &str) -> Result<Option<(String, Vec<u8>)>> {
+    /// The CDN path the stored avatar of conversation `id` came from.
+    pub fn avatar_remote(&self, id: &str) -> Result<Option<String>> {
         Ok(self
             .connection()
             .query_row(
-                "SELECT remote_path, image FROM avatars WHERE id = ?1",
+                "SELECT avatar_remote FROM conversations WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
-            .optional()?)
+            .optional()?
+            .flatten())
     }
 
+    /// The decrypted avatar image of conversation `id`.
+    pub fn avatar_image(&self, id: &str) -> Option<Vec<u8>> {
+        let file: Option<String> = self
+            .connection()
+            .query_row("SELECT avatar FROM conversations WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        std::fs::read(self.file_path(&file?)).ok()
+    }
+
+    /// Replaces the avatar of an existing conversation with `image`,
+    /// downloaded from `remote`, or removes it.
     pub fn set_avatar(&self, id: &str, avatar: Option<(&str, &[u8])>) -> Result<()> {
-        let connection = self.connection();
-        match avatar {
-            Some((path, image)) => connection.execute(
-                "INSERT OR REPLACE INTO avatars (id, remote_path, image) VALUES (?1, ?2, ?3)",
-                params![id, path, image],
-            )?,
-            None => connection.execute("DELETE FROM avatars WHERE id = ?1", [id])?,
+        let previous: Option<String> = self
+            .connection()
+            .query_row("SELECT avatar FROM conversations WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        let file = match avatar {
+            Some((remote, image)) => {
+                let name = hex::encode(&crate::crypto::hmac_sha256(id.as_bytes(), remote.as_bytes())[..16]);
+                Some(self.write_file(AVATARS_DIR, &name, image)?)
+            }
+            None => None,
         };
+        self.connection().execute(
+            "UPDATE conversations SET avatar = ?2, avatar_remote = ?3 WHERE id = ?1",
+            params![id, file, avatar.map(|(remote, _)| remote)],
+        )?;
+        if let Some(previous) = previous
+            && Some(&previous) != file.as_ref()
+        {
+            self.remove_file(&previous);
+        }
         Ok(())
     }
 
@@ -290,10 +409,19 @@ impl Store {
              DELETE FROM identities;
              DELETE FROM sender_keys;
              DELETE FROM kyber_base_keys;
+             DELETE FROM attachments;
              DELETE FROM messages;
-             DELETE FROM conversations;
-             DELETE FROM avatars;",
+             DELETE FROM group_members;
+             DELETE FROM groups;
+             DELETE FROM conversations;",
         )?;
+        for dir in [AVATARS_DIR, ATTACHMENTS_DIR] {
+            if let Err(error) = std::fs::remove_dir_all(self.dir.join(dir))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("failed to remove old {dir}: {error}");
+            }
+        }
         Ok(())
     }
 }

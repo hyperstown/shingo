@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Shingo
+GenericName=Signal Client
+Comment=Native Signal client
+Exec=shingo
+Icon=shingo
+Terminal=false
+StartupWMClass=shingo
+Categories=Network;InstantMessaging;Chat;
+Keywords=signal;messenger;chat;

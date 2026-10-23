@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/gui">
     <file>night.tdesktop-palette</file>
+    <file>art/shingo.svg</file>
   </qresource>
 </RCC>

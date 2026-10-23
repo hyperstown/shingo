@@ -18,13 +18,70 @@ enum class MessageStatus {
 	Read,
 };
 
+// A conversation, or just a contact when lastActivity is zero.
 struct Conversation {
 	QString id;
 	bool group = false;
 	QString title;
+	QString phone;
+	QString avatar;
 	uint64 lastActivity = 0;
 	int unread = 0;
 	QString preview;
+	QString previewMedia;
+	QString previewAuthor;
+	int members = 0;
+	bool left = false;
+};
+
+enum class AttachmentKind {
+	Image,
+	Gif,
+	Sticker,
+	Video,
+	Voice,
+	Audio,
+	File,
+};
+
+enum class AttachmentState {
+	Pending,
+	Queued,
+	Downloading,
+	Ready,
+	Failed,
+	Uploading,
+};
+
+struct Attachment {
+	int64 id = 0;
+	AttachmentKind kind = AttachmentKind::File;
+	QString contentType;
+	QString fileName;
+	int64 size = 0;
+	QSize dimensions;
+	QString blurHash;
+	QString path;
+	AttachmentState state = AttachmentState::Pending;
+
+	[[nodiscard]] bool visual() const {
+		return (kind == AttachmentKind::Image)
+			|| (kind == AttachmentKind::Gif)
+			|| (kind == AttachmentKind::Sticker);
+	}
+	[[nodiscard]] bool loading() const {
+		return (state == AttachmentState::Queued)
+			|| (state == AttachmentState::Downloading)
+			|| (state == AttachmentState::Uploading);
+	}
+};
+
+// A file to send, described the way the core wants it.
+struct OutgoingFile {
+	QString path;
+	QString contentType;
+	QString fileName;
+	QSize dimensions;
 };
 
 struct Message {
@@ -35,6 +92,8 @@ struct Message {
 	uint64 sentAt = 0;
 	QString body;
 	MessageStatus status = MessageStatus::Sent;
+	bool service = false;
+	std::vector<Attachment> attachments;
 };
 
 struct MessagesSlice {

@@ -14,6 +14,7 @@ historyTopBarStatus: FlatLabel(defaultFlatLabel) {
 	textFg: windowSubTextFg;
 }
 historyTopBarStatusTop: 28px;
+historyTopBarTitleTop: 8px;
 
 msgTextStyle: TextStyle(defaultTextStyle) {
 	font: font(fsize);
@@ -33,6 +34,36 @@ msgStatusSkip: 3px;
 msgSendingSize: 12px;
 msgSendingLine: 1px;
 
+HistoryFileLayout {
+	padding: margins;
+	nameTop: pixels;
+	statusTop: pixels;
+	thumbSize: pixels;
+	thumbSkip: pixels;
+}
+msgFileLayout: HistoryFileLayout {
+	padding: margins(12px, 8px, 10px, 8px);
+	nameTop: 12px;
+	statusTop: 34px;
+	thumbSize: 44px;
+	thumbSkip: 11px;
+}
+msgFileMinWidth: 268px;
+msgFileRadialLine: 3px;
+maxMediaSize: 430px;
+minPhotoSize: 100px;
+msgStickerSize: 224px;
+historyPhotoBubbleMinWidth: 200px;
+msgMediaNameSkip: 5px;
+msgMediaSkip: 2px;
+msgDateImgDelta: 4px;
+msgDateImgPadding: point(8px, 2px);
+
+historyFileDocument: icon {{ "history_file_document", historyFileInIconFg }};
+historyFilePlay: icon {{ "history_file_play", historyFileInIconFg }};
+historyFileDownload: icon {{ "history_file_download", historyFileInIconFg }};
+historyFileCancel: icon {{ "history_file_cancel", historyFileInIconFg }};
+
 historyPadding: margins(0px, 8px, 0px, 8px);
 historyLoadMoreThreshold: 400px;
 
@@ -43,7 +74,15 @@ historyBubbleTailOut: icon {{ "bubble_tail-flip_horizontal", msgOutBg }};
 historyBubbleTailInShadow: icon {{ "bubble_tail", msgInShadow }};
 historyBubbleTailOutShadow: icon {{ "bubble_tail-flip_horizontal", msgOutShadow }};
 
+msgNameFont: semiboldFont;
+msgPhotoSize: 33px;
+msgPhotoSkip: 40px;
+historyPhotoLeft: 14px;
+
 msgServiceFont: font(13px semibold);
+msgServiceTextStyle: TextStyle(defaultTextStyle) {
+	font: msgServiceFont;
+}
 msgServicePadding: margins(10px, 3px, 10px, 4px);
 msgServiceMargin: margins(10px, 10px, 10px, 4px);
 msgServiceRadius: 11px;
@@ -70,6 +109,17 @@ historyComposeField: InputField(defaultInputField) {
 	duration: 100;
 }
 historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+historyAttach: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 46px;
+	icon: icon {{ "chat/input_attach", historyComposeIconFg }};
+	iconOver: icon {{ "chat/input_attach", historyComposeIconFgOver }};
+	rippleAreaPosition: point(2px, 3px);
+	rippleAreaSize: 40px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: lightButtonBgOver;
+	}
+}
 historySend: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;

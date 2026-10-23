@@ -1,5 +1,7 @@
 //! Sending messages. Mirrors the 1:1 path of Signal-Desktop's
-//! `ts/textsecure/OutgoingMessage.preload.ts`.
+//! `ts/textsecure/OutgoingMessage.preload.ts`; group messages go to each
+//! member the same way, like Desktop's fallback when it can't use sender
+//! keys (`sendToGroupViaNormal` in `ts/util/sendToGroup.preload.ts`).
 //!
 //! TODO: messages are sent unsealed. Sealed sender needs a sender
 //! certificate and the recipient's unidentified access key.
@@ -7,6 +9,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures::StreamExt as _;
 use http::{HeaderMap, Method};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
 use libsignal_core::{Aci, DeviceId, ServiceId};
@@ -25,12 +28,14 @@ use prost::Message as _;
 use serde::Deserialize;
 
 use crate::account::Account;
-use crate::messages::{Message, MessageStatus, NewMessage};
+use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage};
 use crate::proto;
 use crate::protocol_store::ProtocolStore;
 use crate::store::{IdentityKind, Store, StoreError};
 
 const MAX_ATTEMPTS: usize = 3;
+/// Group members sent to at the same time.
+const GROUP_SEND_CONCURRENCY: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PADDING_BLOCK: usize = 160;
 
@@ -44,6 +49,12 @@ pub enum SendError {
     TooManyRetries,
     #[error("bad recipient")]
     BadRecipient,
+    #[error("you are not a member of this group")]
+    NotGroupMember,
+    #[error("group: {0}")]
+    Group(String),
+    #[error("attachment: {0}")]
+    Attachment(String),
     #[error("server: {0}")]
     Server(String),
     #[error(transparent)]
@@ -146,6 +157,15 @@ pub struct Outgoing {
     profile_key: Vec<u8>,
 }
 
+pub enum Destination {
+    Direct(ServiceId),
+    Group {
+        master_key: Vec<u8>,
+        revision: u32,
+        members: Vec<ServiceId>,
+    },
+}
+
 /// What to send to one account's devices.
 enum Payload<'a> {
     Message(&'a [u8]),
@@ -167,8 +187,13 @@ impl Outgoing {
         ProtocolAddress::new(self.aci.service_id_string(), self.device_id)
     }
 
-    /// Stores the message as sending; `send_text` then delivers it.
-    pub fn prepare_text(&self, conversation_id: &str, body: &str) -> Result<Message> {
+    /// Stores the message as sending; `send` then delivers it.
+    pub fn prepare(
+        &self,
+        conversation_id: &str,
+        body: &str,
+        attachments: &[NewAttachment],
+    ) -> Result<Message> {
         let sent_at = now_millis();
         self.store
             .insert_message(&NewMessage {
@@ -180,36 +205,102 @@ impl Outgoing {
                 outgoing: true,
                 body,
                 status: MessageStatus::Sending,
+                attachments,
             })?
             .ok_or(SendError::Server("duplicate message timestamp".into()))
     }
 
-    pub async fn send_text(
+    pub async fn send(
         &self,
         chat: &AuthenticatedChatConnection,
         message: &Message,
+        destination: &Destination,
+        attachments: Vec<proto::AttachmentPointer>,
     ) -> Result<()> {
-        let destination = ServiceId::parse_from_service_id_string(&message.conversation_id)
-            .ok_or(SendError::BadRecipient)?;
-        let data = proto::DataMessage {
-            body: Some(message.body.clone()),
+        let mut data = proto::DataMessage {
+            body: Some(message.body.clone()).filter(|body| !body.is_empty()),
+            attachments,
             timestamp: Some(message.sent_at),
             profile_key: Some(self.profile_key.clone()),
             ..Default::default()
+        };
+        // Note to Self only goes to our other devices, as the transcript.
+        let recipients = match destination {
+            Destination::Direct(recipient) if *recipient == ServiceId::from(self.aci) => {
+                Vec::new()
+            }
+            Destination::Direct(recipient) => vec![*recipient],
+            Destination::Group {
+                master_key,
+                revision,
+                members,
+            } => {
+                data.group_v2 = Some(proto::GroupContextV2 {
+                    master_key: Some(master_key.clone()),
+                    revision: Some(*revision),
+                    group_change: None,
+                });
+                members
+                    .iter()
+                    .copied()
+                    .filter(|member| *member != ServiceId::from(self.aci))
+                    .collect()
+            }
         };
         let content = proto::Content {
             content: Some(proto::content::Content::DataMessage(data.clone())),
             ..Default::default()
         };
-        self.send_to(chat, destination, message.sent_at, Payload::Message(&pad(&content)))
-            .await?;
+        let padded = pad(&content);
+        let results: Vec<(ServiceId, Result<()>)> = futures::stream::iter(recipients)
+            .map(|recipient| {
+                let padded = &padded;
+                async move {
+                    let result = self
+                        .send_to(chat, recipient, message.sent_at, Payload::Message(padded))
+                        .await;
+                    (recipient, result)
+                }
+            })
+            .buffer_unordered(GROUP_SEND_CONCURRENCY)
+            .collect()
+            .await;
+        let mut delivered = Vec::new();
+        let mut first_error = None;
+        for (recipient, result) in results {
+            match result {
+                Ok(()) => delivered.push(recipient),
+                Err(error) => {
+                    log::warn!("failed to send to a recipient: {error}");
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        // A group message counts as sent when it reached someone; members
+        // who deleted their account will never get it.
+        if let Some(error) = first_error
+            && (delivered.is_empty() || matches!(destination, Destination::Direct(_)))
+        {
+            return Err(error);
+        }
 
         let transcript = proto::Content {
             content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
                 content: Some(proto::sync_message::Content::Sent(proto::sync_message::Sent {
-                    destination_service_id: Some(destination.service_id_string()),
+                    destination_service_id: match destination {
+                        Destination::Direct(recipient) => Some(recipient.service_id_string()),
+                        Destination::Group { .. } => None,
+                    },
                     timestamp: Some(message.sent_at),
                     message: Some(data),
+                    unidentified_status: delivered
+                        .iter()
+                        .map(|recipient| proto::sync_message::sent::UnidentifiedDeliveryStatus {
+                            destination_service_id: Some(recipient.service_id_string()),
+                            unidentified: Some(false),
+                            ..Default::default()
+                        })
+                        .collect(),
                     ..Default::default()
                 })),
                 ..Default::default()

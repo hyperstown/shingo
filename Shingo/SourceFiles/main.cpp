@@ -2,12 +2,14 @@
 #include "core/core_service.h"
 #include "core/integrations.h"
 #include "core/sandbox.h"
+#include "media/media_prepare.h"
 #include "window/main_window.h"
 #include "window/window_theme.h"
 #include "base/call_delayed.h"
 #include "base/concurrent_timer.h"
 #include "base/invoke_queued.h"
 #include "ui/effects/animations.h"
+#include "ui/logo.h"
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
 #include "ui/style/style_core_scale.h"
@@ -93,6 +95,7 @@ int main(int argc, char *argv[]) {
 	QGuiApplication::setDesktopFileName(u"shingo"_q);
 
 	auto sandbox = Core::Sandbox(argc, argv);
+	QApplication::setWindowIcon(Ui::LogoIcon());
 	auto processor = Ui::MainQueueProcessor();
 	auto timers = base::ConcurrentTimerEnvironment();
 
@@ -106,6 +109,7 @@ int main(int argc, char *argv[]) {
 	auto ui = Core::UiIntegration();
 	Ui::Integration::Set(&ui);
 
+	Media::ClearTemporaryDir();
 	auto service = Core::Service(Core::WorkingDir());
 	if (!service.valid()) {
 		qCritical() << "Could not start the Signal core in" << Core::WorkingDir();

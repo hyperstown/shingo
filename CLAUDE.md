@@ -8,7 +8,8 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - Everything builds in podman: `scripts/build.sh` (Debug). Don't install
   build dependencies on the host; add them to `podman/Containerfile`.
 - Rust tests: `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`
-- UI without a phone: seed sample chats with
+- UI without a phone: seed sample chats (including a group, photos, a
+  sticker and files) with
   `cargo run --example seed --features dev -- <dir>/Shingo` (same podman
   invocation), then run the app with `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`.
 - Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
@@ -33,6 +34,18 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (`core/crates/shingo-core/src/lib.rs` ↔ `core/core_service.cpp`). Keep
   both sides in sync when changing either.
 - Schema changes go in a new entry of `MIGRATIONS` in `store.rs`.
+- The storage service is read only for us: never write records or the
+  manifest, it would change the user's account on every device.
+- Group messages fan out to each member as 1:1 messages (no sender keys
+  yet); group state comes from the storage service host via
+  `groups::fetch`, which needs zkgroup auth credentials.
+- Avatars and attachments are files under the data directory
+  (`avatars/`, `attachments/`), referenced from the database by relative
+  path. The UI writes files to send into `tmp/`, which is cleared at
+  startup.
+- `Ui::ScrollArea::scrollHeight()` is the content height, not the
+  viewport, so `Ui::SetStickyBottomScroll` doesn't work with it; the
+  history widget keeps itself at the bottom.
 
 ## C++ style
 

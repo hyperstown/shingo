@@ -1,0 +1,656 @@
+//! Signal groups. A group's state lives encrypted on the storage service;
+//! members read it with zero-knowledge auth credentials from the chat
+//! server, and decrypt it with keys derived from the group's master key.
+//! Mirrors Signal-Desktop's `ts/groups.preload.ts` and
+//! `ts/services/groupCredentialFetcher.preload.ts`.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
+use libsignal_core::{Aci, Pni, ServiceId};
+use libsignal_net::chat::Request;
+use prost::Message as _;
+use serde::{Deserialize, Serialize};
+use zkgroup::auth::{AuthCredentialWithPni, AuthCredentialWithPniResponse};
+use zkgroup::groups::{GroupMasterKey, GroupSecretParams, ProfileKeyCiphertext, UuidCiphertext};
+use zkgroup::ServerPublicParams;
+
+use crate::account::Account;
+use crate::https;
+use crate::proto::{self, group_attribute_blob, member};
+use crate::store::{Store, StoreError};
+
+/// zkgroup parameters of Signal's production servers, from
+/// Signal-Desktop's `config/production.json`.
+const SERVER_PUBLIC_PARAMS: &str = "AMhf5ywVwITZMsff/eCyudZx9JDmkkkbV6PInzG4p8x3VqVJSFiMvnvlEKWuRob/1eaIetR31IYeAbm0NdOuHH8Qi+Rexi1wLlpzIo1gstHWBfZzy1+qHRV5A4TqPp15YzBPm0WSggW6PbSn+F4lf57VCnHF7p8SvzAA2ZZJPYJURt8X7bbg+H3i+PEjH9DXItNEqs2sNcug37xZQDLm7X36nOoGPs54XsEGzPdEV+itQNGUFEjY6X9Uv+Acuks7NpyGvCoKxGwgKgE5XyJ+nNKlyHHOLb6N1NuHyBrZrgtY/JYJHRooo5CEqYKBqdFnmbTVGEkCvJKxLnjwKWf+fEPoWeQFj5ObDjcKMZf2Jm2Ae69x+ikU5gBXsRmoF94GXTLfN0/vLt98KDPnxwAQL9j5V1jGOY8jQl6MLxEs56cwXN0dqCnImzVH3TZT1cJ8SW1BRX6qIVxEzjsSGx3yxF3suAilPMqGRp4ffyopjMD1JXiKR2RwLKzizUe5e8XyGOy9fplzhw3jVzTRyUZTRSZKkMLWcQ/gv0E4aONNqs4P+NameAZYOD12qRkxosQQP5uux6B2nRyZ7sAV54DgFyLiRcq1FvwKw2EPQdk4HDoePrO/RNUbyNddnM/mMgj4FW65xCoT1LmjrIjsv/Ggdlx46ueczhMgtBunx1/w8k8V+l8LVZ8gAT6wkU5J+DPQalQguMg12Jzug3q4TbdHiGCmD9EunCwOmsLuLJkz6EcSYXtrlDEnAM+hicw7iergYLLlMXpfTdGxJCWJmP4zqUFeTTmsmhsjGBt7NiEB/9pFFEB3pSbf4iiUukw63Eo8Aqnf4iwob6X1QviCWuc8t0LUlT9vALgh/f2DPVOOmR0RW6bgRvc7DSF20V/omg+YBw==";
+
+const CREDENTIALS_ITEM: &str = "group_credentials";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+/// Credentials are requested for today and the next six days.
+const CREDENTIAL_DAYS: u64 = 7;
+const MAX_GROUP_SIZE: usize = 4 * 1024 * 1024;
+const MAX_AVATAR_SIZE: usize = 10 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum GroupError {
+    #[error("we are not a member of this group")]
+    NotMember,
+    #[error("group not found")]
+    NotFound,
+    #[error("server: {0}")]
+    Server(String),
+    #[error("group data doesn't decrypt: {0}")]
+    Malformed(&'static str),
+    #[error(transparent)]
+    Https(#[from] https::HttpsError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+type Result<T> = std::result::Result<T, GroupError>;
+
+fn server_public_params() -> &'static ServerPublicParams {
+    static PARAMS: OnceLock<ServerPublicParams> = OnceLock::new();
+    PARAMS.get_or_init(|| {
+        let bytes = BASE64.decode(SERVER_PUBLIC_PARAMS).expect("valid base64");
+        zkgroup::deserialize(&bytes).expect("valid server params")
+    })
+}
+
+pub fn secret_params(master_key: &[u8]) -> Option<GroupSecretParams> {
+    let master_key: [u8; 32] = master_key.try_into().ok()?;
+    Some(GroupSecretParams::derive_from_master_key(GroupMasterKey::new(
+        master_key,
+    )))
+}
+
+/// Our conversation id for a group: "group:" and the base64 group id.
+pub fn conversation_id(secret: &GroupSecretParams) -> String {
+    format!("group:{}", BASE64.encode(secret.get_group_identifier()))
+}
+
+fn random() -> [u8; 32] {
+    rand::random()
+}
+
+fn decrypt_blob(secret: &GroupSecretParams, blob: &[u8]) -> Option<group_attribute_blob::Content> {
+    if blob.is_empty() {
+        return None;
+    }
+    let plaintext = secret.decrypt_blob_with_padding(blob).ok()?;
+    proto::GroupAttributeBlob::decode(plaintext.as_slice())
+        .ok()?
+        .content
+}
+
+fn decrypt_service_id(secret: &GroupSecretParams, ciphertext: &[u8]) -> Option<ServiceId> {
+    let ciphertext: UuidCiphertext = zkgroup::deserialize(ciphertext).ok()?;
+    secret.decrypt_service_id(ciphertext).ok()
+}
+
+fn decrypt_aci(secret: &GroupSecretParams, ciphertext: &[u8]) -> Option<Aci> {
+    match decrypt_service_id(secret, ciphertext)? {
+        ServiceId::Aci(aci) => Some(aci),
+        ServiceId::Pni(_) => None,
+    }
+}
+
+pub struct Member {
+    pub aci: Aci,
+    pub admin: bool,
+    pub profile_key: [u8; 32],
+}
+
+/// A group as the server has it, decrypted.
+pub struct GroupState {
+    pub revision: u32,
+    pub title: String,
+    pub description: Option<String>,
+    /// CDN 0 key of the encrypted avatar.
+    pub avatar: Option<String>,
+    pub timer: u32,
+    pub members: Vec<Member>,
+    pub announcements_only: bool,
+}
+
+fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState {
+    let title = match decrypt_blob(secret, &group.title) {
+        Some(group_attribute_blob::Content::Title(title)) => title,
+        _ => String::new(),
+    };
+    let description = match decrypt_blob(secret, &group.description) {
+        Some(group_attribute_blob::Content::DescriptionText(text)) => Some(text),
+        _ => None,
+    };
+    let timer = match decrypt_blob(secret, &group.disappearing_messages_timer) {
+        Some(group_attribute_blob::Content::DisappearingMessagesDuration(seconds)) => seconds,
+        _ => 0,
+    };
+    let members = group
+        .members
+        .iter()
+        .filter_map(|member| {
+            let Some(aci) = decrypt_aci(secret, &member.user_id) else {
+                log::warn!("dropping a group member whose id doesn't decrypt");
+                return None;
+            };
+            let ciphertext: ProfileKeyCiphertext = zkgroup::deserialize(&member.profile_key).ok()?;
+            let profile_key = secret.decrypt_profile_key(ciphertext, aci).ok()?;
+            Some(Member {
+                aci,
+                admin: member.role() == member::Role::Administrator,
+                profile_key: profile_key.get_bytes(),
+            })
+        })
+        .collect();
+    GroupState {
+        revision: group.version,
+        title,
+        description,
+        avatar: Some(group.avatar_url).filter(|url| !url.is_empty()),
+        timer,
+        members,
+        announcements_only: group.announcements_only,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredCredential {
+    /// Day-aligned, in seconds.
+    redemption_time: u64,
+    #[serde(with = "serde_bytes")]
+    credential: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerCredential {
+    credential: String,
+    redemption_time: u64,
+}
+
+#[derive(Deserialize)]
+struct CredentialsResponse {
+    credentials: Vec<ServerCredential>,
+    pni: Option<String>,
+}
+
+fn today() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    now - now % SECONDS_PER_DAY
+}
+
+/// Today's auth credential, from the cache or freshly fetched for a week.
+async fn auth_credential(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+) -> Result<AuthCredentialWithPni> {
+    let today = today();
+    let cached: Vec<StoredCredential> = store.item(CREDENTIALS_ITEM)?.unwrap_or_default();
+    if let Some(stored) = cached.iter().find(|stored| stored.redemption_time == today)
+        && let Ok(credential) = AuthCredentialWithPni::new(&stored.credential)
+    {
+        return Ok(credential);
+    }
+
+    let path = format!(
+        "/v1/certificate/auth/group?redemptionStartSeconds={today}&redemptionEndSeconds={}\
+         &v101=true&zkcCredential=true",
+        today + (CREDENTIAL_DAYS - 1) * SECONDS_PER_DAY,
+    );
+    let response = chat
+        .send(
+            Request {
+                method: Method::GET,
+                path: path.parse().expect("valid path"),
+                headers: HeaderMap::new(),
+                body: None,
+            },
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|error| GroupError::Server(error.to_string()))?;
+    if !response.status.is_success() {
+        return Err(GroupError::Server(format!("credentials: {}", response.status)));
+    }
+    let parsed: CredentialsResponse =
+        serde_json::from_slice(response.body.as_deref().unwrap_or_default())
+            .map_err(|error| GroupError::Server(error.to_string()))?;
+
+    let aci = Aci::parse_from_service_id_string(&account.aci).ok_or(GroupError::Malformed("ACI"))?;
+    let pni = parsed
+        .pni
+        .as_deref()
+        .and_then(|pni| uuid::Uuid::parse_str(pni).ok())
+        .map(Pni::from)
+        .or_else(|| account.pni.as_deref().and_then(Pni::parse_from_service_id_string))
+        .ok_or(GroupError::Malformed("PNI"))?;
+    let mut stored = Vec::new();
+    let mut result = None;
+    for credential in parsed.credentials {
+        let Some(bytes) = crate::encoding::decode_base64(&credential.credential) else {
+            continue;
+        };
+        let received = AuthCredentialWithPniResponse::new(&bytes)
+            .map_err(|_| GroupError::Malformed("credential response"))?
+            .receive(
+                server_public_params(),
+                aci,
+                pni,
+                zkgroup::Timestamp::from_epoch_seconds(credential.redemption_time),
+            )
+            .map_err(|_| GroupError::Malformed("credential"))?;
+        if credential.redemption_time == today {
+            result = Some(received.clone());
+        }
+        stored.push(StoredCredential {
+            redemption_time: credential.redemption_time,
+            credential: zkgroup::serialize(&received),
+        });
+    }
+    store.put_item(CREDENTIALS_ITEM, &stored)?;
+    result.ok_or(GroupError::Server("no credential for today".into()))
+}
+
+fn group_auth(
+    secret: &GroupSecretParams,
+    credential: &AuthCredentialWithPni,
+) -> HeaderValue {
+    let presentation = credential.present(server_public_params(), secret, random());
+    crate::net::basic_auth(
+        &hex::encode(zkgroup::serialize(&secret.get_public_params())),
+        &hex::encode(zkgroup::serialize(&presentation)),
+    )
+}
+
+/// Fetches and decrypts the current state of a group we are a member of.
+pub async fn fetch(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    secret: &GroupSecretParams,
+) -> Result<GroupState> {
+    let credential = auth_credential(chat, store, account).await?;
+    let mut request = https::Request::get(https::STORAGE_HOST, "/v2/groups/", MAX_GROUP_SIZE);
+    request
+        .headers
+        .insert(http::header::AUTHORIZATION, group_auth(secret, &credential));
+    request.headers.insert(
+        http::header::ACCEPT,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    let response = https::send(request).await?;
+    match response.status {
+        StatusCode::FORBIDDEN => return Err(GroupError::NotMember),
+        StatusCode::NOT_FOUND => return Err(GroupError::NotFound),
+        status if !status.is_success() => {
+            return Err(GroupError::Server(format!("group: {status}")));
+        }
+        _ => {}
+    }
+    let group = proto::GroupResponse::decode(response.body.as_slice())
+        .ok()
+        .and_then(|response| response.group)
+        .ok_or(GroupError::Malformed("group response"))?;
+    Ok(decrypt_state(secret, group))
+}
+
+/// Downloads and decrypts a group avatar, returning the image file's bytes.
+pub async fn download_avatar(secret: &GroupSecretParams, key: &str) -> Result<Vec<u8>> {
+    let encrypted = https::download(https::CDN0_HOST, &format!("/{key}"), MAX_AVATAR_SIZE).await?;
+    match decrypt_blob(secret, &encrypted) {
+        Some(group_attribute_blob::Content::Avatar(image)) => Ok(image),
+        _ => Err(GroupError::Malformed("avatar")),
+    }
+}
+
+/// One line of a group change, as shown in the conversation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GroupUpdate {
+    Title { title: String },
+    Description { removed: bool },
+    Avatar { removed: bool },
+    MemberAdded { member: String },
+    JoinedViaLink { member: String },
+    MemberRemoved { member: String },
+    Invited { member: Option<String> },
+    InviteAccepted { member: String },
+    InviteDeclined { member: String },
+    InviteRevoked,
+    JoinRequested { member: String },
+    JoinApproved { member: String },
+    JoinDenied { member: String },
+    Admin { member: String, admin: bool },
+    Timer { seconds: u32 },
+    AnnouncementsOnly { enabled: bool },
+    Terminated,
+}
+
+/// A group change that came with a message: who made it and what changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupChange {
+    pub actor: Option<String>,
+    pub revision: u32,
+    pub updates: Vec<GroupUpdate>,
+}
+
+/// Decodes the signed group change some messages carry. The server's
+/// signature is checked so members can't forge changes.
+pub fn decode_change(secret: &GroupSecretParams, signed: &[u8]) -> Option<GroupChange> {
+    let change = proto::GroupChange::decode(signed).ok()?;
+    let signature = change.server_signature.as_slice().try_into().ok()?;
+    if server_public_params()
+        .verify_signature(&change.actions, signature)
+        .is_err()
+    {
+        log::warn!("dropping a group change with a bad server signature");
+        return None;
+    }
+    let actions = proto::group_change::Actions::decode(change.actions.as_slice()).ok()?;
+    if !actions.group_id.is_empty() && actions.group_id != secret.get_group_identifier() {
+        log::warn!("dropping a group change for another group");
+        return None;
+    }
+
+    let id = |ciphertext: &[u8]| decrypt_service_id(secret, ciphertext).map(|id| id.service_id_string());
+    let actor = id(&actions.source_user_id);
+    let mut updates = Vec::new();
+    if let Some(title) = &actions.modify_title {
+        let title = match decrypt_blob(secret, &title.title) {
+            Some(group_attribute_blob::Content::Title(title)) => title,
+            _ => String::new(),
+        };
+        updates.push(GroupUpdate::Title { title });
+    }
+    if let Some(description) = &actions.modify_description {
+        updates.push(GroupUpdate::Description {
+            removed: description.description.is_empty(),
+        });
+    }
+    if let Some(avatar) = &actions.modify_avatar {
+        updates.push(GroupUpdate::Avatar {
+            removed: avatar.avatar.is_empty(),
+        });
+    }
+    for added in &actions.add_members {
+        let Some(member) = added.added.as_ref().and_then(|member| id(&member.user_id)) else {
+            continue;
+        };
+        updates.push(if added.join_from_invite_link {
+            GroupUpdate::JoinedViaLink { member }
+        } else {
+            GroupUpdate::MemberAdded { member }
+        });
+    }
+    for deleted in &actions.delete_members {
+        if let Some(member) = id(&deleted.deleted_user_id) {
+            updates.push(GroupUpdate::MemberRemoved { member });
+        }
+    }
+    for modified in &actions.modify_member_roles {
+        if let Some(member) = id(&modified.user_id) {
+            updates.push(GroupUpdate::Admin {
+                member,
+                admin: modified.role() == member::Role::Administrator,
+            });
+        }
+    }
+    for invited in &actions.add_members_pending_profile_key {
+        let member = invited
+            .added
+            .as_ref()
+            .and_then(|pending| pending.member.as_ref())
+            .and_then(|member| id(&member.user_id));
+        updates.push(GroupUpdate::Invited { member });
+    }
+    for deleted in &actions.delete_members_pending_profile_key {
+        match id(&deleted.deleted_user_id) {
+            Some(member) if Some(&member) == actor.as_ref() => {
+                updates.push(GroupUpdate::InviteDeclined { member });
+            }
+            _ => updates.push(GroupUpdate::InviteRevoked),
+        }
+    }
+    for promoted in &actions.promote_members_pending_profile_key {
+        if let Some(member) = id(&promoted.user_id).or_else(|| actor.clone()) {
+            updates.push(GroupUpdate::InviteAccepted { member });
+        }
+    }
+    for promoted in &actions.promote_members_pending_pni_aci_profile_key {
+        if let Some(member) = id(&promoted.user_id).or_else(|| actor.clone()) {
+            updates.push(GroupUpdate::InviteAccepted { member });
+        }
+    }
+    for requested in &actions.add_members_pending_admin_approval {
+        if let Some(member) = requested.added.as_ref().and_then(|added| id(&added.user_id)) {
+            updates.push(GroupUpdate::JoinRequested { member });
+        }
+    }
+    for approved in &actions.promote_members_pending_admin_approval {
+        if let Some(member) = id(&approved.user_id) {
+            updates.push(GroupUpdate::JoinApproved { member });
+        }
+    }
+    for denied in &actions.delete_members_pending_admin_approval {
+        if let Some(member) = id(&denied.deleted_user_id) {
+            updates.push(GroupUpdate::JoinDenied { member });
+        }
+    }
+    if let Some(timer) = &actions.modify_disappearing_message_timer {
+        let seconds = match decrypt_blob(secret, &timer.timer) {
+            Some(group_attribute_blob::Content::DisappearingMessagesDuration(seconds)) => seconds,
+            _ => 0,
+        };
+        updates.push(GroupUpdate::Timer { seconds });
+    }
+    if let Some(announcements) = &actions.modify_announcements_only {
+        updates.push(GroupUpdate::AnnouncementsOnly {
+            enabled: announcements.announcements_only,
+        });
+    }
+    if actions.terminate_group.is_some() {
+        updates.push(GroupUpdate::Terminated);
+    }
+    Some(GroupChange {
+        actor,
+        revision: actions.version,
+        updates,
+    })
+}
+
+fn format_duration(seconds: u32) -> String {
+    const UNITS: [(u32, &str); 5] = [
+        (7 * 24 * 60 * 60, "week"),
+        (24 * 60 * 60, "day"),
+        (60 * 60, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let (size, unit) = UNITS
+        .into_iter()
+        .find(|(size, _)| seconds % size == 0)
+        .unwrap_or((1, "second"));
+    let count = seconds / size;
+    if count == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{count} {unit}s")
+    }
+}
+
+/// Renders a change as text. `name` gives a member's display name, and
+/// returns `None` for ourselves.
+pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<String>) -> String {
+    let subject = |id: &str| name(id).unwrap_or_else(|| "You".to_owned());
+    let object = |id: &str| name(id).unwrap_or_else(|| "you".to_owned());
+    let actor = change.actor.as_deref();
+    let by = || actor.map_or_else(|| "Someone".to_owned(), subject);
+    let lines: Vec<String> = change
+        .updates
+        .iter()
+        .map(|update| match update {
+            GroupUpdate::Title { title } if title.is_empty() => {
+                format!("{} removed the group name.", by())
+            }
+            GroupUpdate::Title { title } => {
+                format!("{} changed the group name to \u{201C}{title}\u{201D}.", by())
+            }
+            GroupUpdate::Description { removed: false } => {
+                format!("{} changed the group description.", by())
+            }
+            GroupUpdate::Description { removed: true } => {
+                format!("{} removed the group description.", by())
+            }
+            GroupUpdate::Avatar { removed: false } => {
+                format!("{} changed the group avatar.", by())
+            }
+            GroupUpdate::Avatar { removed: true } => {
+                format!("{} removed the group avatar.", by())
+            }
+            GroupUpdate::MemberAdded { member } if Some(member.as_str()) == actor => {
+                format!("{} joined the group.", subject(member))
+            }
+            GroupUpdate::MemberAdded { member } => {
+                format!("{} added {}.", by(), object(member))
+            }
+            GroupUpdate::JoinedViaLink { member } => {
+                format!("{} joined the group via the group link.", subject(member))
+            }
+            GroupUpdate::MemberRemoved { member } if Some(member.as_str()) == actor => {
+                format!("{} left the group.", subject(member))
+            }
+            GroupUpdate::MemberRemoved { member } => {
+                format!("{} removed {}.", by(), object(member))
+            }
+            GroupUpdate::Invited { member: Some(member) } if name(member).is_none() => {
+                format!("{} invited you to the group.", by())
+            }
+            GroupUpdate::Invited { .. } => {
+                format!("{} invited 1 person to the group.", by())
+            }
+            GroupUpdate::InviteAccepted { member } => {
+                format!("{} accepted an invitation to the group.", subject(member))
+            }
+            GroupUpdate::InviteDeclined { member } => {
+                format!("{} declined the invitation to the group.", subject(member))
+            }
+            GroupUpdate::InviteRevoked => {
+                format!("{} revoked an invitation to the group.", by())
+            }
+            GroupUpdate::JoinRequested { member } => {
+                format!("{} requested to join via the group link.", subject(member))
+            }
+            GroupUpdate::JoinApproved { member } => format!(
+                "{} approved a request to join the group from {}.",
+                by(),
+                object(member)
+            ),
+            GroupUpdate::JoinDenied { member } if Some(member.as_str()) == actor => {
+                format!("{} canceled their request to join the group.", subject(member))
+            }
+            GroupUpdate::JoinDenied { member } => format!(
+                "{} denied a request to join the group from {}.",
+                by(),
+                object(member)
+            ),
+            GroupUpdate::Admin { member, admin: true } => {
+                format!("{} made {} an admin.", by(), object(member))
+            }
+            GroupUpdate::Admin { member, admin: false } => {
+                format!("{} revoked admin privileges from {}.", by(), object(member))
+            }
+            GroupUpdate::Timer { seconds: 0 } => {
+                format!("{} disabled disappearing messages.", by())
+            }
+            GroupUpdate::Timer { seconds } => format!(
+                "{} set the disappearing message time to {}.",
+                by(),
+                format_duration(*seconds)
+            ),
+            GroupUpdate::AnnouncementsOnly { enabled: true } => format!(
+                "{} changed the group settings to only allow admins to send messages.",
+                by()
+            ),
+            GroupUpdate::AnnouncementsOnly { enabled: false } => format!(
+                "{} changed the group settings to allow all members to send messages.",
+                by()
+            ),
+            GroupUpdate::Terminated => format!("{} ended the group.", by()),
+        })
+        .collect();
+    if lines.is_empty() {
+        format!("{} updated the group.", by())
+    } else {
+        lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_params_parse() {
+        server_public_params();
+    }
+
+    #[test]
+    fn group_blobs_round_trip() {
+        let secret = secret_params(&[7u8; 32]).unwrap();
+        let blob = proto::GroupAttributeBlob {
+            content: Some(group_attribute_blob::Content::Title("Climbing".into())),
+        };
+        let encrypted = secret.encrypt_blob_with_padding(random(), &blob.encode_to_vec(), 0);
+        assert_eq!(
+            decrypt_blob(&secret, &encrypted),
+            Some(group_attribute_blob::Content::Title("Climbing".into()))
+        );
+
+        let aci = Aci::from(uuid::Uuid::from_bytes([1; 16]));
+        let ciphertext = zkgroup::serialize(&secret.encrypt_service_id(aci.into()));
+        assert_eq!(decrypt_aci(&secret, &ciphertext), Some(aci));
+        assert!(conversation_id(&secret).starts_with("group:"));
+    }
+
+    #[test]
+    fn changes_render() {
+        let alice = "alice".to_owned();
+        let bob = "bob".to_owned();
+        let name = |id: &str| (id != "me").then(|| id.to_uppercase());
+        let change = GroupChange {
+            actor: Some(alice.clone()),
+            revision: 3,
+            updates: vec![
+                GroupUpdate::Title { title: "Climbing".into() },
+                GroupUpdate::MemberAdded { member: bob.clone() },
+                GroupUpdate::MemberAdded { member: "me".into() },
+                GroupUpdate::MemberRemoved { member: alice.clone() },
+                GroupUpdate::Timer { seconds: 7 * 24 * 60 * 60 },
+            ],
+        };
+        assert_eq!(
+            describe_change(&change, name),
+            "ALICE changed the group name to \u{201C}Climbing\u{201D}.\n\
+             ALICE added BOB.\n\
+             ALICE added you.\n\
+             ALICE left the group.\n\
+             ALICE set the disappearing message time to 1 week."
+        );
+        let mine = GroupChange {
+            actor: Some("me".into()),
+            revision: 4,
+            updates: vec![GroupUpdate::Admin { member: bob, admin: true }],
+        };
+        assert_eq!(describe_change(&mine, name), "You made BOB an admin.");
+    }
+}

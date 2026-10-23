@@ -1,22 +1,29 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/unique_qptr.h"
+#include "base/weak_ptr.h"
 #include "data/data_types.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 #include "ui/text/text.h"
 
-namespace Core {
-class Service;
-} // namespace Core
+namespace Data {
+class Session;
+} // namespace Data
+
+namespace Ui {
+class PopupMenu;
+} // namespace Ui
 
 namespace History {
 
 // The messages of one conversation, laid out as bubbles.
-class ListWidget final : public Ui::RpWidget {
+class ListWidget final : public Ui::RpWidget, public base::has_weak_ptr {
 public:
 	ListWidget(
 		QWidget *parent,
-		not_null<Core::Service*> service,
+		not_null<Data::Session*> session,
 		const QString &conversationId);
 
 	void setVisibleTopBottom(int top, int bottom);
@@ -26,11 +33,24 @@ public:
 	[[nodiscard]] rpl::producer<int> heightAddedAbove() const;
 	[[nodiscard]] rpl::producer<> incomingAdded() const;
 
+	// A downloaded photo or sticker the user clicked.
+	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
+
 protected:
 	int resizeGetHeight(int newWidth) override;
 	void paintEvent(QPaintEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
+	struct Media {
+		Data::Attachment data;
+		// Relative to the bubble.
+		QRect rect;
+	};
 	struct Element {
 		Data::Message data;
 		Ui::Text::String text;
@@ -38,32 +58,88 @@ private:
 		QString dayTitle;
 		bool attachedTop = false;
 		bool attachedBottom = false;
+		// Group messages from others show who wrote them.
+		bool showName = false;
+		bool showUserpic = false;
+		// A lone sticker is shown without a bubble.
+		bool sticker = false;
+		std::vector<Media> media;
 		int top = 0;
 		int bottom = 0;
 		QRect bubble;
+		// Where the caption starts, relative to the bubble.
+		int textTop = 0;
+	};
+	struct Hit {
+		int element = -1;
+		int media = -1;
+
+		friend inline bool operator==(Hit, Hit) = default;
 	};
 
 	[[nodiscard]] Element makeElement(const Data::Message &message) const;
+	[[nodiscard]] bool isGroup() const;
 	void applySlice(Data::MessagesSlice &&slice);
 	void addMessage(const Data::Message &message);
 	void updateMessage(const Data::Message &message);
 	void refreshGrouping();
 	void relayout();
 	[[nodiscard]] int layout(int width);
+	void layoutElement(Element &element, int width, int top) const;
 	void loadOlder();
 
-	void paintDay(QPainter &p, const QString &title, int top) const;
-	void paintElement(Painter &p, const Element &element) const;
-	void paintStatus(QPainter &p, const Element &element, int right, int top) const;
+	void requestImage(const Data::Attachment &attachment);
+	void imageReady(int64 attachmentId, QImage image);
+	void updateLoadingAnimation();
+	[[nodiscard]] Hit hitTest(QPoint point) const;
+	[[nodiscard]] const Media *media(Hit hit) const;
+	void activate(const Data::Attachment &attachment);
+	void saveAs(const Data::Attachment &attachment);
 
-	const not_null<Core::Service*> _service;
+	void paintDay(QPainter &p, const QString &title, int top) const;
+	void paintService(Painter &p, const Element &element) const;
+	void paintElement(Painter &p, const Element &element) const;
+	void paintBubble(QPainter &p, const Element &element) const;
+	void paintVisual(
+		QPainter &p,
+		const Element &element,
+		const Media &media) const;
+	void paintFile(
+		Painter &p,
+		const Element &element,
+		const Media &media) const;
+	void paintProgress(
+		QPainter &p,
+		QRect circle,
+		const Data::Attachment &attachment,
+		const style::color &fg) const;
+	void paintDate(Painter &p, const Element &element) const;
+	void paintStatus(
+		QPainter &p,
+		const Element &element,
+		int right,
+		int top,
+		bool inverted) const;
+
+	const not_null<Data::Session*> _session;
 	const QString _conversationId;
 	std::vector<Element> _elements;
 	bool _loading = false;
 	bool _loadedAll = false;
 	int _visibleTop = 0;
+
+	base::flat_map<int64, QImage> _images;
+	mutable base::flat_map<int64, QImage> _blurs;
+	base::flat_set<int64> _decoding;
+	Ui::Animations::Basic _loadingAnimation;
+
+	Hit _over;
+	Hit _pressed;
+	base::unique_qptr<Ui::PopupMenu> _menu;
+
 	rpl::event_stream<int> _heightAddedAbove;
 	rpl::event_stream<> _incomingAdded;
+	rpl::event_stream<Data::Attachment> _mediaOpenRequests;
 
 };
 

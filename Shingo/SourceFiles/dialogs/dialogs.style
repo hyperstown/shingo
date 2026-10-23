@@ -43,3 +43,16 @@ dialogsEmpty: FlatLabel(defaultFlatLabel) {
 	minWidth: 240px;
 }
 dialogsEmptyTop: 120px;
+
+ThreeStateIcon {
+	icon: icon;
+	over: icon;
+	active: icon;
+}
+dialogsChatTypeSkip: 3px;
+dialogsChatIcon: ThreeStateIcon {
+	icon: icon {{ "dialogs/dialogs_chat", dialogsChatIconFg, point(1px, 4px) }};
+	over: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgOver, point(1px, 4px) }};
+	active: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgActive, point(1px, 4px) }};
+}
+dialogsNotesUserpic: icon {{ "dialogs/avatar_notes", historyPeerUserpicFg }};

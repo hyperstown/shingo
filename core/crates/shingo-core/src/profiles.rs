@@ -25,7 +25,7 @@ pub enum ProfileError {
     #[error("server: {0}")]
     Server(String),
     #[error("avatar: {0}")]
-    Avatar(#[from] crate::cdn::CdnError),
+    Avatar(#[from] crate::https::HttpsError),
     #[error("avatar doesn't decrypt with the profile key")]
     AvatarDecryption,
 }
@@ -106,13 +106,9 @@ pub async fn fetch(
 
 /// Downloads and decrypts an avatar, returning the image file's bytes.
 pub async fn download_avatar(path: &str, profile_key: &[u8]) -> Result<Vec<u8>, ProfileError> {
-    let encrypted = crate::cdn::download(
-        crate::cdn::CDN0_HOST,
-        &format!("/{path}"),
-        &libsignal_net::certs::SIGNAL_ROOT_CERTIFICATES,
-        MAX_AVATAR_SIZE,
-    )
-    .await?;
+    let encrypted =
+        crate::https::download(crate::https::CDN0_HOST, &format!("/{path}"), MAX_AVATAR_SIZE)
+            .await?;
     decrypt_field(&encrypted, profile_key).ok_or(ProfileError::AvatarDecryption)
 }
 

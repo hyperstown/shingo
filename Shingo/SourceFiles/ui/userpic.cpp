@@ -3,23 +3,23 @@
 
 #include "ui/painter.h"
 
-#include <QtGui/QPainterPath>
 #include "styles/palette.h"
+#include "styles/style_dialogs.h"
 
 namespace Ui {
 namespace {
 
-[[nodiscard]] const style::color &UserpicColor(const QString &id) {
-	const style::color *colors[] = {
-		&st::historyPeer1UserpicBg,
-		&st::historyPeer2UserpicBg,
-		&st::historyPeer3UserpicBg,
-		&st::historyPeer4UserpicBg,
-		&st::historyPeer5UserpicBg,
-		&st::historyPeer6UserpicBg,
-		&st::historyPeer7UserpicBg,
-	};
-	return *colors[qHash(id) % std::size(colors)];
+void FillGradientCircle(
+		QPainter &p,
+		QRect rect,
+		const style::color &top,
+		const style::color &bottom) {
+	auto hq = PainterHighQualityEnabler(p);
+	auto gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft());
+	gradient.setStops({ { 0., top->c }, { 1., bottom->c } });
+	p.setPen(Qt::NoPen);
+	p.setBrush(gradient);
+	p.drawEllipse(rect);
 }
 
 [[nodiscard]] QString Initials(const QString &name) {
@@ -41,18 +41,50 @@ namespace {
 	return result;
 }
 
+constexpr auto kColorCount = 7;
+
 } // namespace
+
+int PeerColorIndex(const QString &id) {
+	// FNV-1a, so colors don't change between runs like qHash seeds do.
+	auto hash = uint32(2166136261U);
+	for (const auto ch : id) {
+		hash = (hash ^ ch.unicode()) * 16777619U;
+	}
+	return int(hash % kColorCount);
+}
+
+const style::color &PeerNameColor(const QString &id) {
+	const style::color *colors[kColorCount] = {
+		&st::historyPeer1NameFg,
+		&st::historyPeer2NameFg,
+		&st::historyPeer3NameFg,
+		&st::historyPeer4NameFg,
+		&st::historyPeer5NameFg,
+		&st::historyPeer6NameFg,
+		&st::historyPeer7NameFg,
+	};
+	return *colors[PeerColorIndex(id)];
+}
 
 void PaintInitialsUserpic(
 		QPainter &p,
 		QRect rect,
 		const QString &id,
 		const QString &name) {
-	auto hq = PainterHighQualityEnabler(p);
-	p.setPen(Qt::NoPen);
-	p.setBrush(UserpicColor(id));
-	p.drawEllipse(rect);
+	const style::color *colors[kColorCount][2] = {
+		{ &st::historyPeer1UserpicBg, &st::historyPeer1UserpicBg2 },
+		{ &st::historyPeer2UserpicBg, &st::historyPeer2UserpicBg2 },
+		{ &st::historyPeer3UserpicBg, &st::historyPeer3UserpicBg2 },
+		{ &st::historyPeer4UserpicBg, &st::historyPeer4UserpicBg2 },
+		{ &st::historyPeer5UserpicBg, &st::historyPeer5UserpicBg2 },
+		{ &st::historyPeer6UserpicBg, &st::historyPeer6UserpicBg2 },
+		{ &st::historyPeer7UserpicBg, &st::historyPeer7UserpicBg2 },
+	};
+	const auto &pair = colors[PeerColorIndex(id)];
+	FillGradientCircle(p, rect, *pair[0], *pair[1]);
 
+	auto hq = PainterHighQualityEnabler(p);
 	auto font = st::semiboldFont->f;
 	font.setPixelSize(std::max(rect.height() * 2 / 5, 1));
 	p.setFont(font);
@@ -60,29 +92,26 @@ void PaintInitialsUserpic(
 	p.drawText(rect, Initials(name), QTextOption(Qt::AlignCenter));
 }
 
+void PaintNotesUserpic(QPainter &p, QRect rect) {
+	FillGradientCircle(
+		p,
+		rect,
+		st::historyPeerSavedMessagesBg,
+		st::historyPeerSavedMessagesBg2);
+	st::dialogsNotesUserpic.paintInCenter(p, rect);
+}
+
 void PaintUserpic(
 		QPainter &p,
 		QRect rect,
-		const QImage &photo,
+		const QImage &circle,
 		const QString &id,
 		const QString &name) {
-	if (photo.isNull()) {
+	if (circle.isNull()) {
 		PaintInitialsUserpic(p, rect, id, name);
-		return;
+	} else {
+		p.drawImage(rect.topLeft(), circle);
 	}
-	auto hq = PainterHighQualityEnabler(p);
-	auto clip = QPainterPath();
-	clip.addEllipse(rect);
-	p.save();
-	p.setClipPath(clip);
-	const auto side = std::min(photo.width(), photo.height());
-	const auto source = QRect(
-		(photo.width() - side) / 2,
-		(photo.height() - side) / 2,
-		side,
-		side);
-	p.drawImage(rect, photo, source);
-	p.restore();
 }
 
 } // namespace Ui

@@ -7,6 +7,8 @@ windowDefaultSize: size(1000px, 680px);
 
 linkQrPixel: 50px;
 linkQrMaxSize: 180px;
+linkQrCenterSize: 44px;
+linkQrCenterRing: 3px;
 linkQrBackgroundSkip: 12px;
 linkQrBackgroundRadius: 8px;
 linkQrTop: 72px;

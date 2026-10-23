@@ -4,10 +4,14 @@
 
 use std::path::Path;
 
+use libsignal_core::Aci;
 use libsignal_protocol::IdentityKeyPair;
 
 use crate::account::Account;
-use crate::messages::{ConversationKind, MessageStatus, NewMessage};
+use crate::groups::{self, GroupChange, GroupState, GroupUpdate, Member};
+use crate::messages::{
+    AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
+};
 use crate::store::{Store, StoreError};
 
 const HOUR: u64 = 60 * 60 * 1000;
@@ -100,9 +104,219 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
                 outgoing,
                 body,
                 status,
+                attachments: &[],
             })?;
         }
     }
     store.mark_read("00000000-0000-4000-8000-0000000000d4")?;
+    store.set_local_aci(us);
+    store.ensure_conversation(us, ConversationKind::Direct)?;
+    store.set_avatar(
+        "00000000-0000-4000-8000-0000000000b2",
+        Some(("dev/bob", &gradient_ppm([0x4a, 0x90, 0xe2], [0x9b, 0x59, 0xb6]))),
+    )?;
+    seed_group(&store, us, now)?;
+    seed_media(&store, us, now)?;
+    Ok(())
+}
+
+/// A landscape-ish picture in PPM: sky, sea and a sun.
+fn picture_ppm(width: usize, height: usize) -> Vec<u8> {
+    let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+    let horizon = height * 3 / 5;
+    let (sun_x, sun_y, sun_r) = (width as f32 * 0.7, height as f32 * 0.35, height as f32 * 0.12);
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as f32 - sun_x;
+            let dy = y as f32 - sun_y;
+            let pixel = if dx * dx + dy * dy < sun_r * sun_r {
+                [255, 214, 102]
+            } else if y < horizon {
+                let t = y as f32 / horizon as f32;
+                [(120. + 135. * t) as u8, (170. + 60. * t) as u8, (230. - 30. * t) as u8]
+            } else {
+                let t = (y - horizon) as f32 / (height - horizon) as f32;
+                [(30. + 20. * t) as u8, (110. - 40. * t) as u8, (160. - 60. * t) as u8]
+            };
+            image.extend_from_slice(&pixel);
+        }
+    }
+    image
+}
+
+fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let photo = store.write_file("attachments", "dev-photo.ppm", &picture_ppm(800, 560))?;
+    let sticker = store.write_file(
+        "attachments",
+        "dev-sticker.ppm",
+        &gradient_ppm([0xff, 0x9a, 0x3c], [0xff, 0x4f, 0x81]),
+    )?;
+    let attachment = |kind, content_type: &str, file_name: Option<&str>, size, (width, height), file: Option<&str>, state| {
+        NewAttachment {
+            kind,
+            content_type: content_type.into(),
+            file_name: file_name.map(str::to_owned),
+            size,
+            width,
+            height,
+            blur_hash: Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into()),
+            pointer: Some(vec![0]),
+            file: file.map(str::to_owned),
+            state,
+        }
+    };
+    let messages: Vec<(&str, u64, &str, Vec<NewAttachment>)> = vec![
+        (
+            bob,
+            2 * HOUR + 30 * MINUTE,
+            "",
+            vec![attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)],
+        ),
+        (
+            bob,
+            2 * HOUR + 29 * MINUTE,
+            "The view from the hut this morning",
+            vec![attachment(AttachmentKind::Image, "image/jpeg", None, 240_000, (1200, 900), None, AttachmentState::Pending)],
+        ),
+        (
+            us,
+            2 * HOUR + 20 * MINUTE,
+            "",
+            vec![attachment(AttachmentKind::Sticker, "image/webp", None, 21_000, (512, 512), Some(&sticker), AttachmentState::Ready)],
+        ),
+        (
+            bob,
+            2 * HOUR + 10 * MINUTE,
+            "",
+            vec![attachment(AttachmentKind::File, "application/pdf", Some("route-topo.pdf"), 1_480_000, (0, 0), None, AttachmentState::Pending)],
+        ),
+        (
+            us,
+            2 * HOUR + 5 * MINUTE,
+            "Here's the gear list",
+            vec![attachment(AttachmentKind::File, "text/plain", Some("gear-list.txt"), 2_300, (0, 0), Some(&photo), AttachmentState::Ready)],
+        ),
+    ];
+    let group = groups::conversation_id(&groups::secret_params(&[1u8; 32]).expect("valid master key"));
+    let carol = "00000000-0000-4000-8000-0000000000e5";
+    store.insert_message(&NewMessage {
+        conversation_id: &group,
+        author: carol,
+        author_device: 1,
+        sent_at: now - 10 * MINUTE,
+        received_at: now - 10 * MINUTE,
+        outgoing: false,
+        body: "",
+        status: MessageStatus::Delivered,
+        attachments: &[attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)],
+    })?;
+    for (author, ago, body, attachments) in messages {
+        store.insert_message(&NewMessage {
+            conversation_id: bob,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &attachments,
+        })?;
+    }
+    Ok(())
+}
+
+/// A small gradient image in PPM, which Qt reads without plugins.
+fn gradient_ppm(from: [u8; 3], to: [u8; 3]) -> Vec<u8> {
+    const SIZE: usize = 96;
+    let mut image = format!("P6\n{SIZE} {SIZE}\n255\n").into_bytes();
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let t = (x + y) as f32 / (2 * SIZE) as f32;
+            for channel in 0..3 {
+                let value = from[channel] as f32 * (1. - t) + to[channel] as f32 * t;
+                image.push(value as u8);
+            }
+        }
+    }
+    image
+}
+
+fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let alice = "00000000-0000-4000-8000-0000000000a1";
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let carol = "00000000-0000-4000-8000-0000000000e5";
+    store.ensure_conversation(carol, ConversationKind::Direct)?;
+    store.set_profile_name_if_unknown(carol, "Carol Danvers")?;
+
+    let master_key = [1u8; 32];
+    let secret = groups::secret_params(&master_key).expect("valid master key");
+    let id = groups::conversation_id(&secret);
+    store.ensure_group(&id, &master_key, 2)?;
+    let member = |id: &str, admin: bool| Member {
+        aci: Aci::parse_from_service_id_string(id).expect("valid ACI"),
+        admin,
+        profile_key: [0; 32],
+    };
+    store.apply_group_state(
+        &id,
+        &GroupState {
+            revision: 2,
+            title: "Climbing Club".into(),
+            description: None,
+            avatar: None,
+            timer: 0,
+            members: vec![member(us, false), member(alice, true), member(bob, false), member(carol, false)],
+            announcements_only: false,
+        },
+    )?;
+    store.insert_group_change(
+        &id,
+        alice,
+        1,
+        now - 3 * HOUR,
+        now - 3 * HOUR,
+        &GroupChange {
+            actor: Some(alice.into()),
+            revision: 1,
+            updates: vec![
+                GroupUpdate::Title {
+                    title: "Climbing Club".into(),
+                },
+                GroupUpdate::MemberAdded { member: us.into() },
+                GroupUpdate::MemberAdded { member: carol.into() },
+            ],
+        },
+    )?;
+    let messages: [(&str, u64, &str); 6] = [
+        (alice, 2 * HOUR, "Welcome everyone! Saturday at the north wall?"),
+        (alice, 2 * HOUR - MINUTE, "I'll bring the rope"),
+        (carol, 90 * MINUTE, "Count me in \u{1F9D7}"),
+        (us, 80 * MINUTE, "Same here, I can drive two people"),
+        (bob, 15 * MINUTE, "Can someone lend me a harness?"),
+        (bob, 14 * MINUTE, "Mine is still at the shop"),
+    ];
+    for (author, ago, body) in messages {
+        store.insert_message(&NewMessage {
+            conversation_id: &id,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+        })?;
+    }
     Ok(())
 }

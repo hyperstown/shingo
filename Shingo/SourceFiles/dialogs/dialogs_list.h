@@ -29,7 +29,11 @@ protected:
 private:
 	struct Row {
 		QString id;
+		bool group = false;
+		bool self = false;
 		Ui::Text::String name;
+		QString author;
+		QString media;
 		Ui::Text::String preview;
 		QString date;
 		int unread = 0;

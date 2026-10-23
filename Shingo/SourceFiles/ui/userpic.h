@@ -1,21 +1,31 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "ui/style/style_core_types.h"
+
 namespace Ui {
 
-// A colored circle with the first letters of the name, until we load
-// real avatars from profiles.
+// The color a person or group gets for their initials and their name in
+// groups.
+[[nodiscard]] int PeerColorIndex(const QString &id);
+[[nodiscard]] const style::color &PeerNameColor(const QString &id);
+
+// A colored circle with the first letters of the name.
 void PaintInitialsUserpic(
 	QPainter &p,
 	QRect rect,
 	const QString &id,
 	const QString &name);
 
-// The photo cut to a circle, or initials if there is none.
+// Note to Self: a note on the saved messages color.
+void PaintNotesUserpic(QPainter &p, QRect rect);
+
+// A photo already cut to a circle of the rect's size, or initials if
+// there is none.
 void PaintUserpic(
 	QPainter &p,
 	QRect rect,
-	const QImage &photo,
+	const QImage &circle,
 	const QString &id,
 	const QString &name);
 

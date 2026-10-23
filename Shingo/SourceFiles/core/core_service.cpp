@@ -34,18 +34,76 @@ namespace {
 		: Status::Sent;
 }
 
+[[nodiscard]] Data::AttachmentKind ParseAttachmentKind(const QString &kind) {
+	using Kind = Data::AttachmentKind;
+	return (kind == u"image"_q)
+		? Kind::Image
+		: (kind == u"gif"_q)
+		? Kind::Gif
+		: (kind == u"sticker"_q)
+		? Kind::Sticker
+		: (kind == u"video"_q)
+		? Kind::Video
+		: (kind == u"voice"_q)
+		? Kind::Voice
+		: (kind == u"audio"_q)
+		? Kind::Audio
+		: Kind::File;
+}
+
+[[nodiscard]] Data::AttachmentState ParseAttachmentState(const QString &state) {
+	using State = Data::AttachmentState;
+	return (state == u"queued"_q)
+		? State::Queued
+		: (state == u"downloading"_q)
+		? State::Downloading
+		: (state == u"ready"_q)
+		? State::Ready
+		: (state == u"failed"_q)
+		? State::Failed
+		: (state == u"uploading"_q)
+		? State::Uploading
+		: State::Pending;
+}
+
+[[nodiscard]] Data::Attachment ParseAttachment(const QCborMap &map) {
+	return {
+		.id = map[u"id"_q].toInteger(),
+		.kind = ParseAttachmentKind(map[u"kind"_q].toString()),
+		.contentType = map[u"content_type"_q].toString(),
+		.fileName = map[u"file_name"_q].toString(),
+		.size = map[u"size"_q].toInteger(),
+		.dimensions = QSize(
+			int(map[u"width"_q].toInteger()),
+			int(map[u"height"_q].toInteger())),
+		.blurHash = map[u"blur_hash"_q].toString(),
+		.path = map[u"path"_q].toString(),
+		.state = ParseAttachmentState(map[u"state"_q].toString()),
+	};
+}
+
 [[nodiscard]] Data::Conversation ParseConversation(const QCborMap &map) {
 	return {
 		.id = map[u"id"_q].toString(),
 		.group = (map[u"kind"_q].toString() == u"group"_q),
 		.title = map[u"title"_q].toString(),
+		.phone = map[u"phone"_q].toString(),
+		.avatar = map[u"avatar"_q].toString(),
 		.lastActivity = uint64(map[u"last_activity"_q].toInteger()),
 		.unread = int(map[u"unread"_q].toInteger()),
 		.preview = map[u"preview"_q].toString(),
+		.previewMedia = map[u"preview_media"_q].toString(),
+		.previewAuthor = map[u"preview_author"_q].toString(),
+		.members = int(map[u"members"_q].toInteger()),
+		.left = map[u"left"_q].toBool(),
 	};
 }
 
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
+	auto attachments = std::vector<Data::Attachment>();
+	for (const auto &attachment : map[u"attachments"_q].toArray()) {
+		attachments.push_back(ParseAttachment(attachment.toMap()));
+	}
 	return {
 		.id = map[u"id"_q].toInteger(),
 		.conversationId = map[u"conversation_id"_q].toString(),
@@ -54,6 +112,8 @@ namespace {
 		.sentAt = uint64(map[u"sent_at"_q].toInteger()),
 		.body = map[u"body"_q].toString(),
 		.status = ParseMessageStatus(map[u"status"_q].toString()),
+		.service = map[u"service"_q].toBool(),
+		.attachments = std::move(attachments),
 	};
 }
 
@@ -249,6 +309,35 @@ void Service::sendText(const QString &conversationId, const QString &body) {
 		{ u"type"_q, u"send_text"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, body },
+	});
+}
+
+void Service::sendFiles(
+		const QString &conversationId,
+		const QString &body,
+		const std::vector<Data::OutgoingFile> &files) {
+	auto list = QCborArray();
+	for (const auto &file : files) {
+		list.append(QCborMap{
+			{ u"path"_q, file.path },
+			{ u"content_type"_q, file.contentType },
+			{ u"file_name"_q, file.fileName },
+			{ u"width"_q, file.dimensions.width() },
+			{ u"height"_q, file.dimensions.height() },
+		});
+	}
+	send(QCborMap{
+		{ u"type"_q, u"send_files"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"body"_q, body },
+		{ u"files"_q, list },
+	});
+}
+
+void Service::downloadAttachment(int64 attachmentId) {
+	send(QCborMap{
+		{ u"type"_q, u"download_attachment"_q },
+		{ u"attachment_id"_q, attachmentId },
 	});
 }
 

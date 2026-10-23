@@ -11,21 +11,27 @@ Shingo is an unofficial client: it is not made or endorsed by Signal.
 Early. Implemented so far:
 
 - Linking to a phone as a secondary device (QR code)
-- Receiving 1:1 messages, including sealed sender, and messages you send
-  from your phone
-- Sending 1:1 text messages, mirrored to your phone
+- 1:1 and group conversations: receiving (including sealed sender),
+  sending, and messages you send from your phone
+- Groups: names, avatars and members from Signal's group servers, and
+  notices for group changes ("Alice added Bob")
+- Contacts and groups from Signal's storage service, with the names from
+  your phone's address book (read only, Shingo never changes it)
+- Profile names and avatars of the people you talk to
+- Photos, stickers and files: photos and stickers download as they
+  arrive, files when clicked; sending files and photos with the attach
+  button, by pasting or by dropping them on the chat; a photo viewer
 - Delivery and read status of the messages you send; chats you read on
   your phone are marked read here
-- Contact names from Signal profiles
-- A Telegram-style chat list and conversation view, and the side menu with
-  your profile name and avatar
-- Night mode (Telegram's Night theme)
+- A Telegram-style chat list and conversation view, the side menu with
+  your profile, and Night mode (Telegram's Night theme)
 
-Not yet: attachments and media, groups (messages arrive, but group names and
-sending don't work yet), contacts from Signal's storage service, sealed
-sender for outgoing messages, sending read receipts and read sync,
-disappearing messages, reactions, edits, calls, stories. The local
-database is not encrypted at rest yet.
+Not yet: playing video and voice messages (they open in another app),
+animated GIFs, photo albums laid out as a grid, replies, reactions, edits,
+disappearing messages, creating or managing groups, accepting group
+invites, sealed sender for outgoing messages, sending read receipts,
+calls, stories. The local database and attachments are not encrypted at
+rest yet.
 
 ## Building
 
@@ -46,6 +52,14 @@ The first build compiles libsignal and BoringSSL and takes several minutes.
 
 Run it on the host with `build/Debug/shingo`. Data lives in
 `~/.local/share/Shingo`.
+
+To get Shingo into your application launcher with its icon:
+
+```sh
+scripts/build.sh Release
+scripts/install.sh Release      # into ~/.local; PREFIX=... for elsewhere
+scripts/install.sh uninstall
+```
 
 ## Layout
 

@@ -1,0 +1,317 @@
+//! Attachments: encrypted blobs on Signal's CDNs, described by an
+//! `AttachmentPointer` in the message. Mirrors Signal-Desktop's
+//! `ts/AttachmentCrypto.node.ts`, `ts/textsecure/downloadAttachment.preload.ts`
+//! and `ts/util/uploadAttachment.preload.ts`.
+
+use std::time::Duration;
+
+use http::{HeaderName, HeaderValue, Method, StatusCode};
+use libsignal_bridge_types::net::chat::AuthenticatedChatConnection;
+use libsignal_net_chat::api::messages::AuthenticatedChatApi as _;
+use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
+
+use crate::crypto::hmac_sha256;
+use crate::https;
+use crate::proto;
+
+/// Signal's limit for attachments, before padding and encryption.
+pub const MAX_SIZE: usize = 100 * 1024 * 1024;
+const IV_LEN: usize = 16;
+const MAC_LEN: usize = 32;
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, thiserror::Error)]
+pub enum AttachmentError {
+    #[error("the message doesn't say where the attachment is")]
+    NoLocation,
+    #[error("attachment doesn't decrypt")]
+    Decryption,
+    #[error("attachment is too large")]
+    TooLarge,
+    #[error("upload: {0}")]
+    Upload(String),
+    #[error(transparent)]
+    Https(#[from] https::HttpsError),
+}
+
+type Result<T> = std::result::Result<T, AttachmentError>;
+
+fn cdn_host(cdn: u32) -> &'static str {
+    match cdn {
+        2 => "cdn2.signal.org",
+        3 => "cdn3.signal.org",
+        _ => https::CDN0_HOST,
+    }
+}
+
+/// Percent-encodes everything but unreserved characters, like
+/// `encodeURIComponent`.
+fn encode_component(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            result.push(byte as char);
+        } else {
+            result.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    result
+}
+
+/// Plaintext is padded to one of a set of sizes growing by 5%, so the
+/// server learns less about it.
+fn padded_size(size: usize) -> usize {
+    let size = size.max(1) as f64;
+    let padded = 1.05f64.powf((size.ln() / 1.05f64.ln()).ceil()).floor() as usize;
+    padded.max(541)
+}
+
+/// A file extension for a downloaded attachment, so other apps can open
+/// the file.
+pub fn extension(content_type: &str, file_name: Option<&str>) -> &'static str {
+    const KNOWN: [(&str, &str); 14] = [
+        ("image/jpeg", ".jpg"),
+        ("image/png", ".png"),
+        ("image/webp", ".webp"),
+        ("image/gif", ".gif"),
+        ("image/bmp", ".bmp"),
+        ("video/mp4", ".mp4"),
+        ("video/quicktime", ".mov"),
+        ("video/webm", ".webm"),
+        ("audio/aac", ".aac"),
+        ("audio/mp4", ".m4a"),
+        ("audio/mpeg", ".mp3"),
+        ("audio/ogg", ".ogg"),
+        ("application/pdf", ".pdf"),
+        ("text/plain", ".txt"),
+    ];
+    if let Some((_, extension)) = KNOWN
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(content_type))
+    {
+        return extension;
+    }
+    // Otherwise keep the sender's extension if it's a common one.
+    let named = file_name
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    KNOWN
+        .iter()
+        .map(|(_, extension)| *extension)
+        .chain([".zip", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".ppt", ".pptx", ".apk", ".mkv"])
+        .find(|extension| named.as_deref() == Some(&extension[1..]))
+        .unwrap_or("")
+}
+
+/// Downloads and decrypts the attachment a pointer describes.
+pub async fn download(pointer: &proto::AttachmentPointer) -> Result<Vec<u8>> {
+    use proto::attachment_pointer::AttachmentIdentifier;
+    let key = match &pointer.attachment_identifier {
+        Some(AttachmentIdentifier::CdnKey(key)) if !key.is_empty() => key.clone(),
+        Some(AttachmentIdentifier::CdnId(id)) if *id != 0 => id.to_string(),
+        _ => return Err(AttachmentError::NoLocation),
+    };
+    let size = pointer.size.unwrap_or_default() as usize;
+    if size > MAX_SIZE {
+        return Err(AttachmentError::TooLarge);
+    }
+    let path = format!("/attachments/{}", encode_component(&key));
+    // Senders pad differently; allow some room beyond ours.
+    let mut request = https::Request::get(
+        cdn_host(pointer.cdn_number()),
+        &path,
+        size + size / 10 + 4096,
+    );
+    request.timeout = UPLOAD_TIMEOUT;
+    let response = https::send(request).await?;
+    if !response.status.is_success() {
+        return Err(https::HttpsError::Status(response.status).into());
+    }
+    decrypt(
+        pointer.key.as_deref().unwrap_or_default(),
+        pointer.digest.as_deref(),
+        &response.body,
+        size,
+    )
+}
+
+/// `data` is IV, AES-256-CBC ciphertext and an HMAC-SHA256 of both, under
+/// the two halves of `keys`. The digest is a SHA-256 of all of it.
+pub fn decrypt(keys: &[u8], digest: Option<&[u8]>, data: &[u8], size: usize) -> Result<Vec<u8>> {
+    if keys.len() != 64 || data.len() < IV_LEN + MAC_LEN + 16 {
+        return Err(AttachmentError::Decryption);
+    }
+    let (aes_key, mac_key) = keys.split_at(32);
+    let (body, their_mac) = data.split_at(data.len() - MAC_LEN);
+    if !bool::from(hmac_sha256(mac_key, body).ct_eq(their_mac)) {
+        return Err(AttachmentError::Decryption);
+    }
+    match digest {
+        Some(digest) if !digest.is_empty() => {
+            if !bool::from(Sha256::digest(data).as_slice().ct_eq(digest)) {
+                return Err(AttachmentError::Decryption);
+            }
+        }
+        _ => return Err(AttachmentError::Decryption),
+    }
+    let (iv, ciphertext) = body.split_at(IV_LEN);
+    let mut plaintext = signal_crypto::aes_256_cbc_decrypt(ciphertext, aes_key, iv)
+        .map_err(|_| AttachmentError::Decryption)?;
+    if plaintext.len() < size {
+        return Err(AttachmentError::Decryption);
+    }
+    plaintext.truncate(size);
+    Ok(plaintext)
+}
+
+pub struct Encrypted {
+    pub keys: [u8; 64],
+    pub data: Vec<u8>,
+    pub digest: [u8; 32],
+}
+
+pub fn encrypt(plaintext: &[u8]) -> Encrypted {
+    let keys: [u8; 64] = std::array::from_fn(|_| rand::random());
+    let iv: [u8; IV_LEN] = rand::random();
+    let mut padded = plaintext.to_vec();
+    padded.resize(padded_size(plaintext.len()), 0);
+    let ciphertext =
+        signal_crypto::aes_256_cbc_encrypt(&padded, &keys[..32], &iv).expect("valid key and IV");
+    let mut data = iv.to_vec();
+    data.extend_from_slice(&ciphertext);
+    let mac = hmac_sha256(&keys[32..], &data);
+    data.extend_from_slice(&mac);
+    let digest = Sha256::digest(&data).into();
+    Encrypted { keys, data, digest }
+}
+
+/// Where an uploaded attachment ended up.
+pub struct Uploaded {
+    pub cdn: u32,
+    pub key: String,
+}
+
+/// Splits an upload URL into its Signal host and path. Uploads only ever
+/// go to Signal's CDNs, which are behind Signal's own CA.
+fn split_url(url: &str) -> Result<(String, String)> {
+    let uri: http::Uri = url
+        .parse()
+        .map_err(|_| AttachmentError::Upload("bad upload URL".into()))?;
+    let host = uri.host().unwrap_or_default();
+    if uri.scheme_str() != Some("https") || !host.ends_with(".signal.org") {
+        return Err(AttachmentError::Upload(format!("unexpected upload host {host}")));
+    }
+    let path = uri
+        .path_and_query()
+        .map_or("/".to_owned(), |path| path.as_str().to_owned());
+    Ok((host.to_owned(), path))
+}
+
+fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
+    Ok((
+        HeaderName::try_from(name).map_err(|_| AttachmentError::Upload("bad header".into()))?,
+        HeaderValue::try_from(value).map_err(|_| AttachmentError::Upload("bad header".into()))?,
+    ))
+}
+
+/// Uploads encrypted attachment data to the CDN the server picks.
+pub async fn upload(chat: &AuthenticatedChatConnection, data: Vec<u8>) -> Result<Uploaded> {
+    let size = data.len() as u64;
+    let form = chat
+        .as_typed(|chat| chat.get_upload_form(size))
+        .await
+        .map_err(|error| AttachmentError::Upload(format!("{error:?}")))?;
+    let (host, path) = split_url(&form.signed_upload_url)?;
+    let mut request = https::Request::get(&host, &path, 64 * 1024);
+    request.method = Method::POST;
+    request.timeout = UPLOAD_TIMEOUT;
+    for (name, value) in &form.headers {
+        let (name, value) = header(name, value)?;
+        request.headers.insert(name, value);
+    }
+
+    if form.cdn == 3 {
+        // TUS: one request that creates the upload with all of the data.
+        use base64::Engine as _;
+        let metadata = format!(
+            "filename {}",
+            base64::engine::general_purpose::STANDARD.encode(&form.key)
+        );
+        for (name, value) in [
+            ("tus-resumable", "1.0.0"),
+            ("upload-length", &size.to_string()),
+            ("upload-metadata", &metadata),
+            ("content-type", "application/offset+octet-stream"),
+        ] {
+            let (name, value) = header(name, value)?;
+            request.headers.insert(name, value);
+        }
+        request.body = data.into();
+        let response = https::send(request).await?;
+        if !response.status.is_success() {
+            return Err(AttachmentError::Upload(format!("CDN 3: {}", response.status)));
+        }
+    } else {
+        // A resumable upload: create it, then send the data to its location.
+        let response = https::send(request).await?;
+        if !response.status.is_success() {
+            return Err(AttachmentError::Upload(format!("CDN {}: {}", form.cdn, response.status)));
+        }
+        let location = response
+            .headers
+            .get(http::header::LOCATION)
+            .and_then(|location| location.to_str().ok())
+            .ok_or(AttachmentError::Upload("no upload location".into()))?;
+        let (host, path) = split_url(location)?;
+        let mut request = https::Request::get(&host, &path, 64 * 1024);
+        request.method = Method::PUT;
+        request.timeout = UPLOAD_TIMEOUT;
+        let (name, value) = header("content-range", &format!("bytes 0-{}/{size}", size.saturating_sub(1)))?;
+        request.headers.insert(name, value);
+        request.body = data.into();
+        let response = https::send(request).await?;
+        if !(response.status.is_success() || response.status == StatusCode::PERMANENT_REDIRECT) {
+            return Err(AttachmentError::Upload(format!("CDN {}: {}", form.cdn, response.status)));
+        }
+    }
+    Ok(Uploaded {
+        cdn: form.cdn,
+        key: form.key,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_sizes_match_desktop() {
+        assert_eq!(padded_size(0), 541);
+        assert_eq!(padded_size(100), 541);
+        assert_eq!(padded_size(1000), 1020);
+        assert_eq!(padded_size(542), 568);
+        assert_eq!(padded_size(1_000_000), 1_041_743);
+    }
+
+    #[test]
+    fn encryption_round_trips() {
+        let plaintext = b"a picture of a cat".repeat(100);
+        let encrypted = encrypt(&plaintext);
+        assert_eq!(
+            decrypt(&encrypted.keys, Some(&encrypted.digest), &encrypted.data, plaintext.len())
+                .unwrap(),
+            plaintext
+        );
+        let mut tampered = encrypted.data.clone();
+        tampered[20] ^= 1;
+        assert!(decrypt(&encrypted.keys, Some(&encrypted.digest), &tampered, plaintext.len()).is_err());
+        assert!(decrypt(&encrypted.keys, None, &encrypted.data, plaintext.len()).is_err());
+    }
+
+    #[test]
+    fn components_are_encoded() {
+        assert_eq!(encode_component("abc-_.~"), "abc-_.~");
+        assert_eq!(encode_component("a/b c"), "a%2Fb%20c");
+    }
+}

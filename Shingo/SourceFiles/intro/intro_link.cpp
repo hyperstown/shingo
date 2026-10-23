@@ -8,6 +8,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/logo.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "styles/palette.h"
@@ -55,6 +56,7 @@ constexpr auto kQrShowDuration = crl::time(200);
 
 		QImage previous;
 		QImage qr;
+		QImage logo = Ui::Logo(st::linkQrCenterSize);
 		Ui::Animations::Simple shown;
 		Ui::InfiniteRadialAnimation waiting;
 	};
@@ -128,6 +130,16 @@ constexpr auto kQrShowDuration = crl::time(200);
 			p.setOpacity(shown);
 			p.drawImage(qr, state->qr);
 			p.setOpacity(1.);
+			const auto center = st::linkQrCenterSize;
+			const auto logo = QRect(
+				qr.x() + (qr.width() - center) / 2,
+				qr.y() + (qr.height() - center) / 2,
+				center,
+				center);
+			const auto ring = st::linkQrCenterRing;
+			p.setBrush(Qt::white);
+			p.drawEllipse(logo.marginsAdded({ ring, ring, ring, ring }));
+			p.drawImage(logo.topLeft(), state->logo);
 		}
 		if (!anim::Disabled() && state->waiting.animating()) {
 			const auto line = st::radialLine;

@@ -62,6 +62,11 @@ public:
 		int limit);
 	void markRead(const QString &conversationId);
 	void sendText(const QString &conversationId, const QString &body);
+	void sendFiles(
+		const QString &conversationId,
+		const QString &body,
+		const std::vector<Data::OutgoingFile> &files);
+	void downloadAttachment(int64 attachmentId);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;

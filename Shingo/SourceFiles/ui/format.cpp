@@ -47,4 +47,22 @@ QDate TimestampDate(uint64 timestamp) {
 	return ToDateTime(timestamp).date();
 }
 
+QString FormatSize(int64 bytes) {
+	constexpr auto kUnit = 1024.;
+	if (bytes < kUnit) {
+		return u"%1 B"_q.arg(bytes);
+	}
+	const auto units = { u"KB"_q, u"MB"_q, u"GB"_q };
+	auto value = bytes / kUnit;
+	for (const auto &unit : units) {
+		if (value < kUnit || unit == u"GB"_q) {
+			return u"%1 %2"_q.arg(
+				QString::number(value, 'f', (value < 10.) ? 1 : 0),
+				unit);
+		}
+		value /= kUnit;
+	}
+	return QString();
+}
+
 } // namespace Ui

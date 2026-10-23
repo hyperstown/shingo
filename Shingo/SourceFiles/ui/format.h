@@ -11,4 +11,7 @@ namespace Ui {
 [[nodiscard]] QString FormatDayTitle(uint64 timestamp);
 [[nodiscard]] QDate TimestampDate(uint64 timestamp);
 
+// "340 B", "1.2 MB" and so on.
+[[nodiscard]] QString FormatSize(int64 bytes);
+
 } // namespace Ui

@@ -3,6 +3,7 @@
 use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
 
+use crate::groups::{GroupChange, GroupState, describe_change};
 use crate::store::{Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -58,14 +59,25 @@ impl MessageStatus {
     }
 }
 
+/// A conversation, or just a contact when `last_activity` is zero.
 #[derive(Clone, Debug, Serialize)]
 pub struct Conversation {
     pub id: String,
     pub kind: ConversationKind,
     pub title: String,
+    pub phone: Option<String>,
+    /// Absolute path of the decrypted avatar image.
+    pub avatar: Option<String>,
     pub last_activity: u64,
     pub unread: u32,
     pub preview: String,
+    /// "Photo", "Voice message"... when the last message has media.
+    pub preview_media: Option<String>,
+    /// Who wrote the last message, for "Alice: hi" previews in groups.
+    pub preview_author: Option<String>,
+    pub members: u32,
+    /// Groups we were removed from or left.
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -77,7 +89,12 @@ pub struct Message {
     pub sent_at: u64,
     pub body: String,
     pub status: MessageStatus,
+    /// A centered notice, like a group change, instead of a bubble.
+    pub service: bool,
+    pub attachments: Vec<Attachment>,
 }
+
+const KIND_GROUP_CHANGE: i64 = 1;
 
 pub struct NewMessage<'a> {
     pub conversation_id: &'a str,
@@ -88,15 +105,202 @@ pub struct NewMessage<'a> {
     pub outgoing: bool,
     pub body: &'a str,
     pub status: MessageStatus,
+    pub attachments: &'a [NewAttachment],
+}
+
+/// How an attachment is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    Gif,
+    Sticker,
+    Video,
+    Voice,
+    Audio,
+    File,
+}
+
+impl AttachmentKind {
+    const ALL: [Self; 7] = [
+        Self::Image,
+        Self::Gif,
+        Self::Sticker,
+        Self::Video,
+        Self::Voice,
+        Self::Audio,
+        Self::File,
+    ];
+
+    /// Images are only the formats we can show.
+    pub fn classify(content_type: &str, flags: u32) -> Self {
+        const VOICE_MESSAGE: u32 = 1;
+        const GIF: u32 = 8;
+        let content_type = content_type.to_ascii_lowercase();
+        if flags & VOICE_MESSAGE != 0 {
+            Self::Voice
+        } else if flags & GIF != 0 || content_type == "image/gif" {
+            Self::Gif
+        } else if matches!(
+            content_type.as_str(),
+            "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/bmp"
+        ) {
+            Self::Image
+        } else if content_type.starts_with("video/") {
+            Self::Video
+        } else if content_type.starts_with("audio/") {
+            Self::Audio
+        } else {
+            Self::File
+        }
+    }
+
+    /// Small media is downloaded as it arrives; the rest on request.
+    pub fn downloads_automatically(self, size: u64) -> bool {
+        const LIMIT: u64 = 20 * 1024 * 1024;
+        matches!(self, Self::Image | Self::Gif | Self::Sticker | Self::Voice) && size <= LIMIT
+    }
+
+    fn label(self, file_name: Option<&str>) -> String {
+        match self {
+            Self::Image => "Photo".to_owned(),
+            Self::Gif => "GIF".to_owned(),
+            Self::Sticker => "Sticker".to_owned(),
+            Self::Video => "Video".to_owned(),
+            Self::Voice => "Voice message".to_owned(),
+            Self::Audio => file_name.unwrap_or("Audio").to_owned(),
+            Self::File => file_name.unwrap_or("File").to_owned(),
+        }
+    }
+
+    fn column(self) -> i64 {
+        Self::ALL.iter().position(|kind| *kind == self).unwrap_or_default() as i64
+    }
+
+    fn from_column(value: i64) -> Self {
+        usize::try_from(value)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .unwrap_or(Self::File)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentState {
+    /// Waiting for the user to ask for it.
+    Pending,
+    Queued,
+    Downloading,
+    Ready,
+    Failed,
+    Uploading,
+}
+
+impl AttachmentState {
+    const ALL: [Self; 6] = [
+        Self::Pending,
+        Self::Queued,
+        Self::Downloading,
+        Self::Ready,
+        Self::Failed,
+        Self::Uploading,
+    ];
+
+    pub(crate) fn column(self) -> i64 {
+        Self::ALL.iter().position(|state| *state == self).unwrap_or_default() as i64
+    }
+
+    fn from_column(value: i64) -> Self {
+        usize::try_from(value)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .unwrap_or(Self::Failed)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Attachment {
+    pub id: i64,
+    pub kind: AttachmentKind,
+    pub content_type: String,
+    pub file_name: Option<String>,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub blur_hash: Option<String>,
+    /// Absolute path of the decrypted file, once we have it.
+    pub path: Option<String>,
+    pub state: AttachmentState,
+}
+
+pub struct NewAttachment {
+    pub kind: AttachmentKind,
+    pub content_type: String,
+    pub file_name: Option<String>,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub blur_hash: Option<String>,
+    /// The encoded `AttachmentPointer`, once it's on the CDN.
+    pub pointer: Option<Vec<u8>>,
+    /// Our copy of the file, relative to the data directory.
+    pub file: Option<String>,
+    pub state: AttachmentState,
+}
+
+/// What we need to download an attachment.
+pub struct AttachmentDownload {
+    pub message_id: i64,
+    pub pointer: Vec<u8>,
+    pub content_type: String,
+    pub file_name: Option<String>,
 }
 
 fn fallback_title(id: &str, kind: ConversationKind, e164: Option<String>) -> String {
     match kind {
-        ConversationKind::Group => "Group".to_owned(),
+        ConversationKind::Group => "Unnamed group".to_owned(),
         ConversationKind::Direct => e164.unwrap_or_else(|| {
             let short: String = id.chars().take(8).collect();
             format!("Unknown ({short})")
         }),
+    }
+}
+
+/// The name we show for a conversation or contact, as SQL over `c`.
+macro_rules! title_sql {
+    () => {
+        "COALESCE(NULLIF(c.title, ''), NULLIF(c.contact_name, ''), c.profile_name)"
+    };
+}
+const TITLE: &str = title_sql!();
+
+fn display_name(connection: &rusqlite::Connection, id: &str) -> String {
+    connection
+        .query_row(
+            &format!("SELECT {TITLE}, c.e164, c.kind FROM conversations c WHERE c.id = ?1"),
+            [id],
+            |row| {
+                let title: Option<String> = row.get(0)?;
+                let kind = ConversationKind::from_column(row.get(2)?);
+                Ok(title
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| fallback_title(id, kind, row.get(1).ok().flatten())))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| fallback_title(id, ConversationKind::Direct, None))
+}
+
+/// The text of a service message, with current names.
+fn render_service(connection: &rusqlite::Connection, local_aci: &str, data: &str) -> String {
+    match serde_json::from_str::<GroupChange>(data) {
+        Ok(change) => describe_change(&change, |id| {
+            (id != local_aci).then(|| display_name(connection, id))
+        }),
+        Err(_) => "The group was updated.".to_owned(),
     }
 }
 
@@ -125,6 +329,24 @@ impl Store {
         Ok(())
     }
 
+    /// The name from the phone's address book, or a nickname.
+    pub fn set_contact_name(&self, id: &str, name: Option<&str>) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET contact_name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
+    /// A profile name the phone knew, until we fetch the profile ourselves.
+    pub fn set_profile_name_if_unknown(&self, id: &str, name: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET profile_name = ?2 WHERE id = ?1 AND profile_name IS NULL",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
     /// Returns whether the key is new, in which case the profile needs
     /// fetching again.
     pub fn set_conversation_profile_key(&self, id: &str, profile_key: &[u8]) -> Result<bool> {
@@ -136,14 +358,18 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Direct conversations whose profile we haven't fetched with the
-    /// current profile key.
+    /// People we talk to, directly or in a group, whose profile we haven't
+    /// fetched with the current profile key. Other contacts are left alone
+    /// to stay clear of the server's rate limits.
     pub fn profiles_to_fetch(&self) -> Result<Vec<(String, Vec<u8>)>> {
         let connection = self.connection();
         let mut statement = connection.prepare(
-            "SELECT id, profile_key FROM conversations
-             WHERE kind = 0 AND profile_key IS NOT NULL
-                AND (profile_fetched_key IS NULL OR profile_fetched_key != profile_key)",
+            "SELECT c.id, c.profile_key FROM conversations c
+             WHERE c.kind = 0 AND c.profile_key IS NOT NULL
+                AND (c.profile_fetched_key IS NULL OR c.profile_fetched_key != c.profile_key)
+                AND (c.last_activity > 0
+                    OR EXISTS (SELECT 1 FROM group_members g WHERE g.member = c.id)
+                    OR EXISTS (SELECT 1 FROM messages m WHERE m.author = c.id))",
         )?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -181,6 +407,28 @@ impl Store {
             return Ok(None);
         }
         let id = connection.last_insert_rowid();
+        for (position, attachment) in message.attachments.iter().enumerate() {
+            connection.execute(
+                "INSERT INTO attachments
+                    (message_id, position, kind, content_type, file_name, size,
+                     width, height, blur_hash, pointer, file, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    id,
+                    position as i64,
+                    attachment.kind.column(),
+                    attachment.content_type,
+                    attachment.file_name,
+                    attachment.size as i64,
+                    attachment.width,
+                    attachment.height,
+                    attachment.blur_hash,
+                    attachment.pointer,
+                    attachment.file,
+                    attachment.state.column(),
+                ],
+            )?;
+        }
         connection.execute(
             "UPDATE conversations SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
             params![message.conversation_id, message.sent_at as i64],
@@ -193,6 +441,59 @@ impl Store {
             sent_at: message.sent_at,
             body: message.body.to_owned(),
             status: message.status,
+            service: false,
+            attachments: self.attachments_of(&connection, id)?,
+        }))
+    }
+
+    /// Stores a group change as a service message, unless we have it.
+    pub fn insert_group_change(
+        &self,
+        conversation_id: &str,
+        author: &str,
+        author_device: u32,
+        sent_at: u64,
+        received_at: u64,
+        change: &GroupChange,
+    ) -> Result<Option<Message>> {
+        let data = serde_json::to_string(change)?;
+        let local_aci = self.local_aci();
+        let connection = self.connection();
+        let inserted = connection.execute(
+            "INSERT OR IGNORE INTO messages
+                (conversation_id, author, author_device, sent_at, received_at,
+                 outgoing, status, read, kind, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)",
+            params![
+                conversation_id,
+                author,
+                author_device,
+                sent_at as i64,
+                received_at as i64,
+                author == local_aci,
+                MessageStatus::Delivered.column(),
+                KIND_GROUP_CHANGE,
+                data,
+            ],
+        )?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        let id = connection.last_insert_rowid();
+        connection.execute(
+            "UPDATE conversations SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
+            params![conversation_id, sent_at as i64],
+        )?;
+        Ok(Some(Message {
+            id,
+            conversation_id: conversation_id.to_owned(),
+            author: author.to_owned(),
+            outgoing: author == local_aci,
+            sent_at,
+            body: render_service(&connection, &local_aci, &data),
+            status: MessageStatus::Delivered,
+            service: true,
+            attachments: Vec::new(),
         }))
     }
 
@@ -217,12 +518,13 @@ impl Store {
                 }
                 connection
                     .query_row(
-                        "SELECT id, conversation_id, author, outgoing, sent_at, body, status
-                         FROM messages WHERE outgoing = 1 AND sent_at = ?1",
+                        &format!("{MESSAGE_QUERY} WHERE outgoing = 1 AND sent_at = ?1"),
                         [timestamp as i64],
                         message_from_row,
                     )
                     .optional()?
+                    .map(|row| self.finish_message(&connection, row))
+                    .transpose()?
             };
             changed.extend(message);
         }
@@ -230,23 +532,30 @@ impl Store {
     }
 
     pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
-        Ok(self
-            .connection()
+        let connection = self.connection();
+        let row = connection
             .query_row(
                 &format!("{CONVERSATION_QUERY} WHERE c.id = ?1"),
                 [id],
                 conversation_from_row,
             )
-            .optional()?)
+            .optional()?;
+        Ok(row.map(|row| row.finish(self, &connection)))
     }
 
+    /// Every conversation and contact we know, newest activity first.
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let connection = self.connection();
         let mut statement = connection.prepare(&format!(
-            "{CONVERSATION_QUERY} WHERE c.last_activity > 0 ORDER BY c.last_activity DESC"
+            "{CONVERSATION_QUERY} ORDER BY c.last_activity DESC"
         ))?;
-        let rows = statement.query_map([], conversation_from_row)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let rows = statement
+            .query_map([], conversation_from_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|row| row.finish(self, &connection))
+            .collect())
     }
 
     /// Up to `limit` messages before `before_id` (or the newest ones),
@@ -258,20 +567,165 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Message>> {
         let connection = self.connection();
-        let mut statement = connection.prepare(
-            "SELECT id, conversation_id, author, outgoing, sent_at, body, status
-             FROM messages
+        let mut statement = connection.prepare(&format!(
+            "{MESSAGE_QUERY}
              WHERE conversation_id = ?1 AND id < ?2
              ORDER BY sent_at DESC, id DESC
-             LIMIT ?3",
-        )?;
-        let rows = statement.query_map(
-            params![conversation_id, before_id.unwrap_or(i64::MAX), limit],
-            message_from_row,
-        )?;
-        let mut result: Vec<Message> = rows.collect::<std::result::Result<_, _>>()?;
+             LIMIT ?3"
+        ))?;
+        let rows = statement
+            .query_map(
+                params![conversation_id, before_id.unwrap_or(i64::MAX), limit],
+                message_from_row,
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut result = rows
+            .into_iter()
+            .map(|row| self.finish_message(&connection, row))
+            .collect::<Result<Vec<_>>>()?;
         result.reverse();
         Ok(result)
+    }
+
+    pub fn message(&self, id: i64) -> Result<Option<Message>> {
+        let connection = self.connection();
+        let row = connection
+            .query_row(&format!("{MESSAGE_QUERY} WHERE id = ?1"), [id], message_from_row)
+            .optional()?;
+        row.map(|row| self.finish_message(&connection, row)).transpose()
+    }
+
+    fn finish_message(&self, connection: &rusqlite::Connection, row: MessageRow) -> Result<Message> {
+        let mut message = row.message;
+        if let Some(data) = row.data {
+            message.body = render_service(connection, &self.local_aci(), &data);
+        }
+        message.attachments = self.attachments_of(connection, message.id)?;
+        Ok(message)
+    }
+
+    fn attachments_of(
+        &self,
+        connection: &rusqlite::Connection,
+        message_id: i64,
+    ) -> Result<Vec<Attachment>> {
+        let mut statement = connection.prepare_cached(
+            "SELECT id, kind, content_type, file_name, size, width, height, blur_hash, file, state
+             FROM attachments WHERE message_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map([message_id], |row| {
+            Ok(Attachment {
+                id: row.get(0)?,
+                kind: AttachmentKind::from_column(row.get(1)?),
+                content_type: row.get(2)?,
+                file_name: row.get(3)?,
+                size: row.get::<_, i64>(4)? as u64,
+                width: row.get(5)?,
+                height: row.get(6)?,
+                blur_hash: row.get(7)?,
+                path: row
+                    .get::<_, Option<String>>(8)?
+                    .map(|file| self.file_path(&file).to_string_lossy().into_owned()),
+                state: AttachmentState::from_column(row.get(9)?),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Attachments waiting in the download queue.
+    pub fn attachments_to_download(&self) -> Result<Vec<i64>> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare("SELECT id FROM attachments WHERE state = ?1 ORDER BY id")?;
+        let rows = statement.query_map([AttachmentState::Queued.column()], |row| row.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn attachment_download(&self, id: i64) -> Result<Option<AttachmentDownload>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT message_id, pointer, content_type, file_name FROM attachments
+                 WHERE id = ?1 AND pointer IS NOT NULL",
+                [id],
+                |row| {
+                    Ok(AttachmentDownload {
+                        message_id: row.get(0)?,
+                        pointer: row.get(1)?,
+                        content_type: row.get(2)?,
+                        file_name: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Queues a download the user asked for; returns the message to update.
+    pub fn queue_download(&self, id: i64) -> Result<Option<i64>> {
+        let connection = self.connection();
+        let changed = connection.execute(
+            "UPDATE attachments SET state = ?2
+             WHERE id = ?1 AND pointer IS NOT NULL AND state IN (?3, ?4)",
+            params![
+                id,
+                AttachmentState::Queued.column(),
+                AttachmentState::Pending.column(),
+                AttachmentState::Failed.column(),
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        Ok(Some(connection.query_row(
+            "SELECT message_id FROM attachments WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?))
+    }
+
+    pub fn set_attachment_state(&self, id: i64, state: AttachmentState) -> Result<()> {
+        self.connection().execute(
+            "UPDATE attachments SET state = ?2 WHERE id = ?1",
+            params![id, state.column()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_attachment_file(&self, id: i64, file: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE attachments SET file = ?2, state = ?3 WHERE id = ?1",
+            params![id, file, AttachmentState::Ready.column()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_attachment_uploaded(&self, id: i64, pointer: &[u8]) -> Result<()> {
+        self.connection().execute(
+            "UPDATE attachments SET pointer = ?2, state = ?3 WHERE id = ?1",
+            params![id, pointer, AttachmentState::Ready.column()],
+        )?;
+        Ok(())
+    }
+
+    /// Transfers don't survive a restart: downloads start over, uploads
+    /// show as failed.
+    pub fn reset_interrupted_transfers(&self) -> Result<()> {
+        let connection = self.connection();
+        connection.execute(
+            "UPDATE attachments SET state = ?2 WHERE state = ?1",
+            params![
+                AttachmentState::Downloading.column(),
+                AttachmentState::Queued.column(),
+            ],
+        )?;
+        connection.execute(
+            "UPDATE attachments SET state = ?2 WHERE state = ?1",
+            params![
+                AttachmentState::Uploading.column(),
+                AttachmentState::Failed.column(),
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn set_message_status(&self, id: i64, status: MessageStatus) -> Result<()> {
@@ -312,43 +766,221 @@ impl Store {
     }
 }
 
-const CONVERSATION_QUERY: &str = "
-    SELECT c.id, c.kind, COALESCE(NULLIF(c.title, ''), c.profile_name), c.e164,
-        c.last_activity,
+const CONVERSATION_QUERY: &str = concat!(
+    "SELECT c.id, c.kind, ",
+    title_sql!(),
+    ", c.e164, c.last_activity, c.avatar,
         (SELECT COUNT(*) FROM messages u WHERE u.conversation_id = c.id AND u.read = 0),
-        (SELECT body FROM messages m
-         WHERE m.conversation_id = c.id
-         ORDER BY m.sent_at DESC, m.id DESC LIMIT 1)
-    FROM conversations c";
+        m.body, m.author, m.kind, m.data,
+        (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = c.id),
+        g.is_member,
+        (SELECT a.kind FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
+        (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1)
+    FROM conversations c
+    LEFT JOIN messages m ON m.id = (
+        SELECT l.id FROM messages l WHERE l.conversation_id = c.id
+        ORDER BY l.sent_at DESC, l.id DESC LIMIT 1)
+    LEFT JOIN groups g ON g.id = c.id"
+);
 
-fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
+/// A conversation row before names in its preview are filled in.
+struct ConversationRow {
+    conversation: Conversation,
+    avatar: Option<String>,
+    preview_change: Option<String>,
+}
+
+impl ConversationRow {
+    fn finish(mut self, store: &Store, connection: &rusqlite::Connection) -> Conversation {
+        self.conversation.avatar = self
+            .avatar
+            .map(|file| store.file_path(&file).to_string_lossy().into_owned());
+        if let Some(data) = self.preview_change {
+            self.conversation.preview = render_service(connection, &store.local_aci(), &data);
+            self.conversation.preview_author = None;
+        }
+        self.conversation
+    }
+}
+
+fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRow> {
     let id: String = row.get(0)?;
     let kind = ConversationKind::from_column(row.get(1)?);
     let title: Option<String> = row.get(2)?;
     let e164: Option<String> = row.get(3)?;
     let title = title
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| fallback_title(&id, kind, e164));
-    Ok(Conversation {
-        title,
-        kind,
-        last_activity: row.get::<_, i64>(4)? as u64,
-        unread: row.get(5)?,
-        preview: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-        id,
+        .unwrap_or_else(|| fallback_title(&id, kind, e164.clone()));
+    let message_kind: Option<i64> = row.get(9)?;
+    Ok(ConversationRow {
+        conversation: Conversation {
+            title,
+            kind,
+            phone: e164,
+            avatar: None,
+            last_activity: row.get::<_, i64>(4)? as u64,
+            unread: row.get(6)?,
+            preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+            preview_media: row
+                .get::<_, Option<i64>>(13)?
+                .map(|kind| AttachmentKind::from_column(kind).label(row.get::<_, Option<String>>(14).ok().flatten().as_deref())),
+            preview_author: row.get(8)?,
+            members: row.get(11)?,
+            left: row.get::<_, Option<bool>>(12)? == Some(false),
+            id,
+        },
+        avatar: row.get(5)?,
+        preview_change: if message_kind == Some(KIND_GROUP_CHANGE) {
+            Some(row.get::<_, Option<String>>(10)?.unwrap_or_default())
+        } else {
+            None
+        },
     })
 }
 
-fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
-    Ok(Message {
-        id: row.get(0)?,
-        conversation_id: row.get(1)?,
-        author: row.get(2)?,
-        outgoing: row.get(3)?,
-        sent_at: row.get::<_, i64>(4)? as u64,
-        body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-        status: MessageStatus::from_column(row.get(6)?),
+const MESSAGE_QUERY: &str =
+    "SELECT id, conversation_id, author, outgoing, sent_at, body, status, kind, data FROM messages";
+
+/// A message row before service messages are rendered.
+struct MessageRow {
+    message: Message,
+    data: Option<String>,
+}
+
+fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
+    let service = row.get::<_, i64>(7)? == KIND_GROUP_CHANGE;
+    Ok(MessageRow {
+        message: Message {
+            id: row.get(0)?,
+            conversation_id: row.get(1)?,
+            author: row.get(2)?,
+            outgoing: row.get(3)?,
+            sent_at: row.get::<_, i64>(4)? as u64,
+            body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            status: MessageStatus::from_column(row.get(6)?),
+            service,
+            attachments: Vec::new(),
+        },
+        data: if service {
+            Some(row.get::<_, Option<String>>(8)?.unwrap_or_default())
+        } else {
+            None
+        },
     })
+}
+
+/// What we know about a group locally.
+pub struct GroupRecord {
+    pub master_key: Vec<u8>,
+    /// -1 until the state was fetched.
+    pub revision: i64,
+    pub is_member: bool,
+    pub members: Vec<String>,
+}
+
+impl Store {
+    /// Remembers a group and the newest revision we heard of, so it is
+    /// fetched if we're behind.
+    pub fn ensure_group(&self, id: &str, master_key: &[u8], revision: u32) -> Result<()> {
+        self.ensure_conversation(id, ConversationKind::Group)?;
+        self.connection().execute(
+            "INSERT INTO groups (id, master_key, wanted_revision) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE
+             SET wanted_revision = MAX(wanted_revision, excluded.wanted_revision)",
+            params![id, master_key, revision],
+        )?;
+        Ok(())
+    }
+
+    /// Groups whose state is older than a revision we heard of.
+    pub fn groups_to_fetch(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT id, master_key FROM groups WHERE revision < wanted_revision OR revision < 0",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn group(&self, id: &str) -> Result<Option<GroupRecord>> {
+        let connection = self.connection();
+        let record = connection
+            .query_row(
+                "SELECT master_key, revision, is_member FROM groups WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(GroupRecord {
+                        master_key: row.get(0)?,
+                        revision: row.get(1)?,
+                        is_member: row.get(2)?,
+                        members: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut record) = record else {
+            return Ok(None);
+        };
+        let mut statement =
+            connection.prepare("SELECT member FROM group_members WHERE group_id = ?1")?;
+        record.members = statement
+            .query_map([id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(Some(record))
+    }
+
+    /// Stores a freshly fetched group state. Members become contacts, with
+    /// the profile keys the group shares with us.
+    pub fn apply_group_state(&self, id: &str, state: &GroupState) -> Result<()> {
+        for member in &state.members {
+            let member_id = member.aci.service_id_string();
+            self.ensure_conversation(&member_id, ConversationKind::Direct)?;
+            self.set_conversation_profile_key(&member_id, &member.profile_key)?;
+        }
+        let local_aci = self.local_aci();
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE conversations SET title = ?2 WHERE id = ?1",
+            params![id, state.title],
+        )?;
+        transaction.execute(
+            "UPDATE groups SET revision = ?2, wanted_revision = MAX(wanted_revision, ?2),
+                is_member = ?3, description = ?4, timer = ?5, announcements_only = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                state.revision,
+                state
+                    .members
+                    .iter()
+                    .any(|member| member.aci.service_id_string() == local_aci),
+                state.description,
+                state.timer,
+                state.announcements_only,
+            ],
+        )?;
+        transaction.execute("DELETE FROM group_members WHERE group_id = ?1", [id])?;
+        for member in &state.members {
+            transaction.execute(
+                "INSERT OR REPLACE INTO group_members (group_id, member, admin) VALUES (?1, ?2, ?3)",
+                params![id, member.aci.service_id_string(), member.admin],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The server says we aren't a member; stop asking until something new
+    /// happens in the group.
+    pub fn set_group_left(&self, id: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE groups SET is_member = 0, revision = MAX(revision, wanted_revision)
+             WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -365,6 +997,7 @@ mod tests {
             outgoing: false,
             body,
             status: MessageStatus::Delivered,
+            attachments: &[],
         }
     }
 
@@ -396,5 +1029,56 @@ mod tests {
         assert_eq!(conversation.last_activity, 104);
         store.mark_read("them").unwrap();
         assert_eq!(store.conversations().unwrap()[0].unread, 0);
+    }
+
+    #[test]
+    fn attachments_are_stored_and_queued() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let photo = NewAttachment {
+            kind: AttachmentKind::classify("image/jpeg", 0),
+            content_type: "image/jpeg".into(),
+            file_name: None,
+            size: 1000,
+            width: 640,
+            height: 480,
+            blur_hash: None,
+            pointer: Some(vec![1, 2, 3]),
+            file: None,
+            state: AttachmentState::Queued,
+        };
+        let document = NewAttachment {
+            kind: AttachmentKind::classify("application/pdf", 0),
+            content_type: "application/pdf".into(),
+            file_name: Some("report.pdf".into()),
+            size: 5000,
+            width: 0,
+            height: 0,
+            blur_hash: None,
+            pointer: Some(vec![4, 5, 6]),
+            file: None,
+            state: AttachmentState::Pending,
+        };
+        let mut message = message("them", 100, "");
+        let attachments = [photo, document];
+        message.attachments = &attachments;
+        let stored = store.insert_message(&message).unwrap().unwrap();
+        assert_eq!(stored.attachments.len(), 2);
+        assert_eq!(stored.attachments[0].kind, AttachmentKind::Image);
+        assert_eq!(stored.attachments[1].kind, AttachmentKind::File);
+
+        let photo_id = stored.attachments[0].id;
+        let document_id = stored.attachments[1].id;
+        assert_eq!(store.attachments_to_download().unwrap(), [photo_id]);
+        assert_eq!(store.queue_download(document_id).unwrap(), Some(stored.id));
+        assert_eq!(store.attachments_to_download().unwrap(), [photo_id, document_id]);
+
+        store.set_attachment_file(photo_id, "attachments/photo.jpg").unwrap();
+        let loaded = store.message(stored.id).unwrap().unwrap();
+        assert_eq!(loaded.attachments[0].state, AttachmentState::Ready);
+        assert!(loaded.attachments[0].path.as_deref().unwrap().ends_with("attachments/photo.jpg"));
+
+        let conversation = store.conversation("them").unwrap().unwrap();
+        assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
     }
 }

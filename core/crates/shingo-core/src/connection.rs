@@ -115,6 +115,7 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         backoff = MIN_BACKOFF;
         shared.set_connection_state(ConnectionState::Updating);
         *shared.chat.write().await = Some(connection.clone());
+        let mut caught_up = false;
 
         while let Some(event) = incoming.recv().await {
             match event {
@@ -134,11 +135,18 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
                     // Acked even when processing failed: the server would only
                     // redeliver the same undecryptable envelope forever.
                     ack(envelope_ack);
-                    shared.profiles_wanted.notify_one();
+                    if caught_up {
+                        shared.wanted.profiles.notify_one();
+                    }
                 }
                 Incoming::QueueEmpty => {
                     shared.set_connection_state(ConnectionState::Online);
-                    shared.profiles_wanted.notify_one();
+                    if !caught_up {
+                        caught_up = true;
+                        shared.wanted.storage.notify_one();
+                    }
+                    shared.wanted.groups.notify_one();
+                    shared.wanted.profiles.notify_one();
                 }
                 Incoming::Closed(cause) => {
                     log::info!(

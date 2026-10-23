@@ -2,11 +2,20 @@
 #include "history/history_list.h"
 
 #include "core/core_service.h"
+#include "data/data_session.h"
+#include "ui/blurhash.h"
 #include "ui/format.h"
 #include "ui/painter.h"
+#include "ui/userpic.h"
+#include "ui/widgets/popup_menu.h"
 
 #include <QtCore/QDate>
+#include <QtCore/QFileInfo>
+#include <QtCore/QStandardPaths>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QImageReader>
 #include <QtGui/QPainterPath>
+#include <QtWidgets/QFileDialog>
 #include "styles/palette.h"
 #include "styles/style_basic.h"
 #include "styles/style_history.h"
@@ -21,12 +30,34 @@ constexpr auto kPageSize = 50;
 // one tail, smaller inner corners, less space between them.
 constexpr auto kAttachTimeout = uint64(15 * 60 * 1000);
 
+// One turn of the spinner on loading media.
+constexpr auto kSpinnerPeriod = crl::time(1200);
+
+// Blurred previews are decoded this small and scaled up.
+constexpr auto kBlurSize = 32;
+
 [[nodiscard]] bool Attached(const Data::Message &a, const Data::Message &b) {
-	return (a.author == b.author)
+	return !a.service
+		&& !b.service
+		&& (a.author == b.author)
 		&& (a.outgoing == b.outgoing)
 		&& (b.sentAt >= a.sentAt)
 		&& (b.sentAt - a.sentAt < kAttachTimeout)
 		&& (Ui::TimestampDate(a.sentAt) == Ui::TimestampDate(b.sentAt));
+}
+
+[[nodiscard]] bool Visual(const Data::Attachment &attachment) {
+	using Kind = Data::AttachmentKind;
+	switch (attachment.kind) {
+	case Kind::Image:
+	case Kind::Sticker:
+		return true;
+	case Kind::Gif:
+		// Signal sends most GIFs as MP4 video, which we can't show yet.
+		return attachment.contentType.startsWith(u"image/"_q);
+	default:
+		return false;
+	}
 }
 
 [[nodiscard]] int StatusWidth() {
@@ -41,6 +72,57 @@ constexpr auto kAttachTimeout = uint64(15 * 60 * 1000);
 		+ st::msgServiceFont->height
 		+ padding.bottom()
 		+ margin.bottom();
+}
+
+[[nodiscard]] int FileHeight() {
+	const auto &layout = st::msgFileLayout;
+	return layout.padding.top() + layout.thumbSize + layout.padding.bottom();
+}
+
+// The size a photo or sticker is shown at, within `maxWidth`.
+[[nodiscard]] QSize VisualSize(const Data::Attachment &attachment, int maxWidth) {
+	const auto sticker = (attachment.kind == Data::AttachmentKind::Sticker);
+	const auto box = sticker ? st::msgStickerSize : st::maxMediaSize;
+	auto size = attachment.dimensions;
+	if (size.isEmpty()) {
+		size = QSize(box, box);
+	}
+	size = size.scaled(
+		std::min(box, maxWidth),
+		box,
+		Qt::KeepAspectRatio);
+	if (!sticker) {
+		size = QSize(
+			std::max(size.width(), std::min(st::minPhotoSize, maxWidth)),
+			std::max(size.height(), st::minPhotoSize));
+	}
+	return size;
+}
+
+[[nodiscard]] QString FileStatus(const Data::Attachment &attachment) {
+	using State = Data::AttachmentState;
+	const auto size = Ui::FormatSize(attachment.size);
+	switch (attachment.state) {
+	case State::Queued:
+	case State::Downloading: return u"Downloading %1"_q.arg(size);
+	case State::Uploading: return u"Uploading %1"_q.arg(size);
+	case State::Failed: return u"Failed, click to retry"_q;
+	default: return size;
+	}
+}
+
+[[nodiscard]] QString FileTitle(const Data::Attachment &attachment) {
+	using Kind = Data::AttachmentKind;
+	if (!attachment.fileName.isEmpty()) {
+		return attachment.fileName;
+	}
+	switch (attachment.kind) {
+	case Kind::Video: return u"Video"_q;
+	case Kind::Gif: return u"GIF"_q;
+	case Kind::Voice: return u"Voice message"_q;
+	case Kind::Audio: return u"Audio"_q;
+	default: return u"File"_q;
+	}
 }
 
 [[nodiscard]] QPainterPath BubblePath(
@@ -63,6 +145,37 @@ constexpr auto kAttachTimeout = uint64(15 * 60 * 1000);
 	path.quadTo(rect.topLeft(), { rect.left() + topLeft, rect.top() });
 	path.closeSubpath();
 	return path;
+}
+
+[[nodiscard]] QPainterPath ElementBubblePath(
+		QRect bubble,
+		bool outgoing,
+		bool attachedTop,
+		bool attachedBottom) {
+	const auto large = double(st::msgRadiusLarge);
+	const auto small = double(st::msgRadiusSmall);
+	const auto tail = !attachedBottom;
+	const auto nearTop = attachedTop ? small : large;
+	const auto nearBottom = attachedBottom ? small : tail ? 0. : large;
+	return outgoing
+		? BubblePath(bubble, large, nearTop, nearBottom, large)
+		: BubblePath(bubble, nearTop, large, large, nearBottom);
+}
+
+// Draws `image` to fill `target`, cropping what doesn't fit.
+void DrawCovered(QPainter &p, QRect target, const QImage &image) {
+	const auto source = QSizeF(image.size()).scaled(
+		QSizeF(target.size()),
+		Qt::KeepAspectRatioByExpanding);
+	const auto scale = image.width() / source.width();
+	const auto visible = QSizeF(target.size()) * scale;
+	const auto from = QRectF(
+		(image.width() - visible.width()) / 2.,
+		(image.height() - visible.height()) / 2.,
+		visible.width(),
+		visible.height());
+	auto hq = PainterHighQualityEnabler(p);
+	p.drawImage(QRectF(target), image, from);
 }
 
 void PaintSendingClock(QPainter &p, QRect rect, QColor color) {
@@ -93,34 +206,50 @@ void PaintFailed(QPainter &p, QRect rect) {
 
 ListWidget::ListWidget(
 	QWidget *parent,
-	not_null<Core::Service*> service,
+	not_null<Data::Session*> session,
 	const QString &conversationId)
 : RpWidget(parent)
-, _service(service)
-, _conversationId(conversationId) {
-	_service->messagesLoaded(
+, _session(session)
+, _conversationId(conversationId)
+, _loadingAnimation([=] { updateLoadingAnimation(); }) {
+	setMouseTracking(true);
+	const auto service = _session->service();
+	service->messagesLoaded(
 	) | rpl::filter([=](const Data::MessagesSlice &slice) {
 		return (slice.conversationId == _conversationId);
 	}) | rpl::on_next([=](Data::MessagesSlice &&slice) {
 		applySlice(std::move(slice));
 	}, lifetime());
 
-	_service->messageAdded(
+	service->messageAdded(
 	) | rpl::filter([=](const Data::Message &message) {
 		return (message.conversationId == _conversationId);
 	}) | rpl::on_next([=](const Data::Message &message) {
 		addMessage(message);
 	}, lifetime());
 
-	_service->messageUpdated(
+	service->messageUpdated(
 	) | rpl::filter([=](const Data::Message &message) {
 		return (message.conversationId == _conversationId);
 	}) | rpl::on_next([=](const Data::Message &message) {
 		updateMessage(message);
 	}, lifetime());
 
+	// Names of group members arrive as their profiles are fetched.
+	_session->conversationUpdated(
+	) | rpl::filter([=](const Data::Conversation &conversation) {
+		return isGroup() && !conversation.group;
+	}) | rpl::on_next([=] {
+		relayout();
+	}, lifetime());
+
 	_loading = true;
-	_service->loadMessages(_conversationId, std::nullopt, kPageSize);
+	service->loadMessages(_conversationId, std::nullopt, kPageSize);
+}
+
+bool ListWidget::isGroup() const {
+	const auto conversation = _session->conversation(_conversationId);
+	return conversation && conversation->group;
 }
 
 rpl::producer<int> ListWidget::heightAddedAbove() const {
@@ -131,12 +260,26 @@ rpl::producer<> ListWidget::incomingAdded() const {
 	return _incomingAdded.events();
 }
 
+rpl::producer<Data::Attachment> ListWidget::mediaOpenRequests() const {
+	return _mediaOpenRequests.events();
+}
+
 auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	auto result = Element{
 		.data = message,
 		.text = Ui::Text::String(st::msgMinWidth),
 		.time = Ui::FormatTime(message.sentAt),
 	};
+	if (message.service) {
+		result.text.setText(st::msgServiceTextStyle, message.body);
+		return result;
+	}
+	for (const auto &attachment : message.attachments) {
+		result.media.push_back({ .data = attachment });
+	}
+	result.sticker = (message.attachments.size() == 1)
+		&& (message.attachments.front().kind == Data::AttachmentKind::Sticker)
+		&& message.body.isEmpty();
 	result.text.setText(st::msgTextStyle, message.body);
 	auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
 	if (message.outgoing) {
@@ -200,21 +343,25 @@ void ListWidget::addMessage(const Data::Message &message) {
 void ListWidget::updateMessage(const Data::Message &message) {
 	for (auto &element : _elements) {
 		if (element.data.id == message.id) {
-			const auto bodyChanged = (element.data.body != message.body);
-			element.data = message;
-			if (bodyChanged) {
-				element = makeElement(message);
-				refreshGrouping();
-				relayout();
-			} else {
-				update(element.bubble.marginsAdded({ 0, 0, 0, st::msgShadow }));
-			}
+			const auto attachedTop = element.attachedTop;
+			const auto attachedBottom = element.attachedBottom;
+			const auto dayTitle = element.dayTitle;
+			const auto showName = element.showName;
+			const auto showUserpic = element.showUserpic;
+			element = makeElement(message);
+			element.attachedTop = attachedTop;
+			element.attachedBottom = attachedBottom;
+			element.dayTitle = dayTitle;
+			element.showName = showName;
+			element.showUserpic = showUserpic;
+			relayout();
 			return;
 		}
 	}
 }
 
 void ListWidget::refreshGrouping() {
+	const auto group = isGroup();
 	const auto count = int(_elements.size());
 	for (auto i = 0; i != count; ++i) {
 		auto &element = _elements[i];
@@ -229,11 +376,17 @@ void ListWidget::refreshGrouping() {
 		element.dayTitle = newDay
 			? Ui::FormatDayTitle(element.data.sentAt)
 			: QString();
+		const auto fromOthers = group
+			&& !element.data.service
+			&& !element.data.outgoing;
+		element.showName = fromOthers && !element.attachedTop;
+		element.showUserpic = fromOthers && !element.attachedBottom;
 	}
 }
 
 void ListWidget::relayout() {
 	resizeToWidth(width());
+	updateLoadingAnimation();
 	update();
 }
 
@@ -242,36 +395,145 @@ int ListWidget::resizeGetHeight(int newWidth) {
 }
 
 int ListWidget::layout(int width) {
+	auto top = st::historyPadding.top();
+	for (auto &element : _elements) {
+		layoutElement(element, width, top);
+		top = element.bottom;
+	}
+	return top + st::historyPadding.bottom();
+}
+
+void ListWidget::layoutElement(Element &element, int width, int top) const {
+	element.top = top;
+	if (!element.dayTitle.isEmpty()) {
+		top += DayHeight();
+	}
+	if (element.data.service) {
+		const auto &serviceMargin = st::msgServiceMargin;
+		const auto &servicePadding = st::msgServicePadding;
+		const auto textWidth = std::min(
+			element.text.maxWidth(),
+			std::max(
+				std::min(st::msgMaxWidth, width)
+					- serviceMargin.left()
+					- serviceMargin.right()
+					- servicePadding.left()
+					- servicePadding.right(),
+				1));
+		const auto pillWidth = textWidth
+			+ servicePadding.left()
+			+ servicePadding.right();
+		const auto pillHeight = element.text.countHeight(textWidth)
+			+ servicePadding.top()
+			+ servicePadding.bottom();
+		top += serviceMargin.top();
+		element.bubble = QRect(
+			(width - pillWidth) / 2,
+			top,
+			pillWidth,
+			pillHeight);
+		element.bottom = top + pillHeight + serviceMargin.bottom();
+		return;
+	}
+
 	const auto &margin = st::msgMargin;
 	const auto &padding = st::msgPadding;
+	const auto inLeft = margin.left() + (isGroup() ? st::msgPhotoSkip : 0);
 	const auto available = std::max(
-		width - margin.left() - margin.right(),
+		width - inLeft - margin.right(),
 		padding.left() + padding.right() + 1);
 	const auto bubbleMax = std::min(st::msgMaxWidth, available);
 	const auto textMax = bubbleMax - padding.left() - padding.right();
+	top += element.attachedTop ? st::msgMarginAttached : margin.top();
 
-	auto top = st::historyPadding.top();
-	for (auto &element : _elements) {
-		element.top = top;
-		if (!element.dayTitle.isEmpty()) {
-			top += DayHeight();
-		}
-		top += element.attachedTop ? st::msgMarginAttached : margin.top();
-		const auto textWidth = std::min(element.text.maxWidth(), textMax);
-		const auto textHeight = element.text.countHeight(textWidth);
-		const auto bubbleWidth = textWidth + padding.left() + padding.right();
-		const auto bubbleHeight = textHeight + padding.top() + padding.bottom();
-		const auto left = element.data.outgoing
-			? (width - margin.left() - bubbleWidth)
-			: margin.left();
-		element.bubble = QRect(left, top, bubbleWidth, bubbleHeight);
-		top += bubbleHeight;
-		if (!element.attachedBottom) {
-			top += margin.bottom();
-		}
-		element.bottom = top;
+	const auto hasText = !element.text.isEmpty();
+	const auto showName = element.showName && !element.sticker;
+	auto bubbleWidth = 0;
+	if (hasText || element.media.empty()) {
+		bubbleWidth = std::min(element.text.maxWidth(), textMax)
+			+ padding.left()
+			+ padding.right();
 	}
-	return top + st::historyPadding.bottom();
+	if (showName) {
+		const auto nameWidth = st::msgNameFont->width(
+			_session->name(element.data.author));
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(nameWidth, textMax) + padding.left() + padding.right());
+	}
+	auto hasVisual = false;
+	for (const auto &media : element.media) {
+		if (Visual(media.data)) {
+			hasVisual = true;
+			bubbleWidth = std::max(
+				bubbleWidth,
+				VisualSize(media.data, bubbleMax).width());
+		} else {
+			bubbleWidth = std::max(
+				bubbleWidth,
+				std::min(st::msgFileMinWidth, bubbleMax));
+		}
+	}
+	if (hasVisual && hasText) {
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(st::historyPhotoBubbleMinWidth, bubbleMax));
+	}
+
+	auto y = 0;
+	if (showName) {
+		y += padding.top() + st::msgNameFont->height;
+	}
+	if (!element.media.empty() && showName) {
+		y += st::msgMediaNameSkip;
+	}
+	auto first = true;
+	for (auto &media : element.media) {
+		if (!first && Visual(media.data)) {
+			y += st::msgMediaSkip;
+		}
+		first = false;
+		if (Visual(media.data)) {
+			const auto size = VisualSize(media.data, bubbleWidth);
+			const auto height = element.sticker
+				? size.height()
+				: std::clamp(
+					(bubbleWidth * size.height()) / std::max(size.width(), 1),
+					st::minPhotoSize,
+					st::maxMediaSize);
+			media.rect = element.sticker
+				? QRect(0, y, size.width(), size.height())
+				: QRect(0, y, bubbleWidth, height);
+			bubbleWidth = std::max(bubbleWidth, media.rect.width());
+		} else {
+			media.rect = QRect(0, y, bubbleWidth, FileHeight());
+		}
+		y += media.rect.height();
+	}
+	if (hasText) {
+		const auto textWidth = bubbleWidth - padding.left() - padding.right();
+		element.textTop = element.media.empty()
+			? (showName ? y : padding.top())
+			: (y + padding.top());
+		y = element.textTop
+			+ element.text.countHeight(textWidth)
+			+ padding.bottom();
+	} else if (element.media.empty()) {
+		element.textTop = padding.top();
+		y = padding.top() + st::msgDateFont->height + padding.bottom();
+	} else {
+		element.textTop = 0;
+	}
+
+	const auto left = element.data.outgoing
+		? (width - margin.left() - bubbleWidth)
+		: inLeft;
+	element.bubble = QRect(left, top, bubbleWidth, y);
+	top += y;
+	if (!element.attachedBottom) {
+		top += margin.bottom();
+	}
+	element.bottom = top;
 }
 
 void ListWidget::setVisibleTopBottom(int top, int bottom) {
@@ -286,10 +548,194 @@ void ListWidget::loadOlder() {
 		return;
 	}
 	_loading = true;
-	_service->loadMessages(
+	_session->service()->loadMessages(
 		_conversationId,
 		_elements.front().data.id,
 		kPageSize);
+}
+
+void ListWidget::requestImage(const Data::Attachment &attachment) {
+	const auto id = attachment.id;
+	if (attachment.state != Data::AttachmentState::Ready
+		|| attachment.path.isEmpty()
+		|| _images.contains(id)
+		|| _decoding.contains(id)) {
+		return;
+	}
+	_decoding.emplace(id);
+	const auto path = attachment.path;
+	const auto limit = st::maxMediaSize * style::DevicePixelRatio();
+	crl::async([=, weak = base::make_weak(this)] {
+		auto reader = QImageReader(path);
+		reader.setAutoTransform(true);
+		const auto original = reader.size();
+		if (original.width() > 2 * limit && original.height() > 2 * limit) {
+			reader.setScaledSize(original.scaled(
+				2 * limit,
+				2 * limit,
+				Qt::KeepAspectRatioByExpanding));
+		}
+		auto image = reader.read();
+		if (!image.isNull()
+			&& image.width() > limit
+			&& image.height() > limit) {
+			image = image.scaled(
+				limit,
+				limit,
+				Qt::KeepAspectRatioByExpanding,
+				Qt::SmoothTransformation);
+		}
+		crl::on_main(weak, [=, image = std::move(image)]() mutable {
+			imageReady(id, std::move(image));
+		});
+	});
+}
+
+void ListWidget::imageReady(int64 attachmentId, QImage image) {
+	_decoding.remove(attachmentId);
+	if (image.isNull()) {
+		image = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+		image.fill(Qt::transparent);
+	}
+	_images[attachmentId] = std::move(image);
+	update();
+}
+
+void ListWidget::updateLoadingAnimation() {
+	auto any = false;
+	for (const auto &element : _elements) {
+		for (const auto &media : element.media) {
+			if (media.data.loading()) {
+				any = true;
+				if (element.bottom > _visibleTop) {
+					update(media.rect.translated(element.bubble.topLeft()));
+				}
+			}
+		}
+	}
+	if (any && !_loadingAnimation.animating()) {
+		_loadingAnimation.start();
+	} else if (!any && _loadingAnimation.animating()) {
+		_loadingAnimation.stop();
+	}
+}
+
+auto ListWidget::hitTest(QPoint point) const -> Hit {
+	const auto i = ranges::upper_bound(
+		_elements,
+		point.y(),
+		ranges::less(),
+		&Element::bottom);
+	if (i == end(_elements) || !i->bubble.contains(point)) {
+		return {};
+	}
+	const auto local = point - i->bubble.topLeft();
+	for (auto j = 0, count = int(i->media.size()); j != count; ++j) {
+		if (i->media[j].rect.contains(local)) {
+			return { int(i - begin(_elements)), j };
+		}
+	}
+	return {};
+}
+
+auto ListWidget::media(Hit hit) const -> const Media * {
+	if (hit.element < 0
+		|| hit.element >= int(_elements.size())
+		|| hit.media < 0
+		|| hit.media >= int(_elements[hit.element].media.size())) {
+		return nullptr;
+	}
+	return &_elements[hit.element].media[hit.media];
+}
+
+void ListWidget::activate(const Data::Attachment &attachment) {
+	using State = Data::AttachmentState;
+	switch (attachment.state) {
+	case State::Ready:
+		if (Visual(attachment)) {
+			_mediaOpenRequests.fire_copy(attachment);
+		} else if (!attachment.path.isEmpty()) {
+			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
+		}
+		break;
+	case State::Pending:
+	case State::Failed:
+		if (!attachment.loading()) {
+			_session->service()->downloadAttachment(attachment.id);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+void ListWidget::saveAs(const Data::Attachment &attachment) {
+	const auto info = QFileInfo(attachment.path);
+	const auto name = attachment.fileName.isEmpty()
+		? (u"shingo_"_q
+			+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd_HH-mm-ss"_q)
+			+ (info.suffix().isEmpty() ? QString() : ('.' + info.suffix())))
+		: attachment.fileName;
+	const auto target = QFileDialog::getSaveFileName(
+		window(),
+		u"Save File"_q,
+		QDir(QStandardPaths::writableLocation(
+			QStandardPaths::DownloadLocation)).filePath(name));
+	if (!target.isEmpty()) {
+		QFile::remove(target);
+		QFile::copy(attachment.path, target);
+	}
+}
+
+void ListWidget::mouseMoveEvent(QMouseEvent *e) {
+	const auto over = hitTest(e->pos());
+	if (_over != over) {
+		_over = over;
+		setCursor(media(over) ? style::cur_pointer : style::cur_default);
+	}
+}
+
+void ListWidget::mousePressEvent(QMouseEvent *e) {
+	if (e->button() == Qt::LeftButton) {
+		_pressed = hitTest(e->pos());
+	}
+}
+
+void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
+	const auto pressed = std::exchange(_pressed, Hit());
+	if (e->button() != Qt::LeftButton || pressed != hitTest(e->pos())) {
+		return;
+	}
+	if (const auto found = media(pressed)) {
+		activate(found->data);
+	}
+}
+
+void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
+	const auto found = media(hitTest(e->pos()));
+	if (!found
+		|| found->data.state != Data::AttachmentState::Ready
+		|| found->data.path.isEmpty()) {
+		return;
+	}
+	const auto attachment = found->data;
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::defaultPopupMenu);
+	_menu->addAction(u"Open"_q, [=] {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
+	});
+	_menu->addAction(u"Save As…"_q, [=] {
+		saveAs(attachment);
+	});
+	_menu->addAction(u"Show in Folder"_q, [=] {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(
+			QFileInfo(attachment.path).absolutePath()));
+	});
+	_menu->popup(e->globalPos());
+}
+
+void ListWidget::leaveEventHook(QEvent *e) {
+	_over = Hit();
+	setCursor(style::cur_default);
 }
 
 void ListWidget::paintEvent(QPaintEvent *e) {
@@ -307,7 +753,16 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 		if (!i->dayTitle.isEmpty()) {
 			paintDay(p, i->dayTitle, i->top);
 		}
-		paintElement(p, *i);
+		if (i->data.service) {
+			paintService(p, *i);
+		} else {
+			for (const auto &media : i->media) {
+				if (Visual(media.data)) {
+					requestImage(media.data);
+				}
+			}
+			paintElement(p, *i);
+		}
 	}
 }
 
@@ -336,17 +791,37 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 		QTextOption(Qt::AlignCenter));
 }
 
-void ListWidget::paintElement(Painter &p, const Element &element) const {
+void ListWidget::paintService(Painter &p, const Element &element) const {
+	const auto pill = element.bubble;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = std::min(
+			st::msgServiceRadius,
+			st::msgServiceFont->height / 2 + st::msgServicePadding.top());
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgServiceBg);
+		p.drawRoundedRect(pill, radius, radius);
+	}
+	const auto &padding = st::msgServicePadding;
+	p.setPen(st::msgServiceFg);
+	element.text.drawLeft(
+		p,
+		pill.x() + padding.left(),
+		pill.y() + padding.top(),
+		pill.width() - padding.left() - padding.right(),
+		width(),
+		style::al_top);
+}
+
+void ListWidget::paintBubble(QPainter &p, const Element &element) const {
 	const auto outgoing = element.data.outgoing;
 	const auto bubble = element.bubble;
-	const auto large = double(st::msgRadiusLarge);
-	const auto small = double(st::msgRadiusSmall);
+	const auto path = ElementBubblePath(
+		bubble,
+		outgoing,
+		element.attachedTop,
+		element.attachedBottom);
 	const auto tail = !element.attachedBottom;
-	const auto nearTop = element.attachedTop ? small : large;
-	const auto nearBottom = element.attachedBottom ? small : tail ? 0. : large;
-	const auto path = outgoing
-		? BubblePath(bubble, large, nearTop, nearBottom, large)
-		: BubblePath(bubble, nearTop, large, large, nearBottom);
 	const auto &tailIcon = outgoing
 		? st::historyBubbleTailOut
 		: st::historyBubbleTailIn;
@@ -371,23 +846,250 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	if (tail) {
 		tailIcon.paint(p, tailLeft, tailTop, width());
 	}
+}
+
+void ListWidget::paintElement(Painter &p, const Element &element) const {
+	const auto outgoing = element.data.outgoing;
+	const auto bubble = element.bubble;
+	if (element.showUserpic) {
+		const auto size = st::msgPhotoSize;
+		const auto &author = element.data.author;
+		Ui::PaintUserpic(
+			p,
+			QRect(
+				st::historyPhotoLeft,
+				bubble.y() + bubble.height() - size,
+				size,
+				size),
+			_session->userpic(author, size),
+			author,
+			_session->name(author));
+	}
+	if (!element.sticker) {
+		paintBubble(p, element);
+	}
 
 	const auto &padding = st::msgPadding;
-	p.setPen(outgoing ? st::historyTextOutFg : st::historyTextInFg);
-	element.text.drawLeft(
-		p,
-		bubble.x() + padding.left(),
-		bubble.y() + padding.top(),
-		bubble.width() - padding.left() - padding.right(),
-		width());
+	if (element.showName && !element.sticker) {
+		const auto available = bubble.width() - padding.left() - padding.right();
+		const auto &font = st::msgNameFont;
+		p.setFont(font);
+		p.setPen(Ui::PeerNameColor(element.data.author));
+		p.drawTextLeft(
+			bubble.x() + padding.left(),
+			bubble.y() + padding.top(),
+			width(),
+			font->elided(_session->name(element.data.author), available));
+	}
+	for (const auto &media : element.media) {
+		if (Visual(media.data)) {
+			paintVisual(p, element, media);
+		} else {
+			paintFile(p, element, media);
+		}
+	}
+	if (!element.text.isEmpty()) {
+		p.setPen(outgoing ? st::historyTextOutFg : st::historyTextInFg);
+		element.text.drawLeft(
+			p,
+			bubble.x() + padding.left(),
+			bubble.y() + element.textTop,
+			bubble.width() - padding.left() - padding.right(),
+			width());
+	}
+	paintDate(p, element);
+}
 
+void ListWidget::paintVisual(
+		QPainter &p,
+		const Element &element,
+		const Media &media) const {
+	const auto rect = media.rect.translated(element.bubble.topLeft());
+	const auto id = media.data.id;
+	const auto i = _images.find(id);
+	const auto image = (i != end(_images)) ? &i->second : nullptr;
+
+	p.save();
+	if (!element.sticker) {
+		p.setClipPath(ElementBubblePath(
+			element.bubble,
+			element.data.outgoing,
+			element.attachedTop,
+			element.attachedBottom));
+	}
+	if (image) {
+		if (element.sticker) {
+			auto hq = PainterHighQualityEnabler(p);
+			const auto size = image->size().scaled(
+				rect.size(),
+				Qt::KeepAspectRatio);
+			p.drawImage(
+				QRect(
+					rect.x() + (rect.width() - size.width()) / 2,
+					rect.y() + (rect.height() - size.height()) / 2,
+					size.width(),
+					size.height()),
+				*image);
+		} else {
+			DrawCovered(p, rect, *image);
+		}
+	} else if (!element.sticker) {
+		auto &blur = _blurs[id];
+		if (blur.isNull() && !media.data.blurHash.isEmpty()) {
+			blur = Ui::DecodeBlurHash(
+				media.data.blurHash,
+				QSize(kBlurSize, kBlurSize));
+		}
+		if (!blur.isNull()) {
+			auto hq = PainterHighQualityEnabler(p);
+			p.drawImage(rect, blur);
+		} else {
+			p.fillRect(rect, st::msgDateImgBg);
+		}
+	}
+	p.restore();
+
+	if (media.data.state != Data::AttachmentState::Ready) {
+		const auto size = st::msgFileLayout.thumbSize;
+		const auto circle = QRect(
+			rect.x() + (rect.width() - size) / 2,
+			rect.y() + (rect.height() - size) / 2,
+			size,
+			size);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgDateImgBg);
+		p.drawEllipse(circle);
+		paintProgress(p, circle, media.data, st::historyFileThumbIconFg);
+	}
+}
+
+void ListWidget::paintFile(
+		Painter &p,
+		const Element &element,
+		const Media &media) const {
+	using State = Data::AttachmentState;
+	using Kind = Data::AttachmentKind;
+	const auto outgoing = element.data.outgoing;
+	const auto rect = media.rect.translated(element.bubble.topLeft());
+	const auto &layout = st::msgFileLayout;
+	const auto circle = QRect(
+		rect.x() + layout.padding.left(),
+		rect.y() + layout.padding.top(),
+		layout.thumbSize,
+		layout.thumbSize);
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(outgoing ? st::msgFileOutBg : st::msgFileInBg);
+		p.drawEllipse(circle);
+	}
+	const auto &iconFg = outgoing
+		? st::historyFileOutIconFg
+		: st::historyFileInIconFg;
+	if (media.data.state == State::Ready) {
+		const auto playable = (media.data.kind == Kind::Video)
+			|| (media.data.kind == Kind::Gif)
+			|| (media.data.kind == Kind::Voice)
+			|| (media.data.kind == Kind::Audio);
+		const auto &icon = playable
+			? st::historyFilePlay
+			: st::historyFileDocument;
+		icon.paintInCenter(p, circle, iconFg->c);
+	} else {
+		paintProgress(p, circle, media.data, iconFg);
+	}
+
+	const auto left = circle.x() + layout.thumbSize + layout.thumbSkip;
+	const auto available = rect.x()
+		+ rect.width()
+		- layout.padding.right()
+		- left;
+	p.setFont(st::semiboldFont);
+	p.setPen(outgoing ? st::historyFileNameOutFg : st::historyFileNameInFg);
+	p.drawTextLeft(
+		left,
+		rect.y() + layout.nameTop,
+		width(),
+		st::semiboldFont->elided(FileTitle(media.data), available));
+	p.setFont(st::normalFont);
+	p.setPen(outgoing ? st::msgOutDateFg : st::msgInDateFg);
+	p.drawTextLeft(
+		left,
+		rect.y() + layout.statusTop,
+		width(),
+		st::normalFont->elided(FileStatus(media.data), available));
+}
+
+void ListWidget::paintProgress(
+		QPainter &p,
+		QRect circle,
+		const Data::Attachment &attachment,
+		const style::color &fg) const {
+	if (!attachment.loading()) {
+		st::historyFileDownload.paintInCenter(p, circle, fg->c);
+		return;
+	}
+	st::historyFileCancel.paintInCenter(p, circle, fg->c);
+	auto hq = PainterHighQualityEnabler(p);
+	auto pen = QPen(fg->c);
+	pen.setWidth(st::msgFileRadialLine);
+	pen.setCapStyle(Qt::RoundCap);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	const auto skip = st::msgFileRadialLine;
+	const auto phase = (crl::now() % kSpinnerPeriod) / double(kSpinnerPeriod);
+	const auto from = int(-phase * 360 * 16);
+	p.drawArc(circle.marginsRemoved({ skip, skip, skip, skip }), from, 100 * 16);
+}
+
+void ListWidget::paintDate(Painter &p, const Element &element) const {
+	const auto bubble = element.bubble;
+	const auto outgoing = element.data.outgoing;
+	const auto overlay = element.text.isEmpty()
+		&& !element.media.empty()
+		&& Visual(element.media.back().data);
+	if (overlay) {
+		const auto &font = st::msgDateFont;
+		const auto &pillPadding = st::msgDateImgPadding;
+		const auto statusWidth = outgoing ? StatusWidth() : 0;
+		const auto contentWidth = font->width(element.time) + statusWidth;
+		const auto media = element.media.back().rect.translated(bubble.topLeft());
+		const auto pill = QRect(
+			media.x() + media.width() - st::msgDateImgDelta
+				- contentWidth - 2 * pillPadding.x(),
+			media.y() + media.height() - st::msgDateImgDelta
+				- font->height - 2 * pillPadding.y(),
+			contentWidth + 2 * pillPadding.x(),
+			font->height + 2 * pillPadding.y());
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::msgDateImgBg);
+			p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+		}
+		p.setFont(font);
+		p.setPen(st::msgDateImgFg);
+		const auto top = pill.y() + pillPadding.y();
+		p.drawTextLeft(pill.x() + pillPadding.x(), top, width(), element.time);
+		if (outgoing) {
+			paintStatus(
+				p,
+				element,
+				pill.x() + pill.width() - pillPadding.x(),
+				top,
+				true);
+		}
+		return;
+	}
+	const auto &padding = st::msgPadding;
 	const auto dateTop = bubble.y()
 		+ bubble.height()
 		- st::msgDateBottom
 		- st::msgDateFont->height;
 	auto right = bubble.x() + bubble.width() - padding.right();
 	if (outgoing) {
-		paintStatus(p, element, right, dateTop);
+		paintStatus(p, element, right, dateTop, false);
 		right -= StatusWidth();
 	}
 	p.setFont(st::msgDateFont);
@@ -403,18 +1105,20 @@ void ListWidget::paintStatus(
 		QPainter &p,
 		const Element &element,
 		int right,
-		int top) const {
+		int top,
+		bool inverted) const {
 	using Status = Data::MessageStatus;
 	const auto height = st::msgDateFont->height;
 	const auto &received = st::historyReceivedIcon;
 	const auto iconTop = top + (height - received.height()) / 2;
+	const auto dimmed = inverted ? st::msgDateImgFg->c : st::msgOutDateFg->c;
 	switch (element.data.status) {
 	case Status::Sending: {
 		const auto size = st::msgSendingSize;
 		PaintSendingClock(
 			p,
 			QRect(right - size, top + (height - size) / 2, size, size),
-			st::historySendingOutIconFg->c);
+			inverted ? dimmed : st::historySendingOutIconFg->c);
 	} break;
 	case Status::Failed: {
 		const auto size = st::msgSendingSize;
@@ -428,18 +1132,17 @@ void ListWidget::paintStatus(
 			right - st::historySentIcon.width(),
 			iconTop,
 			width(),
-			st::msgOutDateFg->c);
+			dimmed);
 		break;
 	case Status::Delivered:
-		received.paint(
-			p,
-			right - received.width(),
-			iconTop,
-			width(),
-			st::msgOutDateFg->c);
+		received.paint(p, right - received.width(), iconTop, width(), dimmed);
 		break;
 	case Status::Read:
-		received.paint(p, right - received.width(), iconTop, width());
+		if (inverted) {
+			received.paint(p, right - received.width(), iconTop, width(), dimmed);
+		} else {
+			received.paint(p, right - received.width(), iconTop, width());
+		}
 		break;
 	}
 }

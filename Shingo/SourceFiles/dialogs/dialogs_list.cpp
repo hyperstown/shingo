@@ -10,6 +10,14 @@
 #include "styles/style_widgets.h"
 
 namespace Dialogs {
+namespace {
+
+[[nodiscard]] QString FirstName(const QString &name) {
+	const auto words = name.split(' ', Qt::SkipEmptyParts);
+	return words.isEmpty() ? name : words.front();
+}
+
+} // namespace
 
 List::List(QWidget *parent, not_null<Data::Session*> session)
 : RpWidget(parent)
@@ -39,13 +47,23 @@ void List::rebuild() {
 	_rows.clear();
 	_rows.reserve(conversations.size());
 	for (const auto &conversation : conversations) {
+		if (!conversation.lastActivity) {
+			continue;
+		}
 		auto row = Row{
 			.id = conversation.id,
-			.date = conversation.lastActivity
-				? Ui::FormatDialogDate(conversation.lastActivity)
-				: QString(),
+			.group = conversation.group,
+			.self = _session->isSelf(conversation.id),
+			.media = conversation.previewMedia,
+			.date = Ui::FormatDialogDate(conversation.lastActivity),
 			.unread = conversation.unread,
 		};
+		if (conversation.group && !conversation.previewAuthor.isEmpty()) {
+			const auto &author = conversation.previewAuthor;
+			row.author = (_session->isSelf(author)
+				? u"You"_q
+				: FirstName(_session->name(author))) + ':';
+		}
 		row.name.setText(st::semiboldTextStyle, conversation.title);
 		row.preview.setText(
 			st::defaultTextStyle,
@@ -93,15 +111,21 @@ void List::paintRow(
 		p.fillRect(full, st::dialogsBgOver);
 	}
 	const auto &padding = st::dialogsPadding;
-	Ui::PaintInitialsUserpic(
-		p,
-		QRect(
-			padding.left(),
-			top + padding.top(),
-			st::dialogsPhotoSize,
-			st::dialogsPhotoSize),
-		row.id,
-		row.name.toString());
+	const auto photo = QRect(
+		padding.left(),
+		top + padding.top(),
+		st::dialogsPhotoSize,
+		st::dialogsPhotoSize);
+	if (row.self) {
+		Ui::PaintNotesUserpic(p, photo);
+	} else {
+		Ui::PaintUserpic(
+			p,
+			photo,
+			_session->userpic(row.id, st::dialogsPhotoSize),
+			row.id,
+			row.name.toString());
+	}
 
 	const auto left = st::dialogsNameLeft;
 	const auto right = width() - padding.right();
@@ -121,6 +145,16 @@ void List::paintRow(
 			width(),
 			row.date);
 	}
+	auto nameLeft = left;
+	if (row.group) {
+		const auto &icon = active
+			? st::dialogsChatIcon.active
+			: over
+			? st::dialogsChatIcon.over
+			: st::dialogsChatIcon.icon;
+		icon.paint(p, nameLeft, top + st::dialogsNameTop, width());
+		nameLeft += icon.width() + st::dialogsChatTypeSkip;
+	}
 	p.setPen(active
 		? st::dialogsNameFgActive
 		: over
@@ -128,9 +162,9 @@ void List::paintRow(
 		: st::dialogsNameFg);
 	row.name.drawLeftElided(
 		p,
-		left,
+		nameLeft,
 		top + st::dialogsNameTop,
-		std::max(right - left - dateWidth - st::dialogsDateSkip, 0),
+		std::max(right - nameLeft - dateWidth - st::dialogsDateSkip, 0),
 		width());
 
 	auto previewRight = right;
@@ -157,6 +191,27 @@ void List::paintRow(
 		p.drawText(badge, text, QTextOption(Qt::AlignCenter));
 		previewRight -= badgeWidth + st::dialogsDateSkip;
 	}
+	auto previewLeft = left;
+	const auto paintService = [&](const QString &text) {
+		const auto &font = st::dialogsTextFont;
+		const auto elided = font->elided(
+			text,
+			std::max(previewRight - previewLeft, 0));
+		p.setFont(font);
+		p.setPen(active
+			? st::dialogsTextFgServiceActive
+			: over
+			? st::dialogsTextFgServiceOver
+			: st::dialogsTextFgService);
+		p.drawTextLeft(previewLeft, top + st::dialogsTextTop, width(), elided);
+		previewLeft += font->width(elided) + font->spacew;
+	};
+	if (!row.author.isEmpty()) {
+		paintService(row.author);
+	}
+	if (!row.media.isEmpty()) {
+		paintService(row.preview.isEmpty() ? row.media : (row.media + ','));
+	}
 	p.setPen(active
 		? st::dialogsTextFgActive
 		: over
@@ -164,9 +219,9 @@ void List::paintRow(
 		: st::dialogsTextFg);
 	row.preview.drawLeftElided(
 		p,
-		left,
+		previewLeft,
 		top + st::dialogsTextTop,
-		std::max(previewRight - left, 0),
+		std::max(previewRight - previewLeft, 0),
 		width());
 }
 

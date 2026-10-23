@@ -1,0 +1,158 @@
+// This file is part of Shingo, a native Signal client.
+#include "media/media_prepare.h"
+
+#include "core/integrations.h"
+
+#include <QtCore/QBuffer>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
+#include <QtCore/QMimeDatabase>
+#include <QtCore/QUuid>
+#include <QtGui/QImageReader>
+
+namespace Media {
+namespace {
+
+// Signal-Desktop's default quality level.
+constexpr auto kSmallSize = 200 * 1024;
+constexpr auto kTargetSize = 1024 * 1024;
+constexpr auto kJpegQuality = 70;
+constexpr auto kDimensions = std::array{ 1600, 1024, 768 };
+constexpr auto kMinDimensions = 512;
+
+[[nodiscard]] QString TemporaryPath(const QString &extension) {
+	QDir().mkpath(TemporaryDir());
+	return TemporaryDir()
+		+ QUuid::createUuid().toString(QUuid::WithoutBraces)
+		+ '.'
+		+ extension;
+}
+
+[[nodiscard]] QByteArray EncodeJpeg(const QImage &image, int maxSide) {
+	auto scaled = image;
+	if (image.width() > maxSide || image.height() > maxSide) {
+		scaled = image.scaled(
+			maxSide,
+			maxSide,
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation);
+	}
+	// Transparency would turn black in a JPEG.
+	auto flat = QImage(scaled.size(), QImage::Format_RGB32);
+	flat.fill(Qt::white);
+	{
+		auto p = QPainter(&flat);
+		p.drawImage(0, 0, scaled);
+	}
+	auto result = QByteArray();
+	auto buffer = QBuffer(&result);
+	buffer.open(QIODevice::WriteOnly);
+	flat.save(&buffer, "JPEG", kJpegQuality);
+	return result;
+}
+
+// Re-encodes a photo; std::nullopt if it can't be read as one.
+[[nodiscard]] std::optional<Data::OutgoingFile> PreparePhoto(
+		const QString &path,
+		const QString &mime) {
+	auto reader = QImageReader(path);
+	reader.setAutoTransform(true);
+	const auto image = reader.read();
+	if (image.isNull()) {
+		return std::nullopt;
+	}
+	const auto keepFormat = (QFileInfo(path).size() <= kSmallSize)
+		&& (mime == u"image/png"_q || mime == u"image/jpeg"_q);
+	if (keepFormat) {
+		const auto png = (mime == u"image/png"_q);
+		const auto target = TemporaryPath(png ? u"png"_q : u"jpg"_q);
+		if (!image.save(target, png ? "PNG" : "JPEG", png ? -1 : 92)) {
+			return std::nullopt;
+		}
+		return Data::OutgoingFile{
+			.path = target,
+			.contentType = mime,
+			.dimensions = image.size(),
+		};
+	}
+	auto encoded = QByteArray();
+	for (const auto side : kDimensions) {
+		encoded = EncodeJpeg(image, side);
+		if (encoded.size() <= kTargetSize) {
+			break;
+		}
+	}
+	if (encoded.size() > kTargetSize) {
+		encoded = EncodeJpeg(image, kMinDimensions);
+	}
+	const auto target = TemporaryPath(u"jpg"_q);
+	auto file = QFile(target);
+	if (!file.open(QIODevice::WriteOnly) || file.write(encoded) < 0) {
+		return std::nullopt;
+	}
+	auto dimensions = QImageReader(target).size();
+	return Data::OutgoingFile{
+		.path = target,
+		.contentType = u"image/jpeg"_q,
+		.dimensions = dimensions,
+	};
+}
+
+} // namespace
+
+QString TemporaryDir() {
+	return Core::WorkingDir() + u"tmp/"_q;
+}
+
+void ClearTemporaryDir() {
+	QDir(TemporaryDir()).removeRecursively();
+}
+
+std::vector<Data::OutgoingFile> PrepareFiles(const QStringList &paths) {
+	const auto database = QMimeDatabase();
+	auto result = std::vector<Data::OutgoingFile>();
+	for (const auto &path : paths) {
+		const auto info = QFileInfo(path);
+		if (!info.isFile() || !info.isReadable()) {
+			continue;
+		}
+		const auto mime = database.mimeTypeForFile(info).name();
+		const auto photo = (mime == u"image/jpeg"_q)
+			|| (mime == u"image/png"_q)
+			|| (mime == u"image/webp"_q)
+			|| (mime == u"image/bmp"_q);
+		if (photo) {
+			if (auto prepared = PreparePhoto(path, mime)) {
+				result.push_back(std::move(*prepared));
+				continue;
+			}
+		}
+		auto file = Data::OutgoingFile{
+			.path = path,
+			.contentType = mime,
+			.fileName = info.fileName(),
+		};
+		if (mime == u"image/gif"_q) {
+			file.dimensions = QImageReader(path).size();
+		}
+		result.push_back(std::move(file));
+	}
+	return result;
+}
+
+std::optional<Data::OutgoingFile> PrepareImage(const QImage &image) {
+	if (image.isNull()) {
+		return std::nullopt;
+	}
+	const auto target = TemporaryPath(u"png"_q);
+	if (!image.save(target, "PNG")) {
+		return std::nullopt;
+	}
+	auto files = PrepareFiles({ target });
+	if (files.empty()) {
+		return std::nullopt;
+	}
+	return std::move(files.front());
+}
+
+} // namespace Media

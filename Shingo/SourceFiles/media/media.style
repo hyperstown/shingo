@@ -1,0 +1,23 @@
+// This file is part of Shingo, a native Signal client.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+using "history/history.style";
+
+mediaviewButton: IconButton(defaultIconButton) {
+	width: 56px;
+	height: 56px;
+	rippleAreaPosition: point(4px, 4px);
+	rippleAreaSize: 48px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: mediaviewMenuBgOver;
+	}
+}
+mediaviewClose: IconButton(mediaviewButton) {
+	icon: icon {{ "history_file_cancel", mediaviewControlFg }};
+	iconOver: icon {{ "history_file_cancel", mediaviewControlFg }};
+}
+mediaviewSave: IconButton(mediaviewButton) {
+	icon: icon {{ "history_file_download", mediaviewControlFg }};
+	iconOver: icon {{ "history_file_download", mediaviewControlFg }};
+}
+mediaviewPadding: margins(24px, 64px, 24px, 24px);

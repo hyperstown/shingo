@@ -3,12 +3,14 @@
 //! [`Command`]s and receives [`Event`]s.
 
 mod account;
-mod cdn;
+mod attachments;
 mod connection;
 #[cfg(feature = "dev")]
 pub mod dev;
 mod crypto;
 mod encoding;
+mod groups;
+mod https;
 mod messages;
 mod net;
 mod outgoing;
@@ -17,22 +19,26 @@ mod proto;
 mod protocol_store;
 mod provisioning;
 mod receiver;
+mod storage;
 mod store;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use futures::StreamExt as _;
 use libsignal_bridge_types::net::chat::AuthenticatedChatConnection;
+use libsignal_core::ServiceId;
 use libsignal_protocol::IdentityKeyPair;
+use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::account::Account;
 use crate::connection::ConnectionState;
-use crate::messages::{Conversation, Message};
+use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
 use crate::net::Network;
-use crate::outgoing::{Outgoing, SendError};
+use crate::outgoing::{Destination, Outgoing, SendError};
 use crate::protocol_store::ProtocolStore;
 use crate::receiver::Receiver;
 use crate::store::{IdentityKind, Store};
@@ -61,6 +67,28 @@ pub enum Command {
         conversation_id: String,
         body: String,
     },
+    /// Files sent as one message, with `body` as the caption.
+    SendFiles {
+        conversation_id: String,
+        body: String,
+        files: Vec<OutgoingFile>,
+    },
+    DownloadAttachment {
+        attachment_id: i64,
+    },
+}
+
+/// A file the user picked, described by the UI, which can look inside
+/// images.
+#[derive(Debug, Deserialize)]
+pub struct OutgoingFile {
+    pub path: String,
+    pub content_type: String,
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,18 +167,33 @@ impl EventQueue {
     }
 }
 
+/// Background work that incoming messages and connection events can ask
+/// for. Each is handled by its own task while a session runs.
+#[derive(Default)]
+pub(crate) struct Wanted {
+    /// Profiles of people we talk to, whose key changed.
+    pub profiles: tokio::sync::Notify,
+    /// Groups whose state is behind.
+    pub groups: tokio::sync::Notify,
+    /// The storage service manifest.
+    pub storage: tokio::sync::Notify,
+    /// Attachments queued for download.
+    pub attachments: tokio::sync::Notify,
+}
+
 struct Shared {
     runtime: tokio::runtime::Handle,
     queue: EventQueue,
     network: Network,
     store: Arc<Store>,
+    account: Mutex<Option<Account>>,
     chat: tokio::sync::RwLock<Option<Arc<AuthenticatedChatConnection>>>,
     connection_state: Mutex<ConnectionState>,
     session: Mutex<Option<JoinHandle<()>>>,
     outgoing: Mutex<Option<Arc<Outgoing>>>,
     /// Sends go out one at a time, in the order the user wrote them.
     send_queue: tokio::sync::Mutex<()>,
-    profiles_wanted: tokio::sync::Notify,
+    wanted: Arc<Wanted>,
 }
 
 const SELF_PROFILE_ITEM: &str = "self_profile";
@@ -168,11 +211,47 @@ impl Shared {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let avatar = self.store.avatar(&account.aci).ok().flatten();
         Event::SelfProfile {
             name: profile.name,
             number: account.number.clone(),
-            avatar: avatar.map(|(_, image)| image),
+            avatar: self.store.avatar_image(&account.aci),
+        }
+    }
+
+    fn account(&self) -> Option<Account> {
+        self.account.lock().expect("not poisoned").clone()
+    }
+
+    fn push_conversation(&self, id: &str) {
+        match self.store.conversation(id) {
+            Ok(Some(conversation)) => self.queue.push(Event::ConversationUpdated { conversation }),
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
+        }
+    }
+
+    /// Downloads a profile avatar if its CDN path changed. Returns whether
+    /// the stored avatar changed.
+    async fn update_profile_avatar(&self, id: &str, remote: Option<&str>, profile_key: &[u8]) -> bool {
+        let cached = self.store.avatar_remote(id).ok().flatten();
+        let result = match (remote, cached.as_deref()) {
+            (Some(remote), Some(cached)) if remote == cached => return false,
+            (Some(remote), _) => match profiles::download_avatar(remote, profile_key).await {
+                Ok(image) => self.store.set_avatar(id, Some((remote, &image))),
+                Err(error) => {
+                    log::warn!("failed to download an avatar: {error}");
+                    return false;
+                }
+            },
+            (None, Some(_)) => self.store.set_avatar(id, None),
+            (None, None) => return false,
+        };
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                log::error!("failed to store an avatar: {error}");
+                false
+            }
         }
     }
 
@@ -190,26 +269,14 @@ impl Shared {
                 return false;
             }
         };
-        let cached = self.store.avatar(&account.aci).ok().flatten();
-        let avatar_result = match (&profile.avatar, &cached) {
-            (Some(path), Some((cached_path, _))) if path == cached_path => Ok(()),
-            (Some(path), _) => match profiles::download_avatar(path, &account.profile_key).await {
-                Ok(image) => self.store.set_avatar(&account.aci, Some((path, &image))),
-                Err(error) => {
-                    log::warn!("failed to download our avatar: {error}");
-                    Ok(())
-                }
+        self.update_profile_avatar(&account.aci, profile.avatar.as_deref(), &account.profile_key)
+            .await;
+        let saved = self.store.put_item(
+            SELF_PROFILE_ITEM,
+            &SelfProfile {
+                name: profile.name,
             },
-            (None, _) => self.store.set_avatar(&account.aci, None),
-        };
-        let saved = avatar_result.and_then(|()| {
-            self.store.put_item(
-                SELF_PROFILE_ITEM,
-                &SelfProfile {
-                    name: profile.name,
-                },
-            )
-        });
+        );
         if let Err(error) = saved {
             log::error!("failed to store our profile: {error}");
         }
@@ -217,13 +284,13 @@ impl Shared {
         true
     }
 
-    /// Fetches names for conversations whose profile key we haven't used
-    /// yet, whenever woken through `profiles_wanted`. Our own profile is
-    /// refreshed once per session.
+    /// Fetches names and avatars of people whose profile key we haven't
+    /// used yet, whenever woken. Our own profile is refreshed once per
+    /// session.
     async fn refresh_profiles(self: Arc<Self>, account: Account) {
         let mut self_refreshed = false;
         loop {
-            self.profiles_wanted.notified().await;
+            self.wanted.profiles.notified().await;
             if !self_refreshed {
                 self_refreshed = self.refresh_self_profile(&account).await;
             }
@@ -241,35 +308,253 @@ impl Shared {
                 let Some(aci) = libsignal_core::Aci::parse_from_service_id_string(&id) else {
                     continue;
                 };
-                let name = match profiles::fetch(&chat, aci, &key).await {
-                    Ok(profile) => profile.name,
+                let profile = match profiles::fetch(&chat, aci, &key).await {
+                    Ok(profile) => profile,
                     Err(profiles::ProfileError::Server(error)) => {
                         log::warn!("profile fetch failed: {error}");
                         continue;
                     }
                     Err(error) => {
-                        log::info!("no profile name: {error}");
-                        None
+                        log::info!("no profile: {error}");
+                        profiles::Profile {
+                            name: None,
+                            avatar: None,
+                        }
                     }
                 };
-                let result = self
-                    .store
-                    .set_profile_name(&id, name.as_deref(), &key)
-                    .and_then(|()| self.store.conversation(&id));
-                if let Ok(Some(conversation)) = result {
-                    self.queue.push(Event::ConversationUpdated { conversation });
+                self.update_profile_avatar(&id, profile.avatar.as_deref(), &key)
+                    .await;
+                if let Err(error) = self.store.set_profile_name(&id, profile.name.as_deref(), &key) {
+                    log::error!("database error: {error}");
+                }
+                self.push_conversation(&id);
+            }
+        }
+    }
+
+    /// Fetches the state of groups that are behind, whenever woken.
+    async fn refresh_groups(self: Arc<Self>, account: Account) {
+        loop {
+            self.wanted.groups.notified().await;
+            let pending = match self.store.groups_to_fetch() {
+                Ok(pending) => pending,
+                Err(error) => {
+                    log::error!("database error: {error}");
+                    continue;
+                }
+            };
+            for (id, master_key) in pending {
+                let Some(chat) = self.chat.read().await.clone() else {
+                    break;
+                };
+                if let Err(error) = self.refresh_group(&chat, &account, &id, &master_key).await {
+                    log::warn!("failed to fetch a group: {error}");
                 }
             }
         }
     }
 
-    async fn send_text(self: Arc<Self>, conversation_id: String, body: String) {
+    async fn refresh_group(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        account: &Account,
+        id: &str,
+        master_key: &[u8],
+    ) -> Result<(), groups::GroupError> {
+        let secret =
+            groups::secret_params(master_key).ok_or(groups::GroupError::Malformed("master key"))?;
+        match groups::fetch(chat, &self.store, account, &secret).await {
+            Ok(state) => {
+                self.store.apply_group_state(id, &state)?;
+                let cached = self.store.avatar_remote(id)?;
+                match (&state.avatar, cached) {
+                    (Some(key), Some(cached)) if *key == cached => {}
+                    (Some(key), _) => match groups::download_avatar(&secret, key).await {
+                        Ok(image) => self.store.set_avatar(id, Some((key, &image)))?,
+                        Err(error) => log::warn!("failed to download a group avatar: {error}"),
+                    },
+                    (None, Some(_)) => self.store.set_avatar(id, None)?,
+                    (None, None) => {}
+                }
+                self.wanted.profiles.notify_one();
+            }
+            Err(groups::GroupError::NotMember | groups::GroupError::NotFound) => {
+                self.store.set_group_left(id)?;
+            }
+            Err(error) => return Err(error),
+        }
+        self.push_conversation(id);
+        Ok(())
+    }
+
+    /// Reads contacts and groups from the storage service, whenever woken.
+    async fn sync_storage(self: Arc<Self>, account: Account) {
+        loop {
+            self.wanted.storage.notified().await;
+            let Some(chat) = self.chat.read().await.clone() else {
+                continue;
+            };
+            match storage::sync(&chat, &self.store, &account).await {
+                Ok(synced) if synced.contacts + synced.groups > 0 => {
+                    log::info!(
+                        "storage service: {} contacts, {} groups",
+                        synced.contacts,
+                        synced.groups
+                    );
+                    self.push_result(self.store.conversations(), |conversations| {
+                        Event::Conversations { conversations }
+                    });
+                    self.wanted.groups.notify_one();
+                    self.wanted.profiles.notify_one();
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("storage service sync failed: {error}"),
+            }
+        }
+    }
+
+    /// Who a message to `conversation_id` goes to. Groups are fetched first
+    /// if we don't know their members yet.
+    async fn destination(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        conversation_id: &str,
+    ) -> Result<Destination, SendError> {
+        let Some(group) = self.store.group(conversation_id)? else {
+            return ServiceId::parse_from_service_id_string(conversation_id)
+                .map(Destination::Direct)
+                .ok_or(SendError::BadRecipient);
+        };
+        let group = if group.revision < 0 || group.members.is_empty() {
+            let account = self.account().ok_or(SendError::Offline)?;
+            self.refresh_group(chat, &account, conversation_id, &group.master_key)
+                .await
+                .map_err(|error| SendError::Group(error.to_string()))?;
+            self.store.group(conversation_id)?.ok_or(SendError::BadRecipient)?
+        } else {
+            group
+        };
+        if !group.is_member {
+            return Err(SendError::NotGroupMember);
+        }
+        Ok(Destination::Group {
+            master_key: group.master_key,
+            revision: u32::try_from(group.revision).unwrap_or_default(),
+            members: group
+                .members
+                .iter()
+                .filter_map(|member| ServiceId::parse_from_service_id_string(member))
+                .collect(),
+        })
+    }
+
+    /// Copies a file the user picked into our attachments folder.
+    fn store_outgoing_file(&self, file: &OutgoingFile) -> Result<(NewAttachment, Vec<u8>), String> {
+        let data = std::fs::read(&file.path).map_err(|error| format!("{}: {error}", file.path))?;
+        if data.len() > attachments::MAX_SIZE {
+            return Err(format!("{} is larger than 100 MB", file.path));
+        }
+        let kind = AttachmentKind::classify(&file.content_type, 0);
+        let extension = std::path::Path::new(&file.path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!(".{extension}"))
+            .unwrap_or_default();
+        let name = format!("{}{extension}", hex::encode(rand::random::<[u8; 16]>()));
+        let stored = self
+            .store
+            .write_file(store::ATTACHMENTS_DIR, &name, &data)
+            .map_err(|error| error.to_string())?;
+        // Like Signal, don't tell recipients the names of photos and videos.
+        let file_name = match kind {
+            AttachmentKind::Image | AttachmentKind::Gif | AttachmentKind::Video => None,
+            _ => file.file_name.clone().filter(|name| !name.is_empty()),
+        };
+        let attachment = NewAttachment {
+            kind,
+            content_type: file.content_type.clone(),
+            file_name,
+            size: data.len() as u64,
+            width: file.width,
+            height: file.height,
+            blur_hash: None,
+            pointer: None,
+            file: Some(stored),
+            state: AttachmentState::Uploading,
+        };
+        Ok((attachment, data))
+    }
+
+    async fn upload_attachments(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        message: &messages::Message,
+        attachments: &[NewAttachment],
+        contents: Vec<Vec<u8>>,
+    ) -> Result<Vec<proto::AttachmentPointer>, SendError> {
+        let mut pointers = Vec::with_capacity(attachments.len());
+        for ((attachment, data), stored) in attachments.iter().zip(contents).zip(&message.attachments) {
+            let size = data.len() as u32;
+            let encrypted = attachments::encrypt(&data);
+            drop(data);
+            let uploaded = attachments::upload(chat, encrypted.data)
+                .await
+                .map_err(|error| SendError::Attachment(error.to_string()))?;
+            let pointer = proto::AttachmentPointer {
+                attachment_identifier: Some(proto::attachment_pointer::AttachmentIdentifier::CdnKey(
+                    uploaded.key,
+                )),
+                cdn_number: Some(uploaded.cdn),
+                client_uuid: Some(rand::random::<[u8; 16]>().to_vec()),
+                content_type: Some(attachment.content_type.clone()),
+                key: Some(encrypted.keys.to_vec()),
+                size: Some(size),
+                digest: Some(encrypted.digest.to_vec()),
+                file_name: attachment.file_name.clone(),
+                flags: (attachment.kind == AttachmentKind::Gif).then_some(8),
+                width: Some(attachment.width).filter(|width| *width > 0),
+                height: Some(attachment.height).filter(|height| *height > 0),
+                upload_timestamp: Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis() as u64)
+                        .unwrap_or_default(),
+                ),
+                ..Default::default()
+            };
+            self.store
+                .set_attachment_uploaded(stored.id, &pointer.encode_to_vec())?;
+            pointers.push(pointer);
+        }
+        Ok(pointers)
+    }
+
+    async fn send_message(
+        self: Arc<Self>,
+        conversation_id: String,
+        body: String,
+        files: Vec<OutgoingFile>,
+    ) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             log::error!("can't send before linking");
             return;
         };
         let _queue = self.send_queue.lock().await;
-        let message = match outgoing.prepare_text(&conversation_id, &body) {
+        let mut attachments = Vec::with_capacity(files.len());
+        let mut contents = Vec::with_capacity(files.len());
+        for file in &files {
+            match self.store_outgoing_file(file) {
+                Ok((attachment, data)) => {
+                    attachments.push(attachment);
+                    contents.push(data);
+                }
+                Err(error) => {
+                    log::error!("can't send a file: {error}");
+                    return;
+                }
+            }
+        }
+        let message = match outgoing.prepare(&conversation_id, &body, &attachments) {
             Ok(message) => message,
             Err(error) => {
                 log::error!("failed to store outgoing message: {error}");
@@ -279,23 +564,37 @@ impl Shared {
         self.queue.push(Event::MessageAdded {
             message: message.clone(),
         });
-        if let Ok(Some(conversation)) = self.store.conversation(&conversation_id) {
-            self.queue.push(Event::ConversationUpdated { conversation });
-        }
+        self.push_conversation(&conversation_id);
 
         let chat = self.chat.read().await.clone();
         let result = match chat {
-            Some(chat) => outgoing.send_text(&chat, &message).await,
+            Some(chat) => {
+                let sent = async {
+                    let destination = self.destination(&chat, &conversation_id).await?;
+                    let pointers = self
+                        .upload_attachments(&chat, &message, &attachments, contents)
+                        .await?;
+                    outgoing.send(&chat, &message, &destination, pointers).await
+                };
+                sent.await
+            }
             None => Err(SendError::Offline),
         };
         let status = match &result {
             Ok(()) => messages::MessageStatus::Sent,
             Err(_) => messages::MessageStatus::Failed,
         };
-        match outgoing.finish(&message, status) {
-            Ok(message) => self.queue.push(Event::MessageUpdated { message }),
-            Err(error) => log::error!("failed to update message status: {error}"),
+        if result.is_err() {
+            for attachment in &message.attachments {
+                if let Err(error) = self.store.set_attachment_state(attachment.id, AttachmentState::Failed) {
+                    log::error!("database error: {error}");
+                }
+            }
         }
+        if let Err(error) = outgoing.finish(&message, status) {
+            log::error!("failed to update message status: {error}");
+        }
+        self.push_message(message.id);
         if let Err(error) = result {
             log::error!("failed to send message: {error}");
             self.queue.push(Event::SendFailed {
@@ -303,6 +602,78 @@ impl Shared {
                 reason: error.to_string(),
             });
         }
+    }
+
+    fn push_message(&self, id: i64) {
+        match self.store.message(id) {
+            Ok(Some(message)) => self.queue.push(Event::MessageUpdated { message }),
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
+        }
+    }
+
+    /// Downloads queued attachments, a few at a time, whenever woken.
+    async fn download_attachments(self: Arc<Self>) {
+        const PARALLEL: usize = 3;
+        loop {
+            self.wanted.attachments.notified().await;
+            loop {
+                let queued = match self.store.attachments_to_download() {
+                    Ok(queued) => queued,
+                    Err(error) => {
+                        log::error!("database error: {error}");
+                        break;
+                    }
+                };
+                if queued.is_empty() {
+                    break;
+                }
+                futures::stream::iter(queued)
+                    .for_each_concurrent(PARALLEL, |id| self.download_attachment(id))
+                    .await;
+            }
+        }
+    }
+
+    async fn download_attachment(&self, id: i64) {
+        let download = match self.store.attachment_download(id) {
+            Ok(Some(download)) => download,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        if let Err(error) = self.store.set_attachment_state(id, AttachmentState::Downloading) {
+            log::error!("database error: {error}");
+            return;
+        }
+        self.push_message(download.message_id);
+        let result = match proto::AttachmentPointer::decode(download.pointer.as_slice()) {
+            Ok(pointer) => attachments::download(&pointer).await.map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        let stored = result.and_then(|data| {
+            let name = format!(
+                "{}{}",
+                hex::encode(rand::random::<[u8; 16]>()),
+                attachments::extension(&download.content_type, download.file_name.as_deref()),
+            );
+            let file = self
+                .store
+                .write_file(store::ATTACHMENTS_DIR, &name, &data)
+                .map_err(|error| error.to_string())?;
+            self.store
+                .set_attachment_file(id, &file)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = stored {
+            log::warn!("failed to download an attachment: {error}");
+            if let Err(error) = self.store.set_attachment_state(id, AttachmentState::Failed) {
+                log::error!("database error: {error}");
+            }
+        }
+        self.push_message(download.message_id);
     }
 
     /// Connects to the chat service as our linked device and starts
@@ -338,15 +709,31 @@ impl Shared {
         )));
         let receiver = Arc::new(Receiver::new(
             self.store.clone(),
+            self.wanted.clone(),
             &account,
             aci_store,
             pni_store,
         ));
+        if let Err(error) = self
+            .store
+            .ensure_conversation(&account.aci, messages::ConversationKind::Direct)
+        {
+            log::error!("database error: {error}");
+        }
+        *self.account.lock().expect("not poisoned") = Some(account.clone());
         let shared = self.clone();
         let task = self.runtime.spawn(async move {
-            let profiles = tokio::spawn(shared.clone().refresh_profiles(account.clone()));
+            let workers = [
+                tokio::spawn(shared.clone().refresh_profiles(account.clone())),
+                tokio::spawn(shared.clone().refresh_groups(account.clone())),
+                tokio::spawn(shared.clone().sync_storage(account.clone())),
+                tokio::spawn(shared.clone().download_attachments()),
+            ];
+            shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
-            profiles.abort();
+            for worker in workers {
+                worker.abort();
+            }
         });
         if let Some(previous) = self.session.lock().expect("not poisoned").replace(task) {
             previous.abort();
@@ -387,6 +774,7 @@ impl Core {
             .map_err(StartError::Runtime)?;
         std::fs::create_dir_all(&data_dir).map_err(StartError::DataDir)?;
         let store = Arc::new(Store::open(&data_dir.join("shingo.db"))?);
+        store.reset_interrupted_transfers()?;
         let account = Account::load(&store)?;
 
         let network = {
@@ -401,12 +789,13 @@ impl Core {
             },
             network,
             store,
+            account: Mutex::new(None),
             chat: tokio::sync::RwLock::new(None),
             connection_state: Mutex::new(ConnectionState::Offline),
             session: Mutex::new(None),
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
-            profiles_wanted: tokio::sync::Notify::new(),
+            wanted: Arc::default(),
         });
         let core = Self {
             runtime,
@@ -415,6 +804,7 @@ impl Core {
         };
         match account {
             Some(account) => {
+                core.shared.store.set_local_aci(&account.aci);
                 core.shared.queue.push(Event::Linked {
                     account: (&account).into(),
                 });
@@ -463,8 +853,32 @@ impl Core {
                 conversation_id,
                 body,
             } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .send_message(conversation_id, body, Vec::new()),
+                );
+            }
+            Command::SendFiles {
+                conversation_id,
+                body,
+                files,
+            } => {
                 self.runtime
-                    .spawn(self.shared.clone().send_text(conversation_id, body));
+                    .spawn(self.shared.clone().send_message(conversation_id, body, files));
+            }
+            Command::DownloadAttachment { attachment_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    match shared.store.queue_download(attachment_id) {
+                        Ok(Some(message_id)) => {
+                            shared.push_message(message_id);
+                            shared.wanted.attachments.notify_one();
+                        }
+                        Ok(None) => {}
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
             }
             Command::MarkRead { conversation_id } => {
                 let shared = self.shared.clone();
@@ -513,6 +927,7 @@ impl Core {
             };
             match result {
                 Ok(account) => {
+                    shared.store.set_local_aci(&account.aci);
                     queue.push(Event::Linked {
                         account: (&account).into(),
                     });

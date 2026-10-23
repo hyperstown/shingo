@@ -2,7 +2,9 @@ fn main() {
     let protos = [
         "protos/DeviceMessages.proto",
         "protos/DeviceName.proto",
+        "protos/Groups.proto",
         "protos/SignalService.proto",
+        "protos/SignalStorage.proto",
     ];
     prost_build::compile_protos(&protos, &["protos/"]).expect("protobuf compilation");
     for proto in protos {
