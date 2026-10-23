@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 #include "data/data_types.h"
 #include "ui/wrap/vertical_layout.h"
@@ -10,6 +11,7 @@ class Session;
 } // namespace Data
 
 namespace Ui {
+class BoxContent;
 class PopupMenu;
 } // namespace Ui
 
@@ -24,7 +26,8 @@ public:
 		QWidget *parent,
 		not_null<Data::Session*> session,
 		const QString &conversationId,
-		bool chatOpen);
+		bool chatOpen,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 	~ProfileWidget();
 
 	[[nodiscard]] rpl::producer<Data::MediaKind> mediaRequests() const;
@@ -42,8 +45,10 @@ private:
 
 	const not_null<Data::Session*> _session;
 	const QString _id;
+	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
 	Data::ConversationInfo _info;
 	int _timer = 0;
+	Data::VerifiedState _verified = Data::VerifiedState::Default;
 	not_null<Ui::VerticalLayout*> _sections;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 

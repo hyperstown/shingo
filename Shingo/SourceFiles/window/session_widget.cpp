@@ -27,8 +27,8 @@ SessionWidget::SessionWidget(
 , _history(Ui::CreateChild<History::Widget>(
 	this,
 	_session.get(),
-	std::move(showBox)))
-, _info(Ui::CreateChild<Info::Panel>(this, _session.get()))
+	showBox))
+, _info(Ui::CreateChild<Info::Panel>(this, _session.get(), showBox))
 , _separator(Ui::CreateChild<Ui::RpWidget>(this))
 , _infoSeparator(Ui::CreateChild<Ui::RpWidget>(this))
 , _infoShown(Core::InfoPanelSetting()) {

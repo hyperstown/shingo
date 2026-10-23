@@ -6,7 +6,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use libsignal_core::{Aci, DeviceId, ServiceId};
 use libsignal_protocol::{
-    CiphertextMessageType, PlaintextContent, PreKeySignalMessage, ProtocolAddress, PublicKey,
+    CiphertextMessageType, IdentityKey, PlaintextContent, PreKeySignalMessage, ProtocolAddress,
+    PublicKey,
     SenderKeyDistributionMessage, SignalMessage, Timestamp, group_decrypt,
     message_decrypt_prekey, message_decrypt_signal, process_sender_key_distribution_message,
     sealed_sender_decrypt_to_usmc,
@@ -15,6 +16,7 @@ use prost::Message as _;
 
 use crate::account::Account;
 use crate::disappearing::Timer;
+use crate::safety::VerifiedState;
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
     NewQuote,
@@ -403,6 +405,9 @@ impl Receiver {
                     Some(sync_message::Content::DeleteForMe(delete)) => {
                         events.extend(self.handle_delete_for_me(delete)?);
                     }
+                    Some(sync_message::Content::Verified(verified)) => {
+                        events.extend(self.handle_verified_sync(verified)?);
+                    }
                     Some(sync_message::Content::Contacts(contacts)) => {
                         // Downloaded by the contacts worker, off this thread.
                         if let Some(blob) = &contacts.blob {
@@ -654,6 +659,38 @@ impl Receiver {
         self.wanted.expiry.notify_one();
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
+        Ok(events)
+    }
+
+    /// We verified a contact's safety number on another device.
+    fn handle_verified_sync(&self, verified: &proto::Verified) -> Result<Vec<Event>> {
+        let Some(contact) = parse_service_id(
+            verified.destination_aci_binary.as_deref(),
+            verified.destination_aci.as_deref(),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let Some(key) = verified
+            .identity_key
+            .as_deref()
+            .and_then(|key| IdentityKey::decode(key).ok())
+        else {
+            return Ok(Vec::new());
+        };
+        let id = contact.service_id_string();
+        let notice = self.store.apply_verified_elsewhere(
+            &id,
+            &key,
+            VerifiedState::from_proto(verified.state()),
+            true,
+            now_millis(),
+        )?;
+        let mut events = self.message_events(&id, notice)?;
+        if events.is_empty()
+            && let Some(conversation) = self.store.conversation(&id)?
+        {
+            events.push(Event::ConversationUpdated { conversation });
+        }
         Ok(events)
     }
 

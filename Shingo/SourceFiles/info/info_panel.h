@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/object_ptr.h"
 #include "data/data_types.h"
 #include "ui/rp_widget.h"
 
@@ -9,6 +10,7 @@ class Session;
 } // namespace Data
 
 namespace Ui {
+class BoxContent;
 class FlatLabel;
 class IconButton;
 class ScrollArea;
@@ -21,7 +23,10 @@ namespace Info {
 // back button to return.
 class Panel final : public Ui::RpWidget {
 public:
-	Panel(QWidget *parent, not_null<Data::Session*> session);
+	Panel(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 	// Starts over with the profile of the chat that is open.
 	void showConversation(const QString &id);
@@ -46,6 +51,7 @@ private:
 	void updateGeometry();
 
 	const not_null<Data::Session*> _session;
+	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
 	QString _chatId;
 	std::vector<Page> _stack;
 

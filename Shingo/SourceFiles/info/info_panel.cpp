@@ -30,9 +30,13 @@ namespace {
 
 } // namespace
 
-Panel::Panel(QWidget *parent, not_null<Data::Session*> session)
+Panel::Panel(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox)
 : RpWidget(parent)
 , _session(session)
+, _showBox(std::move(showBox))
 , _topBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _back(Ui::CreateChild<Ui::IconButton>(_topBar.get(), st::infoTopBarBack))
 , _close(Ui::CreateChild<Ui::IconButton>(_topBar.get(), st::infoTopBarClose))
@@ -134,7 +138,8 @@ void Panel::showPage() {
 				_scroll.get(),
 				_session,
 				id,
-				(id == _chatId))).data();
+				(id == _chatId),
+				_showBox)).data();
 		profile->mediaRequests(
 		) | rpl::on_next([=](Data::MediaKind kind) {
 			InvokeQueued(this, [=] {

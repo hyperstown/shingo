@@ -82,7 +82,20 @@ namespace {
 	};
 }
 
+[[nodiscard]] Data::VerifiedState ParseVerified(const QString &state) {
+	using State = Data::VerifiedState;
+	return (state == u"verified"_q)
+		? State::Verified
+		: (state == u"unverified"_q)
+		? State::Unverified
+		: State::Default;
+}
+
 [[nodiscard]] Data::Conversation ParseConversation(const QCborMap &map) {
+	auto untrusted = std::vector<QString>();
+	for (const auto &id : map[u"untrusted"_q].toArray()) {
+		untrusted.push_back(id.toString());
+	}
 	return {
 		.id = map[u"id"_q].toString(),
 		.group = (map[u"kind"_q].toString() == u"group"_q),
@@ -99,6 +112,8 @@ namespace {
 		.muted = map[u"muted"_q].toBool(),
 		.mutedUntil = uint64(map[u"muted_until"_q].toInteger()),
 		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
+		.verified = ParseVerified(map[u"verified"_q].toString()),
+		.untrusted = std::move(untrusted),
 	};
 }
 
@@ -342,6 +357,14 @@ void Service::handleEvent(const QCborMap &event) {
 			.kind = ParseMediaKind(event[u"kind"_q].toString()),
 			.items = std::move(items),
 		});
+	} else if (type == u"safety_number"_q) {
+		const auto number = event[u"number"_q].toMap();
+		_safetyNumberLoaded.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.digits = number[u"digits"_q].toString(),
+			.qr = number[u"qr"_q].toByteArray(),
+			.verified = ParseVerified(number[u"verified"_q].toString()),
+		});
 	} else if (type == u"error"_q) {
 		_errors.fire(event[u"message"_q].toString());
 	} else if (type == u"send_failed"_q) {
@@ -533,6 +556,28 @@ void Service::setTimer(const QString &conversationId, int seconds) {
 	});
 }
 
+void Service::loadSafetyNumber(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"load_safety_number"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::setVerified(const QString &conversationId, bool verified) {
+	send(QCborMap{
+		{ u"type"_q, u"set_verified"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"verified"_q, verified },
+	});
+}
+
+void Service::approveSafetyNumbers(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"approve_safety_numbers"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
 void Service::setMutedUntil(const QString &conversationId, uint64 until) {
 	send(QCborMap{
 		{ u"type"_q, u"set_muted"_q },
@@ -591,6 +636,10 @@ rpl::producer<Data::ConversationInfo> Service::infoLoaded() const {
 
 rpl::producer<Data::SharedMedia> Service::mediaLoaded() const {
 	return _mediaLoaded.events();
+}
+
+rpl::producer<Data::SafetyNumber> Service::safetyNumberLoaded() const {
+	return _safetyNumberLoaded.events();
 }
 
 rpl::producer<QString> Service::errors() const {

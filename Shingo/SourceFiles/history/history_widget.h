@@ -59,6 +59,9 @@ private:
 	void updateGeometry();
 	void updateTitle();
 	[[nodiscard]] bool canSend() const;
+	// Asks first when safety numbers in the chat changed after the user
+	// verified them; returns whether it asked.
+	[[nodiscard]] bool confirmSafety(Fn<void()> send);
 	void send();
 	void chooseFiles();
 	void showTimerMenu();
@@ -89,6 +92,7 @@ private:
 	not_null<Ui::IconButton*> _editCancel;
 	std::optional<Data::Message> _editing;
 	std::optional<Data::Message> _replyTo;
+	std::vector<QString> _approvedSafety;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	QImage _background;

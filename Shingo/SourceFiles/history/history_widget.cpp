@@ -6,6 +6,7 @@
 #include "base/event_filter.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
+#include "info/info_safety_box.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
 #include "window/window_theme.h"
@@ -103,7 +104,10 @@ Widget::Widget(
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return (conversation.id == _id);
-	}) | rpl::on_next([=] {
+	}) | rpl::on_next([=](const Data::Conversation &conversation) {
+		if (conversation.untrusted.empty()) {
+			_approvedSafety.clear();
+		}
 		updateTitle();
 		markReadIfActive();
 	}, lifetime());
@@ -457,6 +461,8 @@ bool Widget::sendMimeData(not_null<const QMimeData*> data) {
 void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	if (!canSend() || _id.isEmpty()) {
 		return;
+	} else if (confirmSafety([=] { sendFiles(prepare); })) {
+		return;
 	}
 	cancelEditing();
 	const auto id = _id;
@@ -600,6 +606,28 @@ void Widget::updateTitle() {
 	updateGeometry();
 }
 
+bool Widget::confirmSafety(Fn<void()> send) {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation) {
+		return false;
+	}
+	const auto untrusted = conversation->untrusted;
+	const auto approved = ranges::all_of(untrusted, [&](const QString &id) {
+		return ranges::contains(_approvedSafety, id);
+	});
+	if (approved) {
+		return false;
+	}
+	_showBox(Box(Info::SafetyChangedBox, _session, _id, [=] {
+		_approvedSafety.insert(
+			end(_approvedSafety),
+			begin(untrusted),
+			end(untrusted));
+		send();
+	}, _showBox));
+	return true;
+}
+
 bool Widget::canSend() const {
 	const auto conversation = _session->conversation(_id);
 	return !conversation || !conversation->left;
@@ -629,6 +657,8 @@ void Widget::send() {
 		return;
 	}
 	if (_id.isEmpty() || text.isEmpty() || !canSend()) {
+		return;
+	} else if (confirmSafety([=] { send(); })) {
 		return;
 	}
 	const auto quote = _replyTo ? _replyTo->id : int64();

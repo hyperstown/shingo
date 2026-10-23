@@ -3,8 +3,10 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "info/info_safety_box.h"
 #include "ui/button_icon.h"
 #include "ui/format.h"
+#include "ui/layers/generic_box.h"
 #include "ui/timer_menu.h"
 #include "ui/effects/animation_value.h"
 #include "ui/effects/ripple_animation.h"
@@ -459,10 +461,12 @@ ProfileWidget::ProfileWidget(
 	QWidget *parent,
 	not_null<Data::Session*> session,
 	const QString &conversationId,
-	bool chatOpen)
+	bool chatOpen,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox)
 : VerticalLayout(parent)
 , _session(session)
 , _id(conversationId)
+, _showBox(std::move(showBox))
 , _sections(add(object_ptr<Ui::VerticalLayout>(this))) {
 	setupCover(chatOpen);
 
@@ -482,8 +486,10 @@ ProfileWidget::ProfileWidget(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return (conversation.id == _id);
 	}) | rpl::on_next([=](const Data::Conversation &conversation) {
-		if (_timer != conversation.expireTimer) {
+		if (_timer != conversation.expireTimer
+			|| _verified != conversation.verified) {
 			_timer = conversation.expireTimer;
+			_verified = conversation.verified;
 			refresh();
 		}
 		reload();
@@ -502,6 +508,7 @@ ProfileWidget::ProfileWidget(
 	_info.conversationId = _id;
 	if (const auto conversation = _session->conversation(_id)) {
 		_timer = conversation->expireTimer;
+		_verified = conversation->verified;
 	}
 	refresh();
 	reload();
@@ -626,6 +633,19 @@ void ProfileWidget::addDetails() {
 		if (!_info.about.isEmpty()) {
 			rows.push_back({ _info.about, u"About"_q, copy(_info.about) });
 		}
+	}
+	if (conversation && !conversation->group && !_session->isSelf(_id)) {
+		const auto session = _session;
+		const auto id = _id;
+		rows.push_back({
+			(conversation->verified == Data::VerifiedState::Verified
+				? u"Verified"_q
+				: conversation->verified == Data::VerifiedState::Unverified
+				? u"Changed since you verified it"_q
+				: u"Not verified"_q),
+			u"Safety number"_q,
+			[=] { _showBox(Box(SafetyNumberBox, session, id)); },
+		});
 	}
 	if (conversation && !conversation->left) {
 		rows.push_back({

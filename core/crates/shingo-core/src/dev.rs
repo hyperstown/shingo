@@ -12,6 +12,7 @@ use crate::groups::{self, GroupChange, GroupState, GroupUpdate, Member};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
 };
+use crate::safety::VerifiedState;
 use crate::store::{Store, StoreError};
 
 const HOUR: u64 = 60 * 60 * 1000;
@@ -115,6 +116,12 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     let alice = "00000000-0000-4000-8000-0000000000a1";
     store.set_conversation_e164(alice, "+15550000142")?;
     store.apply_timer(alice, alice, 7 * 24 * 60 * 60, 2, now - 3 * MINUTE)?;
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    for (id, state) in [(alice, VerifiedState::Verified), (bob, VerifiedState::Unverified)] {
+        let key = *IdentityKeyPair::generate(&mut rand::rng()).identity_key();
+        store.apply_verified_elsewhere(id, &key, state, false, now)?;
+    }
+    store.insert_key_change_notices(bob, now - 20 * MINUTE)?;
     store.set_profile(
         alice,
         &crate::profiles::Profile {

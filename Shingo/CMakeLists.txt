@@ -67,6 +67,8 @@ PRIVATE
     info/info_panel.h
     info/info_profile.cpp
     info/info_profile.h
+    info/info_safety_box.cpp
+    info/info_safety_box.h
     intro/intro_link.cpp
     intro/intro_link.h
     media/media_prepare.cpp

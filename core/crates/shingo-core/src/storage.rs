@@ -15,6 +15,7 @@ use libsignal_account_keys::{AccountEntropyPool, SvrKey};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
 use libsignal_core::Aci;
 use libsignal_net::chat::Request;
+use libsignal_protocol::IdentityKey;
 use prost::Message as _;
 use serde::Deserialize;
 use sha2::Sha256;
@@ -22,8 +23,9 @@ use sha2::Sha256;
 use crate::account::Account;
 use crate::crypto::hmac_sha256;
 use crate::https;
-use crate::messages::ConversationKind;
+use crate::messages::{ConversationKind, now_millis};
 use crate::proto::{self, manifest_record, storage_record};
+use crate::safety::VerifiedState;
 use crate::store::{Store, StoreError};
 
 /// The manifest version we last read everything from.
@@ -31,8 +33,9 @@ const VERSION_ITEM: &str = "storage_manifest_version";
 const OLD_VERSION_ITEM: &str = "storage_version";
 /// What we take from records: when this grows, everything is read again
 /// once. 1: contacts, groups and the read receipt setting. 2: mutes.
+/// 3: verified safety numbers.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 2;
+const RECORDS_VERSION: u32 = 3;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_READ_KEYS: usize = 1000;
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
@@ -270,6 +273,15 @@ fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> 
     store.set_muted_until(&id, contact.muted_until_timestamp)?;
     if let Some(profile_name) = join_name(&contact.given_name, &contact.family_name) {
         store.set_profile_name_if_unknown(&id, &profile_name)?;
+    }
+    if let Ok(key) = IdentityKey::decode(&contact.identity_key) {
+        use proto::contact_record::IdentityState;
+        let state = match IdentityState::try_from(contact.identity_state) {
+            Ok(IdentityState::Verified) => VerifiedState::Verified,
+            Ok(IdentityState::Unverified) => VerifiedState::Unverified,
+            _ => VerifiedState::Default,
+        };
+        store.apply_verified_elsewhere(&id, &key, state, false, now_millis())?;
     }
     Ok(true)
 }

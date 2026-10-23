@@ -32,6 +32,10 @@ Early. Implemented so far:
   disappear on time (counting from when you read them), and you can set
   a 1:1 chat's timer from the chat info or the composer's timer button
   (a group's timer changes on the phone for now)
+- Safety numbers: compare them (or scan the code) from the chat info and
+  mark contacts verified, synced with your phone both ways; a notice
+  when a contact's safety number changes, and a prompt before sending
+  to a verified contact whose number changed
 - Who saw your messages and when, in the message menu, like Telegram
 - Delivery and read status of the messages you send, read receipts for
   messages you read (if your account sends them), and read state synced

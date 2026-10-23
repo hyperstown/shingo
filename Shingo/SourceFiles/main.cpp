@@ -95,8 +95,10 @@ void PressKey(const QString &name) {
 	if (!target || key.isEmpty()) {
 		return;
 	}
+	// "key:a" types the letter too.
+	const auto text = (name.size() == 1) ? name : QString();
 	for (const auto type : { QEvent::KeyPress, QEvent::KeyRelease }) {
-		auto event = QKeyEvent(type, key[0].key(), Qt::NoModifier);
+		auto event = QKeyEvent(type, key[0].key(), Qt::NoModifier, text);
 		QCoreApplication::sendEvent(target, &event);
 	}
 }

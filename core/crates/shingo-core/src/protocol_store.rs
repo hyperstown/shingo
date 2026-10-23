@@ -18,6 +18,7 @@ use libsignal_protocol::{
 };
 use rusqlite::{OptionalExtension as _, params};
 
+use crate::safety::VerifiedState;
 use crate::store::{IdentityKind, Store};
 
 type Result<T> = std::result::Result<T, SignalProtocolError>;
@@ -33,12 +34,16 @@ fn now_millis() -> i64 {
         .unwrap_or_default()
 }
 
+/// Told the address of a contact whose identity key changed.
+pub type IdentityChanges = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ProtocolStore {
     store: Arc<Store>,
     kind: IdentityKind,
     identity: IdentityKeyPair,
     registration_id: u32,
+    identity_changes: Option<IdentityChanges>,
 }
 
 impl ProtocolStore {
@@ -53,7 +58,13 @@ impl ProtocolStore {
             kind,
             identity,
             registration_id,
+            identity_changes: None,
         }
+    }
+
+    pub fn with_identity_changes(mut self, changes: IdentityChanges) -> Self {
+        self.identity_changes = Some(changes);
+        self
     }
 
     fn blob(&self, sql: &str, params: impl rusqlite::Params) -> Result<Option<Vec<u8>>> {
@@ -88,21 +99,38 @@ impl IdentityKeyStore for ProtocolStore {
         address: &ProtocolAddress,
         identity: &IdentityKey,
     ) -> Result<IdentityChange> {
-        let existing = self.get_identity(address).await?;
-        if existing.as_ref() == Some(identity) {
+        let existing = self
+            .store
+            .identity(address.name())
+            .map_err(store_error)?;
+        if existing.as_ref().map(|(key, _)| key) == Some(identity) {
             return Ok(IdentityChange::NewOrUnchanged);
         }
+        // A verified contact's new key waits for the user, as in
+        // Signal-Desktop's `saveIdentity`.
+        let verified = existing
+            .as_ref()
+            .map(|(_, verified)| verified.after_change())
+            .unwrap_or_default();
         self.execute(
             "INSERT INTO identities (address, public_key, first_seen, verified)
-             VALUES (?1, ?2, ?3, 0)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (address) DO UPDATE SET
                 public_key = excluded.public_key,
                 first_seen = excluded.first_seen,
-                verified = 0",
-            params![address.name(), identity.serialize().as_ref(), now_millis()],
+                verified = excluded.verified",
+            params![
+                address.name(),
+                identity.serialize().as_ref(),
+                now_millis(),
+                verified.column()
+            ],
         )?;
         if existing.is_some() {
             log::warn!("identity key changed for {}", address.name());
+            if let Some(changes) = &self.identity_changes {
+                changes(address.name());
+            }
         }
         Ok(IdentityChange::from_changed(existing.is_some()))
     }
@@ -114,24 +142,20 @@ impl IdentityKeyStore for ProtocolStore {
         direction: Direction,
     ) -> Result<bool> {
         // Trust on first use, and accept changes like the official apps do
-        // for unverified contacts; only a verified contact whose key changed
+        // for contacts nobody verified; a verified contact's changed key
         // blocks sending until the user looks at it.
         if direction == Direction::Receiving {
             return Ok(true);
         }
-        let stored: Option<(Vec<u8>, bool)> = self
+        let stored = self
             .store
-            .connection()
-            .query_row(
-                "SELECT public_key, verified FROM identities WHERE address = ?1",
-                [address.name()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
+            .identity(address.name())
             .map_err(store_error)?;
         Ok(match stored {
             None => true,
-            Some((key, verified)) => !verified || key.as_slice() == identity.serialize().as_ref(),
+            Some((_, VerifiedState::Unverified)) => false,
+            Some((key, VerifiedState::Verified)) => key == *identity,
+            Some((_, VerifiedState::Default)) => true,
         })
     }
 
@@ -380,6 +404,37 @@ mod tests {
             IdentityChange::ReplacedExisting
         );
         assert_eq!(block_on(store.get_identity(&address)).unwrap(), Some(second));
+    }
+
+    #[test]
+    fn verified_contacts_with_new_keys_wait_for_the_user() {
+        let changed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut store = store().with_identity_changes({
+            let changed = changed.clone();
+            Arc::new(move |address: &str| changed.lock().unwrap().push(address.to_owned()))
+        });
+        let address = ProtocolAddress::new("someone".into(), DeviceId::new(1).unwrap());
+        let first = IdentityKey::new(KeyPair::generate(&mut rand::rng()).public_key);
+        let second = IdentityKey::new(KeyPair::generate(&mut rand::rng()).public_key);
+        let trusted = |store: &ProtocolStore, key| {
+            block_on(store.is_trusted_identity(&address, key, Direction::Sending)).unwrap()
+        };
+
+        block_on(store.save_identity(&address, &first)).unwrap();
+        assert!(changed.lock().unwrap().is_empty(), "a first key isn't a change");
+        store.store.set_verified("someone", true, false, 1).unwrap();
+        assert!(trusted(&store, &first));
+        assert!(!trusted(&store, &second), "a verified key can't be swapped");
+
+        block_on(store.save_identity(&address, &second)).unwrap();
+        assert_eq!(*changed.lock().unwrap(), ["someone"]);
+        assert_eq!(
+            store.store.identity("someone").unwrap().unwrap().1,
+            VerifiedState::Unverified
+        );
+        assert!(!trusted(&store, &second));
+        store.store.approve_identities("someone").unwrap();
+        assert!(trusted(&store, &second));
     }
 
     #[test]

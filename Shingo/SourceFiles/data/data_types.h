@@ -18,6 +18,12 @@ enum class MessageStatus {
 	Read,
 };
 
+enum class VerifiedState {
+	Default,
+	Verified,
+	Unverified, // Verified, then the key changed.
+};
+
 // A conversation, or just a contact when lastActivity is zero.
 struct Conversation {
 	QString id;
@@ -35,6 +41,10 @@ struct Conversation {
 	bool muted = false;
 	uint64 mutedUntil = 0;
 	int expireTimer = 0; // Seconds after which new messages disappear.
+	VerifiedState verified = VerifiedState::Default;
+	// Whose safety number changed after we verified it: sending to them
+	// waits for the user's OK.
+	std::vector<QString> untrusted;
 };
 
 enum class AttachmentKind {
@@ -192,6 +202,14 @@ struct SharedMedia {
 	QString conversationId;
 	MediaKind kind = MediaKind::Photos;
 	std::vector<MediaItem> items;
+};
+
+// Empty digits until we have the contact's key.
+struct SafetyNumber {
+	QString conversationId;
+	QString digits;
+	QByteArray qr;
+	VerifiedState verified = VerifiedState::Default;
 };
 
 struct MessagesSlice {

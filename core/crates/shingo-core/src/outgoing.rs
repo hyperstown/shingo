@@ -25,6 +25,7 @@ use libsignal_protocol::{
     process_prekey_bundle,
 };
 use prost::Message as _;
+use rand::Rng as _;
 use serde::Deserialize;
 
 use crate::account::Account;
@@ -444,6 +445,51 @@ impl Outgoing {
             self.aci.into(),
             now_millis(),
             Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
+    /// Tells our other devices that we verified, or unverified, a
+    /// contact's key. A null message of the same size goes to the contact
+    /// first, so the server can't tell, like Signal-Desktop's
+    /// `syncVerification`.
+    pub async fn send_verified_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        contact: ServiceId,
+        identity_key: &[u8],
+        state: proto::verified::State,
+    ) -> Result<()> {
+        let mut padding = vec![0; rand::rng().random_range(1..=512)];
+        rand::rng().fill(padding.as_mut_slice());
+        let null_message = proto::NullMessage {
+            padding: Some(padding),
+        };
+        let content = proto::Content {
+            content: Some(proto::content::Content::NullMessage(null_message.clone())),
+            ..Default::default()
+        };
+        self.send_to(chat, contact, now_millis(), Payload::Message(&pad(&content)), false)
+            .await?;
+        let sync = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::Verified(proto::Verified {
+                    destination_aci: Some(contact.service_id_string()),
+                    identity_key: Some(identity_key.to_vec()),
+                    state: Some(state.into()),
+                    null_message: Some(null_message.encode_to_vec()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&sync)),
             false,
         )
         .await

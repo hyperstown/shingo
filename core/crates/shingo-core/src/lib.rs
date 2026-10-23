@@ -23,6 +23,7 @@ mod proto;
 mod protocol_store;
 mod provisioning;
 mod receiver;
+mod safety;
 mod storage;
 mod store;
 
@@ -129,6 +130,19 @@ pub enum Command {
         conversation_id: String,
         seconds: u32,
     },
+    /// Answered with `SafetyNumber`.
+    LoadSafetyNumber {
+        conversation_id: String,
+    },
+    SetVerified {
+        conversation_id: String,
+        verified: bool,
+    },
+    /// The user saw that safety numbers in the chat changed and sends
+    /// anyway.
+    ApproveSafetyNumbers {
+        conversation_id: String,
+    },
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -199,6 +213,11 @@ pub enum Event {
     MessageRemoved { conversation_id: String, message_id: i64 },
     Receipts { message_id: i64, receipts: Vec<messages::Receipt> },
     Info { info: info::ConversationInfo },
+    /// `None` until we have the contact's key.
+    SafetyNumber {
+        conversation_id: String,
+        number: Option<safety::SafetyNumber>,
+    },
     Media {
         conversation_id: String,
         kind: info::MediaKind,
@@ -330,6 +349,12 @@ impl Shared {
 
     fn account(&self) -> Option<Account> {
         self.account.lock().expect("not poisoned").clone()
+    }
+
+    /// Our account even before the session starts, or without one.
+    fn linked_account(&self) -> Option<Account> {
+        self.account()
+            .or_else(|| Account::load(&self.store).ok().flatten())
     }
 
     fn push_conversation(&self, id: &str) {
@@ -1219,6 +1244,78 @@ impl Shared {
         }
     }
 
+    /// Marks a contact's safety number verified or not, and tells our
+    /// other devices.
+    async fn set_verified(self: Arc<Self>, conversation_id: String, verified: bool) {
+        let notice = match self
+            .store
+            .set_verified(&conversation_id, verified, false, now_millis())
+        {
+            Ok(notice) => notice,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        if let Some(message) = notice {
+            self.queue.push(Event::MessageAdded { message });
+        }
+        self.push_conversation(&conversation_id);
+        self.push_safety_number(&conversation_id);
+
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let (Ok(Some((key, state))), Some(contact)) = (
+            self.store.identity(&conversation_id),
+            ServiceId::parse_from_service_id_string(&conversation_id),
+        ) else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        if let Err(error) = outgoing
+            .send_verified_sync(&chat, contact, &key.serialize(), state.proto())
+            .await
+        {
+            log::warn!("failed to sync the verification to our devices: {error}");
+        }
+    }
+
+    fn push_safety_number(&self, conversation_id: &str) {
+        let Some(account) = self.linked_account() else {
+            return;
+        };
+        let Ok(identity) = IdentityKeyPair::try_from(account.aci_identity.as_slice()) else {
+            return;
+        };
+        let number =
+            self.store
+                .safety_number(conversation_id, &account.aci, identity.identity_key());
+        self.push_result(number, |number| Event::SafetyNumber {
+            conversation_id: conversation_id.to_owned(),
+            number,
+        });
+    }
+
+    /// A contact's identity key changed: notices where we talk with them.
+    fn identity_changed(&self, address: &str) {
+        let notices = match self.store.insert_key_change_notices(address, now_millis()) {
+            Ok(notices) => notices,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        for message in notices {
+            let conversation_id = message.conversation_id.clone();
+            self.queue.push(Event::MessageAdded { message });
+            self.push_conversation(&conversation_id);
+        }
+    }
+
     /// Keeps our keys on the server stocked and fresh, checking when we
     /// come online and every two days.
     async fn refresh_keys(self: Arc<Self>, account: Account) {
@@ -1425,6 +1522,12 @@ impl Shared {
     /// Connects to the chat service as our linked device and starts
     /// receiving messages.
     fn start_session(self: &Arc<Self>, account: Account) {
+        let weak = Arc::downgrade(self);
+        let identity_changes: protocol_store::IdentityChanges = Arc::new(move |address| {
+            if let Some(shared) = weak.upgrade() {
+                shared.identity_changed(address);
+            }
+        });
         let stores = (|| {
             let aci = IdentityKeyPair::try_from(account.aci_identity.as_slice()).ok()?;
             let aci = ProtocolStore::new(
@@ -1432,14 +1535,18 @@ impl Shared {
                 IdentityKind::Aci,
                 aci,
                 account.registration_id,
-            );
+            )
+            .with_identity_changes(identity_changes.clone());
             let pni = match (&account.pni_identity, account.pni_registration_id) {
-                (Some(identity), Some(registration_id)) => Some(ProtocolStore::new(
-                    self.store.clone(),
-                    IdentityKind::Pni,
-                    IdentityKeyPair::try_from(identity.as_slice()).ok()?,
-                    registration_id,
-                )),
+                (Some(identity), Some(registration_id)) => Some(
+                    ProtocolStore::new(
+                        self.store.clone(),
+                        IdentityKind::Pni,
+                        IdentityKeyPair::try_from(identity.as_slice()).ok()?,
+                        registration_id,
+                    )
+                    .with_identity_changes(identity_changes.clone()),
+                ),
                 _ => None,
             };
             Some((aci, pni))
@@ -1701,6 +1808,41 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().set_timer(conversation_id, seconds));
+            }
+            Command::LoadSafetyNumber { conversation_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    let Some(account) = shared.linked_account() else {
+                        return;
+                    };
+                    let Ok(identity) = IdentityKeyPair::try_from(account.aci_identity.as_slice())
+                    else {
+                        return;
+                    };
+                    let number = shared.store.safety_number(
+                        &conversation_id,
+                        &account.aci,
+                        identity.identity_key(),
+                    );
+                    shared.push_result(number, |number| Event::SafetyNumber {
+                        conversation_id,
+                        number,
+                    });
+                });
+            }
+            Command::SetVerified {
+                conversation_id,
+                verified,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().set_verified(conversation_id, verified));
+            }
+            // Right away, since the send it allows comes next.
+            Command::ApproveSafetyNumbers { conversation_id } => {
+                match self.shared.store.approve_identities(&conversation_id) {
+                    Ok(()) => self.shared.push_conversation(&conversation_id),
+                    Err(error) => log::error!("database error: {error}"),
+                }
             }
             Command::EditMessage { message_id, body } => {
                 self.runtime

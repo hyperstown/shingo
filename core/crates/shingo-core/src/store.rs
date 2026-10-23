@@ -21,6 +21,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Protocol(#[from] libsignal_protocol::SignalProtocolError),
+    #[error("safety number: {0}")]
+    Fingerprint(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

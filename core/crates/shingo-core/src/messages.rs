@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
+use crate::safety::VerifiedState;
 use crate::store::{Result, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -84,6 +85,11 @@ pub struct Conversation {
     pub muted_until: u64,
     /// Seconds after which new messages disappear, 0 for never.
     pub expire_timer: u32,
+    /// Whether we verified the contact's safety number.
+    pub verified: VerifiedState,
+    /// The contact, or the group's members, whose safety number changed
+    /// after we verified it: sending waits for the user's OK.
+    pub untrusted: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -169,7 +175,7 @@ pub struct StoredMessage {
 
 const KIND_GROUP_CHANGE: i64 = 1;
 
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
@@ -1265,7 +1271,11 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
         m.deleted,
         c.muted_until,
-        COALESCE(g.timer, c.expire_timer)
+        COALESCE(g.timer, c.expire_timer),
+        (SELECT i.verified FROM identities i WHERE i.address = c.id),
+        (SELECT group_concat(gm.member) FROM group_members gm
+            JOIN identities i ON i.address = gm.member
+            WHERE gm.group_id = c.id AND i.verified = 2)
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1313,6 +1323,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| fallback_title(&id, kind, e164.clone()));
     let message_kind: Option<i64> = row.get(9)?;
+    let verified = VerifiedState::from_column(row.get::<_, Option<i64>>(18)?.unwrap_or_default());
     Ok(ConversationRow {
         conversation: Conversation {
             title,
@@ -1331,6 +1342,16 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             muted: row.get::<_, i64>(16)? as u64 > now_millis(),
             muted_until: row.get::<_, i64>(16)? as u64,
             expire_timer: row.get(17)?,
+            verified,
+            untrusted: if kind == ConversationKind::Group {
+                row.get::<_, Option<String>>(19)?
+                    .map(|members| members.split(',').map(str::to_owned).collect())
+                    .unwrap_or_default()
+            } else if verified == VerifiedState::Unverified {
+                vec![id.clone()]
+            } else {
+                Vec::new()
+            },
             id,
         },
         avatar: row.get(5)?,

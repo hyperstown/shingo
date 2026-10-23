@@ -334,6 +334,14 @@ pub enum GroupUpdate {
     Timer { seconds: u32 },
     AnnouncementsOnly { enabled: bool },
     Terminated,
+    /// Not group changes, but notices shown the same way.
+    SafetyNumberChanged { member: String },
+    Verified {
+        member: String,
+        verified: bool,
+        /// On another of our devices.
+        elsewhere: bool,
+    },
 }
 
 /// A group change that came with a message: who made it and what changed.
@@ -586,6 +594,19 @@ pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<Strin
                 by()
             ),
             GroupUpdate::Terminated => format!("{} ended the group.", by()),
+            GroupUpdate::SafetyNumberChanged { member } => {
+                format!("Your safety number with {} has changed.", object(member))
+            }
+            GroupUpdate::Verified {
+                member,
+                verified,
+                elsewhere,
+            } => format!(
+                "You marked your safety number with {} as {}{}.",
+                object(member),
+                if *verified { "verified" } else { "not verified" },
+                if *elsewhere { " from another device" } else { "" },
+            ),
         })
         .collect();
     if lines.is_empty() {
