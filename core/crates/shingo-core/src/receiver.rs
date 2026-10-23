@@ -16,6 +16,7 @@ use prost::Message as _;
 use crate::account::Account;
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
+    NewQuote,
 };
 use crate::proto::{self, envelope, receipt_message, sync_message};
 use crate::{Event, Wanted, groups};
@@ -95,6 +96,24 @@ fn parse_service_id(binary: Option<&[u8]>, text: Option<&str>) -> Option<Service
         .or_else(|| text.and_then(ServiceId::parse_from_service_id_string))
 }
 
+
+/// The message a reply quotes.
+fn quote(message: &proto::DataMessage) -> Option<NewQuote> {
+    let quote = message.quote.as_ref()?;
+    let author = parse_service_id(quote.author_aci_binary.as_deref(), quote.author_aci.as_deref())?;
+    let first = quote.attachments.first();
+    Some(NewQuote {
+        sent_at: quote.id?,
+        author: author.service_id_string(),
+        text: quote.text.clone().unwrap_or_default(),
+        content_type: first
+            .and_then(|attachment| attachment.content_type.clone())
+            .filter(|content_type| !content_type.is_empty()),
+        file_name: first
+            .and_then(|attachment| attachment.file_name.clone())
+            .filter(|file_name| !file_name.is_empty()),
+    })
+}
 
 /// The attachments and sticker of a message, ready to store. Small media
 /// is queued for download right away.
@@ -505,6 +524,7 @@ impl Receiver {
             body,
             status: MessageStatus::Delivered,
             attachments: &attachments,
+            quote: quote(message).as_ref(),
         })?;
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
@@ -585,6 +605,7 @@ impl Receiver {
             body,
             status: MessageStatus::Sent,
             attachments: &attachments,
+            quote: quote(message).as_ref(),
         })?;
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);

@@ -192,6 +192,13 @@ const MIGRATIONS: &[&str] = &[
         read_at INTEGER,
         PRIMARY KEY (message_id, recipient)
     );",
+    // 9: replies. The quoted message is addressed by author and sent time;
+    // the quote keeps the text and attachment type it had when quoted.
+    "ALTER TABLE messages ADD COLUMN quote_sent_at INTEGER;
+    ALTER TABLE messages ADD COLUMN quote_author TEXT;
+    ALTER TABLE messages ADD COLUMN quote_text TEXT;
+    ALTER TABLE messages ADD COLUMN quote_content_type TEXT;
+    ALTER TABLE messages ADD COLUMN quote_file_name TEXT;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

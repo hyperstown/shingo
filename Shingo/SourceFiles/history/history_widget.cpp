@@ -4,12 +4,14 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "base/event_filter.h"
+#include "history/history_forward_box.h"
 #include "history/history_list.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
 #include "window/window_theme.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
+#include "ui/toast/toast.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -137,7 +139,7 @@ void Widget::setupComposer() {
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_composer);
 		p.fillRect(clip, st::historyComposeAreaBg);
-		if (!_editing) {
+		if (!_editing && !_replyTo) {
 			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
 		}
 		if (!canSend()) {
@@ -183,6 +185,7 @@ void Widget::setupEditBar() {
 	_editBar->hide();
 	_editCancel->setClickedCallback([=] {
 		cancelEditing();
+		cancelReplying();
 	});
 	_editBar->paintRequest(
 	) | rpl::on_next([=] {
@@ -190,35 +193,48 @@ void Widget::setupEditBar() {
 		const auto width = _editBar->width();
 		p.fillRect(_editBar->rect(), st::historyComposeAreaBg);
 		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
-		if (!_editing) {
+		const auto message = _editing ? &*_editing : _replyTo ? &*_replyTo : nullptr;
+		if (!message) {
 			return;
 		}
-		st::historyEditIcon.paint(p, st::historyReplyIconPosition, width);
+		const auto &icon = _editing ? st::historyEditIcon : st::historyReplyIcon;
+		icon.paint(p, st::historyReplyIconPosition, width);
 		const auto left = st::historyReplySkip;
 		const auto available = std::max(
 			width - left - _editCancel->width(),
 			0);
+		const auto title = _editing
+			? u"Edit message"_q
+			: u"Reply to %1"_q.arg(_session->isSelf(message->author)
+				? u"yourself"_q
+				: _session->name(message->author));
+		const auto text = !message->body.isEmpty()
+			? message->body.simplified()
+			: message->attachments.empty()
+			? QString()
+			: u"Attachment"_q;
 		p.setFont(st::semiboldFont);
 		p.setPen(st::windowActiveTextFg);
 		p.drawTextLeft(
 			left,
 			st::historyEditTitleTop,
 			width,
-			st::semiboldFont->elided(u"Edit message"_q, available));
+			st::semiboldFont->elided(title, available));
 		p.setFont(st::normalFont);
 		p.setPen(st::historyComposeAreaFg);
 		p.drawTextLeft(
 			left,
 			st::historyEditTextTop,
 			width,
-			st::normalFont->elided(_editing->body.simplified(), available));
+			st::normalFont->elided(text, available));
 	}, _editBar->lifetime());
 
 	_field->cancelled(
 	) | rpl::filter([=] {
-		return _editing.has_value();
+		return _editing || _replyTo;
 	}) | rpl::on_next([=] {
 		cancelEditing();
+		cancelReplying();
 	}, _field->lifetime());
 
 	// Up in an empty field edits our last message, like in Telegram.
@@ -246,6 +262,7 @@ void Widget::startEditing(const Data::Message &message) {
 	if (!canSend()) {
 		return;
 	}
+	_replyTo = std::nullopt;
 	_editing = message;
 	_field->setTextWithTags({ message.body, {} });
 	_field->setCursorPosition(message.body.size());
@@ -265,6 +282,43 @@ void Widget::cancelEditing() {
 	_editBar->hide();
 	_composer->update();
 	updateGeometry();
+}
+
+void Widget::startReplying(const Data::Message &message) {
+	if (!canSend()) {
+		return;
+	}
+	cancelEditing();
+	_replyTo = message;
+	_field->setFocus();
+	_editBar->show();
+	_editBar->update();
+	_composer->update();
+	updateGeometry();
+}
+
+void Widget::cancelReplying() {
+	if (!_replyTo) {
+		return;
+	}
+	_replyTo = std::nullopt;
+	_editBar->hide();
+	_composer->update();
+	updateGeometry();
+}
+
+void Widget::chooseForwardTarget(const Data::Message &message) {
+	const auto session = _session;
+	const auto id = message.id;
+	const auto weak = QPointer<QWidget>(this);
+	_showBox(Box(ForwardBox, session, [=](const QString &conversationId) {
+		session->service()->forwardMessages({ id }, { conversationId });
+		if (const auto strong = weak.data()) {
+			Ui::Toast::Show(
+				strong->window(),
+				u"Forwarded to %1"_q.arg(session->name(conversationId)));
+		}
+	}));
 }
 
 void Widget::confirmDelete(const Data::Message &message) {
@@ -303,6 +357,9 @@ void Widget::confirmDelete(const Data::Message &message) {
 		box->addButton(rpl::single(u"Delete"_q), [=] {
 			if (_editing && _editing->id == id) {
 				cancelEditing();
+			}
+			if (_replyTo && _replyTo->id == id) {
+				cancelReplying();
 			}
 			service->deleteMessages({ id }, checkbox && checkbox->checked());
 			box->closeBox();
@@ -357,6 +414,8 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	cancelEditing();
 	const auto id = _id;
 	const auto caption = _field->getLastText().trimmed();
+	const auto quote = _replyTo ? _replyTo->id : int64();
+	cancelReplying();
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
 
@@ -366,7 +425,7 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 		auto files = prepare();
 		crl::on_main(service, [=, files = std::move(files)] {
 			if (!files.empty()) {
-				service->sendFiles(id, caption, files);
+				service->sendFiles(id, caption, files, quote);
 			}
 		});
 	});
@@ -397,6 +456,7 @@ void Widget::dropEvent(QDropEvent *e) {
 
 void Widget::showConversation(const QString &id) {
 	cancelEditing();
+	cancelReplying();
 	_id = id;
 	const auto shown = !_id.isEmpty();
 	_topBar->setVisible(shown);
@@ -428,6 +488,19 @@ void Widget::showConversation(const QString &id) {
 	_list->editRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		startEditing(message);
+	}, _list->lifetime());
+	_list->replyRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		startReplying(message);
+	}, _list->lifetime());
+	_list->forwardRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		chooseForwardTarget(message);
+	}, _list->lifetime());
+	_list->scrollToRequests(
+	) | rpl::on_next([=](int top) {
+		// Some of the messages before it stay in view, like in Telegram.
+		_scroll->scrollToY(top - _scroll->height() / 3);
 	}, _list->lifetime());
 	_list->deleteRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
@@ -494,7 +567,9 @@ void Widget::send() {
 	if (_id.isEmpty() || text.isEmpty() || !canSend()) {
 		return;
 	}
-	_session->service()->sendText(_id, text);
+	const auto quote = _replyTo ? _replyTo->id : int64();
+	cancelReplying();
+	_session->service()->sendText(_id, text, quote);
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
 }
@@ -539,7 +614,7 @@ void Widget::updateGeometry() {
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());
 
-	const auto edit = _editing ? st::historyReplyHeight : 0;
+	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;
 	_editBar->setGeometry(0, height() - composer - edit, width(), edit);
 	_editCancel->moveToRight(0, 0);
 

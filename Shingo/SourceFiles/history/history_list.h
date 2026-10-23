@@ -36,6 +36,12 @@ public:
 	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> editRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> deleteRequests() const;
+	[[nodiscard]] rpl::producer<Data::Message> replyRequests() const;
+	[[nodiscard]] rpl::producer<Data::Message> forwardRequests() const;
+
+	// Where the list wants to scroll to show a message: its top.
+	[[nodiscard]] rpl::producer<int> scrollToRequests() const;
+	void jumpTo(int64 messageId);
 
 	// Our newest message that can still be edited, for the Up key.
 	[[nodiscard]] std::optional<Data::Message> lastEditable() const;
@@ -73,10 +79,13 @@ private:
 		QRect bubble;
 		// Where the caption starts, relative to the bubble.
 		int textTop = 0;
+		// The block showing what this replies to, relative to the bubble.
+		QRect quoteRect;
 	};
 	struct Hit {
 		int element = -1;
 		int media = -1;
+		bool quote = false;
 
 		friend inline bool operator==(Hit, Hit) = default;
 	};
@@ -95,6 +104,8 @@ private:
 	void loadOlder();
 
 	void requestImage(const Data::Attachment &attachment);
+	void requestThumbnail(const QString &path);
+	void showJumpTarget();
 	void imageReady(int64 attachmentId, QImage image);
 	void updateLoadingAnimation();
 	[[nodiscard]] Hit hitTest(QPoint point) const;
@@ -106,6 +117,8 @@ private:
 	void paintService(Painter &p, const Element &element) const;
 	void paintElement(Painter &p, const Element &element) const;
 	void paintBubble(QPainter &p, const Element &element) const;
+	void paintQuote(QPainter &p, const Element &element) const;
+	void paintHighlight(QPainter &p, const Element &element) const;
 	void paintVisual(
 		QPainter &p,
 		const Element &element,
@@ -137,6 +150,10 @@ private:
 	base::flat_map<int64, QImage> _images;
 	mutable base::flat_map<int64, QImage> _blurs;
 	base::flat_set<int64> _decoding;
+	base::flat_map<QString, QImage> _thumbnails;
+	int64 _jumpTarget = 0;
+	int64 _highlighted = 0;
+	Ui::Animations::Simple _highlight;
 	Ui::Animations::Basic _loadingAnimation;
 
 	Hit _over;
@@ -147,6 +164,9 @@ private:
 	rpl::event_stream<Data::Attachment> _mediaOpenRequests;
 	rpl::event_stream<Data::Message> _editRequests;
 	rpl::event_stream<Data::Message> _deleteRequests;
+	rpl::event_stream<Data::Message> _replyRequests;
+	rpl::event_stream<Data::Message> _forwardRequests;
+	rpl::event_stream<int> _scrollToRequests;
 
 };
 

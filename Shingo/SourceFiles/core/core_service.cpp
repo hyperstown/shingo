@@ -99,6 +99,20 @@ namespace {
 	};
 }
 
+[[nodiscard]] std::optional<Data::Quote> ParseQuote(const QCborValue &value) {
+	if (!value.isMap()) {
+		return std::nullopt;
+	}
+	const auto map = value.toMap();
+	return Data::Quote{
+		.messageId = map[u"message_id"_q].toInteger(),
+		.author = map[u"author"_q].toString(),
+		.text = map[u"text"_q].toString(),
+		.media = map[u"media"_q].toString(),
+		.thumbnail = map[u"thumbnail"_q].toString(),
+	};
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -117,6 +131,7 @@ namespace {
 		.editedAt = uint64(map[u"edited_at"_q].toInteger()),
 		.deleted = map[u"deleted"_q].toBool(),
 		.attachments = std::move(attachments),
+		.quote = ParseQuote(map[u"quote"_q]),
 	};
 }
 
@@ -328,18 +343,23 @@ void Service::markRead(const QString &conversationId) {
 	});
 }
 
-void Service::sendText(const QString &conversationId, const QString &body) {
+void Service::sendText(
+		const QString &conversationId,
+		const QString &body,
+		int64 quoteId) {
 	send(QCborMap{
 		{ u"type"_q, u"send_text"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, body },
+		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
 	});
 }
 
 void Service::sendFiles(
 		const QString &conversationId,
 		const QString &body,
-		const std::vector<Data::OutgoingFile> &files) {
+		const std::vector<Data::OutgoingFile> &files,
+		int64 quoteId) {
 	auto list = QCborArray();
 	for (const auto &file : files) {
 		list.append(QCborMap{
@@ -355,6 +375,25 @@ void Service::sendFiles(
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, body },
 		{ u"files"_q, list },
+		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
+	});
+}
+
+void Service::forwardMessages(
+		const std::vector<int64> &messageIds,
+		const std::vector<QString> &conversationIds) {
+	auto messages = QCborArray();
+	for (const auto id : messageIds) {
+		messages.append(id);
+	}
+	auto conversations = QCborArray();
+	for (const auto &id : conversationIds) {
+		conversations.append(id);
+	}
+	send(QCborMap{
+		{ u"type"_q, u"forward_messages"_q },
+		{ u"message_ids"_q, messages },
+		{ u"conversation_ids"_q, conversations },
 	});
 }
 

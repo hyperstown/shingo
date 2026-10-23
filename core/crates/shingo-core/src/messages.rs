@@ -97,6 +97,32 @@ pub struct Message {
     /// Deleted for everyone by its author; only a notice remains.
     pub deleted: bool,
     pub attachments: Vec<Attachment>,
+    /// The message this one replies to.
+    pub quote: Option<Quote>,
+}
+
+/// A reply's view of the message it quotes.
+#[derive(Clone, Debug, Serialize)]
+pub struct Quote {
+    /// The quoted message here, if we have it.
+    pub message_id: Option<i64>,
+    pub author: String,
+    pub text: String,
+    /// "Photo", a file name... when the quoted message had an attachment.
+    pub media: Option<String>,
+    /// Absolute path of the quoted photo, when we have it.
+    pub thumbnail: Option<String>,
+}
+
+/// A quote as other clients send it: the message's author and sent time,
+/// and a snapshot of its text and first attachment.
+#[derive(Clone, Debug, Default)]
+pub struct NewQuote {
+    pub sent_at: u64,
+    pub author: String,
+    pub text: String,
+    pub content_type: Option<String>,
+    pub file_name: Option<String>,
 }
 
 /// One recipient's receipts for one of our messages.
@@ -132,6 +158,7 @@ pub struct NewMessage<'a> {
     pub body: &'a str,
     pub status: MessageStatus,
     pub attachments: &'a [NewAttachment],
+    pub quote: Option<&'a NewQuote>,
 }
 
 /// How an attachment is shown.
@@ -260,6 +287,7 @@ pub struct Attachment {
     pub state: AttachmentState,
 }
 
+#[derive(Clone)]
 pub struct NewAttachment {
     pub kind: AttachmentKind,
     pub content_type: String,
@@ -441,8 +469,9 @@ impl Store {
         let inserted = connection.execute(
             "INSERT OR IGNORE INTO messages
                 (conversation_id, author, author_device, sent_at, received_at,
-                 outgoing, body, status, read)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6)",
+                 outgoing, body, status, read, quote_sent_at, quote_author,
+                 quote_text, quote_content_type, quote_file_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?9, ?10, ?11, ?12, ?13)",
             params![
                 message.conversation_id,
                 message.author,
@@ -452,6 +481,11 @@ impl Store {
                 message.outgoing,
                 message.body,
                 message.status.column(),
+                message.quote.map(|quote| quote.sent_at as i64),
+                message.quote.map(|quote| quote.author.as_str()),
+                message.quote.map(|quote| quote.text.as_str()),
+                message.quote.and_then(|quote| quote.content_type.as_deref()),
+                message.quote.and_then(|quote| quote.file_name.as_deref()),
             ],
         )?;
         if inserted == 0 {
@@ -484,20 +518,12 @@ impl Store {
             "UPDATE conversations SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
             params![message.conversation_id, message.sent_at as i64],
         )?;
-        Ok(Some(Message {
-            id,
-            conversation_id: message.conversation_id.to_owned(),
-            author: message.author.to_owned(),
-            outgoing: message.outgoing,
-            sent_at: message.sent_at,
-            body: message.body.to_owned(),
-            status: message.status,
-            service: false,
-            edited: false,
-            edited_at: None,
-            deleted: false,
-            attachments: self.attachments_of(&connection, id)?,
-        }))
+        let row = connection.query_row(
+            &format!("{MESSAGE_QUERY} WHERE id = ?1"),
+            [id],
+            message_from_row,
+        )?;
+        Ok(Some(self.finish_message(&connection, row)?))
     }
 
     /// Stores a group change as a service message, unless we have it.
@@ -551,6 +577,7 @@ impl Store {
             edited_at: None,
             deleted: false,
             attachments: Vec::new(),
+            quote: None,
         }))
     }
 
@@ -685,7 +712,121 @@ impl Store {
             message.body = render_service(connection, &self.local_aci(), &data);
         }
         message.attachments = self.attachments_of(connection, message.id)?;
+        if let Some(quote) = row.quote {
+            message.quote = Some(self.resolve_quote(connection, quote)?);
+        }
         Ok(message)
+    }
+
+    /// Finds the quoted message here, for jumping to it and showing its
+    /// photo.
+    fn resolve_quote(&self, connection: &rusqlite::Connection, quote: NewQuote) -> Result<Quote> {
+        let original: Option<i64> = connection
+            .query_row(
+                "SELECT id FROM messages WHERE author = ?1 AND sent_at = ?2 AND deleted = 0",
+                params![quote.author, quote.sent_at as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let thumbnail = match original {
+            Some(id) => self
+                .attachments_of(connection, id)?
+                .into_iter()
+                .find(|attachment| {
+                    matches!(attachment.kind, AttachmentKind::Image | AttachmentKind::Sticker)
+                })
+                .and_then(|attachment| attachment.path),
+            None => None,
+        };
+        let media = quote.content_type.as_deref().map(|content_type| {
+            AttachmentKind::classify(content_type, 0).label(quote.file_name.as_deref())
+        });
+        Ok(Quote {
+            message_id: original,
+            author: quote.author,
+            text: quote.text,
+            media,
+            thumbnail,
+        })
+    }
+
+    /// What a reply to message `id` says about it.
+    pub fn quote_of(&self, id: i64) -> Result<Option<NewQuote>> {
+        let connection = self.connection();
+        let found = connection
+            .query_row(
+                "SELECT author, sent_at, body FROM messages
+                 WHERE id = ?1 AND kind = 0 AND deleted = 0",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? as u64,
+                        row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((author, sent_at, text)) = found else {
+            return Ok(None);
+        };
+        let first = connection
+            .query_row(
+                "SELECT content_type, file_name FROM attachments
+                 WHERE message_id = ?1 ORDER BY position LIMIT 1",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        Ok(Some(NewQuote {
+            sent_at,
+            author,
+            text,
+            content_type: first.as_ref().map(|(content_type, _)| content_type.clone()),
+            file_name: first.and_then(|(_, file_name)| file_name),
+        }))
+    }
+
+    /// The text and attachments of message `id`, to send them again
+    /// somewhere else.
+    pub fn forward_source(&self, id: i64) -> Result<Option<(String, Vec<NewAttachment>)>> {
+        let connection = self.connection();
+        let body: Option<String> = connection
+            .query_row(
+                "SELECT body FROM messages WHERE id = ?1 AND kind = 0 AND deleted = 0",
+                [id],
+                |row| Ok(row.get::<_, Option<String>>(0)?.unwrap_or_default()),
+            )
+            .optional()?;
+        let Some(body) = body else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare(
+            "SELECT kind, content_type, file_name, size, width, height, blur_hash, pointer, file
+             FROM attachments WHERE message_id = ?1 ORDER BY position",
+        )?;
+        let attachments = statement
+            .query_map([id], |row| {
+                let file: Option<String> = row.get(8)?;
+                Ok(NewAttachment {
+                    kind: AttachmentKind::from_column(row.get(0)?),
+                    content_type: row.get(1)?,
+                    file_name: row.get(2)?,
+                    size: row.get::<_, i64>(3)? as u64,
+                    width: row.get(4)?,
+                    height: row.get(5)?,
+                    blur_hash: row.get(6)?,
+                    pointer: row.get(7)?,
+                    state: if file.is_some() {
+                        AttachmentState::Ready
+                    } else {
+                        AttachmentState::Pending
+                    },
+                    file,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Some((body, attachments)))
     }
 
     fn attachments_of(
@@ -1059,13 +1200,15 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 }
 
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
-        kind, data, edited_at, deleted
+        kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
+        quote_content_type, quote_file_name
     FROM messages";
 
-/// A message row before service messages are rendered.
+/// A message row before service messages are rendered and quotes found.
 struct MessageRow {
     message: Message,
     data: Option<String>,
+    quote: Option<NewQuote>,
 }
 
 fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
@@ -1084,6 +1227,17 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             edited_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
             deleted: row.get(10)?,
             attachments: Vec::new(),
+            quote: None,
+        },
+        quote: match row.get::<_, Option<i64>>(11)? {
+            Some(sent_at) => Some(NewQuote {
+                sent_at: sent_at as u64,
+                author: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                text: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                content_type: row.get(14)?,
+                file_name: row.get(15)?,
+            }),
+            None => None,
         },
         data: if service {
             Some(row.get::<_, Option<String>>(8)?.unwrap_or_default())
@@ -1240,6 +1394,7 @@ mod tests {
             body,
             status: MessageStatus::Delivered,
             attachments: &[],
+            quote: None,
         }
     }
 
@@ -1387,5 +1542,47 @@ mod tests {
             ]
         );
         assert_eq!(store.message(sent.id).unwrap().unwrap().status, MessageStatus::Read);
+    }
+
+    #[test]
+    fn replies_find_what_they_quote() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let photo = NewAttachment {
+            kind: AttachmentKind::Image,
+            content_type: "image/jpeg".into(),
+            file_name: None,
+            size: 1000,
+            width: 640,
+            height: 480,
+            blur_hash: None,
+            pointer: Some(vec![1]),
+            file: Some("attachments/photo.jpg".into()),
+            state: AttachmentState::Ready,
+        };
+        let mut original = message("them", 100, "look at this");
+        let attachments = [photo];
+        original.attachments = &attachments;
+        let original = store.insert_message(&original).unwrap().unwrap();
+
+        let quote = store.quote_of(original.id).unwrap().unwrap();
+        assert_eq!((quote.sent_at, quote.author.as_str()), (100, "them"));
+        assert_eq!(quote.content_type.as_deref(), Some("image/jpeg"));
+
+        let mut reply = message("them", 200, "nice");
+        reply.author = "me";
+        reply.outgoing = true;
+        reply.quote = Some(&quote);
+        let reply = store.insert_message(&reply).unwrap().unwrap();
+        let shown = reply.quote.unwrap();
+        assert_eq!(shown.message_id, Some(original.id));
+        assert_eq!(shown.text, "look at this");
+        assert_eq!(shown.media.as_deref(), Some("Photo"));
+        assert!(shown.thumbnail.unwrap().ends_with("attachments/photo.jpg"));
+
+        let (body, forwarded) = store.forward_source(original.id).unwrap().unwrap();
+        assert_eq!(body, "look at this");
+        assert_eq!(forwarded.len(), 1);
+        assert_eq!(forwarded[0].file.as_deref(), Some("attachments/photo.jpg"));
     }
 }

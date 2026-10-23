@@ -109,10 +109,21 @@ historyComposeField: InputField(defaultInputField) {
 	duration: 100;
 }
 historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+// The block in a reply's bubble showing what it replies to.
+historyQuotePadding: margins(10px, 4px, 8px, 5px);
+historyQuoteSkip: 4px;
+historyQuoteRadius: 5px;
+historyQuoteBarWidth: 3px;
+historyQuoteBgOpacity: 0.12;
+historyQuoteThumbSize: 34px;
+historyQuoteThumbSkip: 8px;
+historyQuoteThumbRadius: 4px;
+
 historyReplyHeight: 49px;
 historyReplySkip: 53px;
 historyReplyIconPosition: point(7px, 7px);
 historyEditIcon: icon {{ "chat/input_edit", historyReplyIconFg }};
+historyReplyIcon: icon {{ "chat/input_reply_settings", historyReplyIconFg }};
 historyEditTitleTop: 7px;
 historyEditTextTop: 26px;
 historyReplyCancel: IconButton(defaultIconButton) {
@@ -128,6 +139,18 @@ historyReplyCancel: IconButton(defaultIconButton) {
 }
 historyDeleteCheckboxPadding: margins(22px, 14px, 22px, 4px);
 
+historyForwardSearchHeight: 46px;
+historyForwardSearchIcon: icon {{ "box_search", menuIconFg }};
+historyForwardSearchIconPosition: point(16px, 13px);
+historyForwardSearchFieldLeft: 50px;
+historyForwardRowHeight: 54px;
+historyForwardPhotoSize: 42px;
+historyForwardPhotoLeft: 16px;
+historyForwardNameLeft: 72px;
+historyForwardEmptyHeight: 120px;
+
+historyMenuIconReply: icon {{ "menu/reply", menuIconColor }};
+historyMenuIconForward: icon {{ "menu/forward", menuIconColor }};
 historyMenuIconPhoto: icon {{ "menu/image", menuIconColor }};
 historyMenuIconFile: icon {{ "menu/file", menuIconColor }};
 historyMenuIconSaveAs: icon {{ "menu/download", menuIconColor }};

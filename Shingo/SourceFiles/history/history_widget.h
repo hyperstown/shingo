@@ -43,6 +43,9 @@ private:
 	void setupEditBar();
 	void startEditing(const Data::Message &message);
 	void cancelEditing();
+	void startReplying(const Data::Message &message);
+	void cancelReplying();
+	void chooseForwardTarget(const Data::Message &message);
 	void confirmDelete(const Data::Message &message);
 	void updateGeometry();
 	void updateTitle();
@@ -73,6 +76,7 @@ private:
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
 	std::optional<Data::Message> _editing;
+	std::optional<Data::Message> _replyTo;
 
 	QImage _background;
 

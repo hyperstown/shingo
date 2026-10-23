@@ -61,11 +61,19 @@ public:
 		std::optional<int64> beforeId,
 		int limit);
 	void markRead(const QString &conversationId);
-	void sendText(const QString &conversationId, const QString &body);
+	// quoteId is the message we reply to, 0 for none.
+	void sendText(
+		const QString &conversationId,
+		const QString &body,
+		int64 quoteId = 0);
 	void sendFiles(
 		const QString &conversationId,
 		const QString &body,
-		const std::vector<Data::OutgoingFile> &files);
+		const std::vector<Data::OutgoingFile> &files,
+		int64 quoteId = 0);
+	void forwardMessages(
+		const std::vector<int64> &messageIds,
+		const std::vector<QString> &conversationIds);
 	void downloadAttachment(int64 attachmentId);
 	void deleteMessages(const std::vector<int64> &messageIds, bool forEveryone);
 	void editMessage(int64 messageId, const QString &body);

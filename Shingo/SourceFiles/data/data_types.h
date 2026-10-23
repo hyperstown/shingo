@@ -84,6 +84,15 @@ struct OutgoingFile {
 	QSize dimensions;
 };
 
+// A reply's view of the message it quotes.
+struct Quote {
+	int64 messageId = 0; // The quoted message here, 0 if we don't have it.
+	QString author;
+	QString text;
+	QString media;
+	QString thumbnail;
+};
+
 struct Message {
 	int64 id = 0;
 	QString conversationId;
@@ -98,6 +107,7 @@ struct Message {
 	// Deleted for everyone by its author; only a notice remains.
 	bool deleted = false;
 	std::vector<Attachment> attachments;
+	std::optional<Quote> quote;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

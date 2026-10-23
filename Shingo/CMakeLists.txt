@@ -50,6 +50,8 @@ PRIVATE
     dialogs/dialogs_list.h
     dialogs/dialogs_widget.cpp
     dialogs/dialogs_widget.h
+    history/history_forward_box.cpp
+    history/history_forward_box.h
     history/history_list.cpp
     history/history_list.h
     history/history_seen_action.cpp

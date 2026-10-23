@@ -63,15 +63,24 @@ pub enum Command {
     MarkRead {
         conversation_id: String,
     },
+    /// `quote` is the message this one replies to.
     SendText {
         conversation_id: String,
         body: String,
+        #[serde(default)]
+        quote: Option<i64>,
     },
     /// Files sent as one message, with `body` as the caption.
     SendFiles {
         conversation_id: String,
         body: String,
         files: Vec<OutgoingFile>,
+        #[serde(default)]
+        quote: Option<i64>,
+    },
+    ForwardMessages {
+        message_ids: Vec<i64>,
+        conversation_ids: Vec<String>,
     },
     DownloadAttachment {
         attachment_id: i64,
@@ -90,6 +99,13 @@ pub enum Command {
     LoadReceipts {
         message_id: i64,
     },
+}
+
+/// An attachment of a message we're about to send: what we keep of it,
+/// and the data to upload unless it's on the CDN already.
+struct Upload {
+    attachment: NewAttachment,
+    data: Option<Vec<u8>>,
 }
 
 /// A file the user picked, described by the UI, which can look inside
@@ -506,7 +522,7 @@ impl Shared {
     }
 
     /// Copies a file the user picked into our attachments folder.
-    fn store_outgoing_file(&self, file: &OutgoingFile) -> Result<(NewAttachment, Vec<u8>), String> {
+    fn store_outgoing_file(&self, file: &OutgoingFile) -> Result<Upload, String> {
         let data = std::fs::read(&file.path).map_err(|error| format!("{}: {error}", file.path))?;
         if data.len() > attachments::MAX_SIZE {
             return Err(format!("{} is larger than 100 MB", file.path));
@@ -539,18 +555,64 @@ impl Shared {
             file: Some(stored),
             state: AttachmentState::Uploading,
         };
-        Ok((attachment, data))
+        Ok(Upload {
+            attachment,
+            data: Some(data),
+        })
+    }
+
+    /// An attachment of a message we forward. Our copy of the file is
+    /// copied and uploaded again; one we never downloaded is sent as the
+    /// CDN pointer we got.
+    fn forwarded_attachment(&self, source: NewAttachment) -> Result<Upload, String> {
+        let Some(file) = &source.file else {
+            return Ok(Upload {
+                attachment: NewAttachment {
+                    state: AttachmentState::Pending,
+                    ..source
+                },
+                data: None,
+            });
+        };
+        let data = std::fs::read(self.store.file_path(file)).map_err(|error| error.to_string())?;
+        let name = format!(
+            "{}{}",
+            hex::encode(rand::random::<[u8; 16]>()),
+            attachments::extension(&source.content_type, source.file_name.as_deref()),
+        );
+        let stored = self
+            .store
+            .write_file(store::ATTACHMENTS_DIR, &name, &data)
+            .map_err(|error| error.to_string())?;
+        Ok(Upload {
+            attachment: NewAttachment {
+                pointer: None,
+                file: Some(stored),
+                state: AttachmentState::Uploading,
+                ..source
+            },
+            data: Some(data),
+        })
     }
 
     async fn upload_attachments(
         &self,
         chat: &AuthenticatedChatConnection,
         message: &messages::Message,
-        attachments: &[NewAttachment],
-        contents: Vec<Vec<u8>>,
+        uploads: Vec<Upload>,
     ) -> Result<Vec<proto::AttachmentPointer>, SendError> {
-        let mut pointers = Vec::with_capacity(attachments.len());
-        for ((attachment, data), stored) in attachments.iter().zip(contents).zip(&message.attachments) {
+        let mut pointers = Vec::with_capacity(uploads.len());
+        for (upload, stored) in uploads.into_iter().zip(&message.attachments) {
+            let attachment = &upload.attachment;
+            let Some(data) = upload.data else {
+                let pointer = attachment
+                    .pointer
+                    .as_deref()
+                    .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok())
+                    .ok_or(SendError::Attachment("no file to forward".into()))?;
+                pointers.push(pointer);
+                continue;
+            };
             let size = data.len() as u32;
             let encrypted = attachments::encrypt(&data);
             drop(data);
@@ -581,32 +643,84 @@ impl Shared {
         Ok(pointers)
     }
 
-    async fn send_message(
+    async fn send_files(
         self: Arc<Self>,
         conversation_id: String,
         body: String,
         files: Vec<OutgoingFile>,
+        quote: Option<i64>,
+    ) {
+        let mut uploads = Vec::with_capacity(files.len());
+        for file in &files {
+            match self.store_outgoing_file(file) {
+                Ok(upload) => uploads.push(upload),
+                Err(error) => {
+                    log::error!("can't send a file: {error}");
+                    self.push_error("Couldn't read the file to send.");
+                    return;
+                }
+            }
+        }
+        self.send_message(conversation_id, body, uploads, quote).await;
+    }
+
+    /// Sends messages again to other conversations, like Signal does:
+    /// as new messages with the same text and attachments.
+    async fn forward(self: Arc<Self>, message_ids: Vec<i64>, conversation_ids: Vec<String>) {
+        for conversation_id in conversation_ids {
+            for &id in &message_ids {
+                let source = match self.store.forward_source(id) {
+                    Ok(Some(source)) => source,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        log::error!("database error: {error}");
+                        continue;
+                    }
+                };
+                let (body, attachments) = source;
+                let uploads = attachments
+                    .into_iter()
+                    .map(|attachment| self.forwarded_attachment(attachment))
+                    .collect::<Result<Vec<_>, _>>();
+                match uploads {
+                    Ok(uploads) => {
+                        self.clone()
+                            .send_message(conversation_id.clone(), body, uploads, None)
+                            .await;
+                    }
+                    Err(error) => {
+                        log::error!("can't forward a file: {error}");
+                        self.push_error("Couldn't forward the message.");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn send_message(
+        self: Arc<Self>,
+        conversation_id: String,
+        body: String,
+        uploads: Vec<Upload>,
+        quote: Option<i64>,
     ) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             log::error!("can't send before linking");
             return;
         };
         let _queue = self.send_queue.lock().await;
-        let mut attachments = Vec::with_capacity(files.len());
-        let mut contents = Vec::with_capacity(files.len());
-        for file in &files {
-            match self.store_outgoing_file(file) {
-                Ok((attachment, data)) => {
-                    attachments.push(attachment);
-                    contents.push(data);
-                }
-                Err(error) => {
-                    log::error!("can't send a file: {error}");
-                    return;
-                }
+        let quote = match quote.map(|id| self.store.quote_of(id)).transpose() {
+            Ok(quote) => quote.flatten(),
+            Err(error) => {
+                log::error!("database error: {error}");
+                None
             }
-        }
-        let message = match outgoing.prepare(&conversation_id, &body, &attachments) {
+        };
+        let attachments: Vec<NewAttachment> = uploads
+            .iter()
+            .map(|upload| upload.attachment.clone())
+            .collect();
+        let message = match outgoing.prepare(&conversation_id, &body, &attachments, quote.as_ref()) {
             Ok(message) => message,
             Err(error) => {
                 log::error!("failed to store outgoing message: {error}");
@@ -623,12 +737,28 @@ impl Shared {
             Some(chat) => {
                 let sent = async {
                     let destination = self.destination(&chat, &conversation_id).await?;
-                    let pointers = self
-                        .upload_attachments(&chat, &message, &attachments, contents)
-                        .await?;
+                    let pointers = self.upload_attachments(&chat, &message, uploads).await?;
                     let data = proto::DataMessage {
                         body: Some(message.body.clone()).filter(|body| !body.is_empty()),
                         attachments: pointers,
+                        quote: quote.as_ref().map(|quote| proto::data_message::Quote {
+                            id: Some(quote.sent_at),
+                            author_aci: Some(quote.author.clone()),
+                            text: Some(quote.text.clone()),
+                            attachments: quote
+                                .content_type
+                                .iter()
+                                .map(|content_type| {
+                                    proto::data_message::quote::QuotedAttachment {
+                                        content_type: Some(content_type.clone()),
+                                        file_name: quote.file_name.clone(),
+                                        thumbnail: None,
+                                    }
+                                })
+                                .collect(),
+                            r#type: Some(proto::data_message::quote::Type::Normal.into()),
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     };
                     outgoing
@@ -1141,20 +1271,32 @@ impl Core {
             Command::SendText {
                 conversation_id,
                 body,
+                quote,
             } => {
                 self.runtime.spawn(
                     self.shared
                         .clone()
-                        .send_message(conversation_id, body, Vec::new()),
+                        .send_message(conversation_id, body, Vec::new(), quote),
                 );
             }
             Command::SendFiles {
                 conversation_id,
                 body,
                 files,
+                quote,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .send_files(conversation_id, body, files, quote),
+                );
+            }
+            Command::ForwardMessages {
+                message_ids,
+                conversation_ids,
             } => {
                 self.runtime
-                    .spawn(self.shared.clone().send_message(conversation_id, body, files));
+                    .spawn(self.shared.clone().forward(message_ids, conversation_ids));
             }
             Command::DeleteMessages {
                 message_ids,

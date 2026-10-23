@@ -105,6 +105,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
                 body,
                 status,
                 attachments: &[],
+                quote: None,
             })?;
         }
     }
@@ -135,6 +136,48 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     )?;
     seed_group(&store, us, now)?;
     seed_media(&store, us, now)?;
+    seed_replies(&store, us, now)?;
+    Ok(())
+}
+
+/// Replies to a text message and to a photo.
+fn seed_replies(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let messages = store.messages(bob, None, 50)?;
+    let photo = messages
+        .iter()
+        .find(|message| message.body.is_empty() && !message.attachments.is_empty() && !message.outgoing);
+    let native = messages
+        .iter()
+        .find(|message| message.body == "Check out this native client");
+    let replies = [
+        (native, us, 3, "It looks just like Telegram!"),
+        (photo, us, 2, "Wow, where is that?"),
+        (photo, bob, 1, "Near the hut, the sunrise was unreal"),
+    ];
+    for (quoted, author, minutes, body) in replies {
+        let Some(quoted) = quoted else {
+            continue;
+        };
+        let quote = store.quote_of(quoted.id)?;
+        store.insert_message(&NewMessage {
+            conversation_id: bob,
+            author,
+            author_device: 1,
+            // Off the minute, so they don't collide with other messages.
+            sent_at: now - minutes * MINUTE - 7_000,
+            received_at: now - minutes * MINUTE - 7_000,
+            outgoing: author == us,
+            body,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+            quote: quote.as_ref(),
+        })?;
+    }
     Ok(())
 }
 
@@ -228,6 +271,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         body: "",
         status: MessageStatus::Delivered,
         attachments: &[attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)],
+        quote: None,
     })?;
     for (author, ago, body, attachments) in messages {
         store.insert_message(&NewMessage {
@@ -244,6 +288,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
                 MessageStatus::Delivered
             },
             attachments: &attachments,
+            quote: None,
         })?;
     }
     Ok(())
@@ -339,6 +384,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
                 MessageStatus::Delivered
             },
             attachments: &[],
+            quote: None,
         })?;
         if author == us {
             for (recipient, status, received_ago) in receipts {

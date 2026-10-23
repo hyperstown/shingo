@@ -28,7 +28,7 @@ use prost::Message as _;
 use serde::Deserialize;
 
 use crate::account::Account;
-use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage};
+use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage, NewQuote};
 use crate::proto;
 use crate::protocol_store::ProtocolStore;
 use crate::store::{IdentityKind, Store, StoreError};
@@ -202,6 +202,7 @@ impl Outgoing {
         conversation_id: &str,
         body: &str,
         attachments: &[NewAttachment],
+        quote: Option<&NewQuote>,
     ) -> Result<Message> {
         let sent_at = now_millis();
         self.store
@@ -215,6 +216,7 @@ impl Outgoing {
                 body,
                 status: MessageStatus::Sending,
                 attachments,
+                quote,
             })?
             .ok_or(SendError::Server("duplicate message timestamp".into()))
     }

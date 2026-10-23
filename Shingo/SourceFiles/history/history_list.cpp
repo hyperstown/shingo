@@ -40,6 +40,9 @@ constexpr auto kSpinnerPeriod = crl::time(1200);
 // Blurred previews are decoded this small and scaled up.
 constexpr auto kBlurSize = 32;
 
+// A message we jump to blinks for this long.
+constexpr auto kHighlightDuration = crl::time(1500);
+
 // Signal lets you edit your messages for a day, from Signal-Desktop's
 // ts/util/canEditMessage.dom.ts.
 constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
@@ -105,6 +108,18 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 			std::max(size.height(), st::minPhotoSize));
 	}
 	return size;
+}
+
+[[nodiscard]] int QuoteHeight() {
+	const auto &padding = st::historyQuotePadding;
+	return padding.top()
+		+ st::msgNameFont->height
+		+ st::normalFont->height
+		+ padding.bottom();
+}
+
+[[nodiscard]] QString QuoteText(const Data::Quote &quote) {
+	return quote.text.isEmpty() ? quote.media : quote.text.simplified();
 }
 
 [[nodiscard]] QString FileStatus(const Data::Attachment &attachment) {
@@ -283,6 +298,50 @@ rpl::producer<Data::Message> ListWidget::deleteRequests() const {
 	return _deleteRequests.events();
 }
 
+rpl::producer<Data::Message> ListWidget::replyRequests() const {
+	return _replyRequests.events();
+}
+
+rpl::producer<Data::Message> ListWidget::forwardRequests() const {
+	return _forwardRequests.events();
+}
+
+rpl::producer<int> ListWidget::scrollToRequests() const {
+	return _scrollToRequests.events();
+}
+
+void ListWidget::jumpTo(int64 messageId) {
+	if (!messageId) {
+		return;
+	}
+	_jumpTarget = messageId;
+	showJumpTarget();
+}
+
+// Shows the message we want to jump to if it's loaded, and loads older
+// messages until it is.
+void ListWidget::showJumpTarget() {
+	if (!_jumpTarget) {
+		return;
+	}
+	const auto i = ranges::find(_elements, _jumpTarget, [](const Element &e) {
+		return e.data.id;
+	});
+	if (i == end(_elements)) {
+		if (_loadedAll) {
+			_jumpTarget = 0;
+		} else {
+			loadOlder();
+		}
+		return;
+	}
+	_jumpTarget = 0;
+	_highlighted = i->data.id;
+	_highlight.stop();
+	_highlight.start([=] { update(); }, 1., 0., kHighlightDuration);
+	_scrollToRequests.fire_copy(i->top);
+}
+
 bool ListWidget::canEdit(const Data::Message &message) const {
 	using Status = Data::MessageStatus;
 	const auto sent = (message.status == Status::Sent)
@@ -329,7 +388,8 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	}
 	result.sticker = (message.attachments.size() == 1)
 		&& (message.attachments.front().kind == Data::AttachmentKind::Sticker)
-		&& message.body.isEmpty();
+		&& message.body.isEmpty()
+		&& !message.quote;
 	if (message.deleted) {
 		result.text.setMarkedText(
 			st::msgTextStyle,
@@ -376,6 +436,7 @@ void ListWidget::applySlice(Data::MessagesSlice &&slice) {
 	if (prepend) {
 		_heightAddedAbove.fire(height() - wasHeight);
 	}
+	showJumpTarget();
 }
 
 void ListWidget::addMessage(const Data::Message &message) {
@@ -548,12 +609,38 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 			bubbleWidth,
 			std::min(st::historyPhotoBubbleMinWidth, bubbleMax));
 	}
+	const auto &quote = element.data.quote;
+	if (quote) {
+		const auto &quotePadding = st::historyQuotePadding;
+		const auto thumbnail = quote->thumbnail.isEmpty()
+			? 0
+			: (st::historyQuoteThumbSize + st::historyQuoteThumbSkip);
+		const auto natural = quotePadding.left()
+			+ thumbnail
+			+ std::max(
+				st::msgNameFont->width(_session->name(quote->author)),
+				st::normalFont->width(QuoteText(*quote)))
+			+ quotePadding.right();
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(natural, textMax) + padding.left() + padding.right());
+	}
 
 	auto y = 0;
 	if (showName) {
 		y += padding.top() + st::msgNameFont->height;
 	}
-	if (!element.media.empty() && showName) {
+	if (quote) {
+		element.quoteRect = QRect(
+			padding.left(),
+			showName ? (y + st::historyQuoteSkip) : padding.top(),
+			0,
+			QuoteHeight());
+		y = element.quoteRect.y() + element.quoteRect.height();
+	} else {
+		element.quoteRect = QRect();
+	}
+	if (!element.media.empty() && (showName || quote)) {
 		y += st::msgMediaNameSkip;
 	}
 	auto first = true;
@@ -579,10 +666,18 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 		}
 		y += media.rect.height();
 	}
+	if (quote) {
+		element.quoteRect.setWidth(
+			bubbleWidth - padding.left() - padding.right());
+	}
 	if (hasText) {
 		const auto textWidth = bubbleWidth - padding.left() - padding.right();
 		element.textTop = element.media.empty()
-			? (showName ? y : padding.top())
+			? (quote
+				? (y + st::historyQuoteSkip)
+				: showName
+				? y
+				: padding.top())
 			: (y + padding.top());
 		y = element.textTop
 			+ element.text.countHeight(textWidth)
@@ -660,6 +755,30 @@ void ListWidget::requestImage(const Data::Attachment &attachment) {
 	});
 }
 
+void ListWidget::requestThumbnail(const QString &path) {
+	if (_thumbnails.contains(path)) {
+		return;
+	}
+	_thumbnails.emplace(path, QImage());
+	const auto size = st::historyQuoteThumbSize * style::DevicePixelRatio();
+	crl::async([=, weak = base::make_weak(this)] {
+		auto reader = QImageReader(path);
+		reader.setAutoTransform(true);
+		const auto original = reader.size();
+		if (original.isValid()) {
+			reader.setScaledSize(original.scaled(
+				size,
+				size,
+				Qt::KeepAspectRatioByExpanding));
+		}
+		auto image = reader.read();
+		crl::on_main(weak, [=, image = std::move(image)]() mutable {
+			_thumbnails[path] = std::move(image);
+			update();
+		});
+	});
+}
+
 void ListWidget::imageReady(int64 attachmentId, QImage image) {
 	_decoding.remove(attachmentId);
 	if (image.isNull()) {
@@ -700,6 +819,9 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 	}
 	const auto index = int(i - begin(_elements));
 	const auto local = point - i->bubble.topLeft();
+	if (i->quoteRect.contains(local)) {
+		return { index, -1, true };
+	}
 	for (auto j = 0, count = int(i->media.size()); j != count; ++j) {
 		if (i->media[j].rect.contains(local)) {
 			return { index, j };
@@ -761,7 +883,9 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 	const auto over = hitTest(e->pos());
 	if (_over != over) {
 		_over = over;
-		setCursor(media(over) ? style::cur_pointer : style::cur_default);
+		setCursor((media(over) || over.quote)
+			? style::cur_pointer
+			: style::cur_default);
 	}
 }
 
@@ -776,7 +900,12 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton || pressed != hitTest(e->pos())) {
 		return;
 	}
-	if (const auto found = media(pressed)) {
+	if (pressed.quote) {
+		const auto &quote = _elements[pressed.element].data.quote;
+		if (quote && quote->messageId) {
+			jumpTo(quote->messageId);
+		}
+	} else if (const auto found = media(pressed)) {
 		activate(found->data);
 	}
 }
@@ -789,6 +918,24 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	}
 	const auto message = _elements[hit.element].data;
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto failed = message.outgoing
+		&& (message.status == Status::Failed
+			|| message.status == Status::Sending);
+	if (!message.deleted && !failed) {
+		_menu->addAction(u"Reply"_q, [=] {
+			_replyRequests.fire_copy(message);
+		}, &st::historyMenuIconReply);
+	}
+	if (canEdit(message)) {
+		_menu->addAction(u"Edit"_q, [=] {
+			_editRequests.fire_copy(message);
+		}, &st::historyMenuIconEdit);
+	}
+	if (!message.body.isEmpty() && !message.deleted) {
+		_menu->addAction(u"Copy Text"_q, [=] {
+			QGuiApplication::clipboard()->setText(message.body);
+		}, &st::historyMenuIconCopy);
+	}
 	const auto found = media(hit);
 	if (found
 		&& found->data.state == Data::AttachmentState::Ready
@@ -797,7 +944,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		_menu->addAction(u"Open"_q, [=] {
 			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
 		}, Visual(attachment) ? &st::historyMenuIconPhoto : &st::historyMenuIconFile);
-		_menu->addAction(u"Save As…"_q, [=] {
+		_menu->addAction(u"Save As\u2026"_q, [=] {
 			saveAs(attachment);
 		}, &st::historyMenuIconSaveAs);
 		_menu->addAction(u"Show in Folder"_q, [=] {
@@ -805,15 +952,12 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 				QFileInfo(attachment.path).absolutePath()));
 		}, &st::historyMenuIconShowInFolder);
 	}
-	if (!message.body.isEmpty() && !message.deleted) {
-		_menu->addAction(u"Copy Text"_q, [=] {
-			QGuiApplication::clipboard()->setText(message.body);
-		}, &st::historyMenuIconCopy);
-	}
-	if (canEdit(message)) {
-		_menu->addAction(u"Edit"_q, [=] {
-			_editRequests.fire_copy(message);
-		}, &st::historyMenuIconEdit);
+	const auto forwardable = !message.deleted
+		&& (!message.body.isEmpty() || !message.attachments.empty());
+	if (forwardable) {
+		_menu->addAction(u"Forward"_q, [=] {
+			_forwardRequests.fire_copy(message);
+		}, &st::historyMenuIconForward);
 	}
 	_menu->addAction(u"Delete"_q, [=] {
 		_deleteRequests.fire_copy(message);
@@ -868,6 +1012,9 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 				if (Visual(media.data)) {
 					requestImage(media.data);
 				}
+			}
+			if (i->data.quote && !i->data.quote->thumbnail.isEmpty()) {
+				requestThumbnail(i->data.quote->thumbnail);
 			}
 			paintElement(p, *i);
 		}
@@ -956,9 +1103,93 @@ void ListWidget::paintBubble(QPainter &p, const Element &element) const {
 	}
 }
 
+void ListWidget::paintHighlight(QPainter &p, const Element &element) const {
+	if (element.data.id != _highlighted || !_highlight.animating()) {
+		return;
+	}
+	p.setOpacity(_highlight.value(0.));
+	p.fillRect(
+		0,
+		element.bubble.y() - st::msgMargin.top(),
+		width(),
+		element.bubble.height() + st::msgMargin.top() + st::msgMargin.bottom(),
+		st::msgSelectOverlay);
+	p.setOpacity(1.);
+}
+
+void ListWidget::paintQuote(QPainter &p, const Element &element) const {
+	const auto &quote = *element.data.quote;
+	const auto rect = element.quoteRect.translated(element.bubble.topLeft());
+	const auto outgoing = element.data.outgoing;
+	const auto color = outgoing
+		? st::msgOutReplyBarColor->c
+		: Ui::PeerNameColor(quote.author)->c;
+	auto background = color;
+	background.setAlphaF(st::historyQuoteBgOpacity);
+
+	const auto radius = st::historyQuoteRadius;
+	auto path = QPainterPath();
+	path.addRoundedRect(QRectF(rect), radius, radius);
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.save();
+		p.setClipPath(path);
+		p.fillRect(rect, background);
+		p.fillRect(rect.x(), rect.y(), st::historyQuoteBarWidth, rect.height(), color);
+		p.restore();
+	}
+
+	const auto &padding = st::historyQuotePadding;
+	auto left = rect.x() + padding.left();
+	if (!quote.thumbnail.isEmpty()) {
+		const auto size = st::historyQuoteThumbSize;
+		const auto thumb = QRect(
+			left,
+			rect.y() + (rect.height() - size) / 2,
+			size,
+			size);
+		const auto i = _thumbnails.find(quote.thumbnail);
+		if (i != end(_thumbnails) && !i->second.isNull()) {
+			auto clip = QPainterPath();
+			clip.addRoundedRect(
+				QRectF(thumb),
+				st::historyQuoteThumbRadius,
+				st::historyQuoteThumbRadius);
+			p.save();
+			p.setClipPath(clip);
+			DrawCovered(p, thumb, i->second);
+			p.restore();
+		}
+		left += size + st::historyQuoteThumbSkip;
+	}
+	const auto available = rect.x() + rect.width() - padding.right() - left;
+	const auto name = _session->isSelf(quote.author)
+		? u"You"_q
+		: _session->name(quote.author);
+	p.setFont(st::msgNameFont);
+	p.setPen(outgoing ? st::msgOutServiceFg->c : color);
+	p.drawText(
+		QRect(left, rect.y() + padding.top(), available, st::msgNameFont->height),
+		Qt::AlignLeft | Qt::AlignTop,
+		st::msgNameFont->elided(name, available));
+	p.setFont(st::normalFont);
+	p.setPen(quote.text.isEmpty()
+		? (outgoing ? st::msgOutDateFg : st::msgInDateFg)
+		: (outgoing ? st::historyTextOutFg : st::historyTextInFg));
+	p.drawText(
+		QRect(
+			left,
+			rect.y() + padding.top() + st::msgNameFont->height,
+			available,
+			st::normalFont->height),
+		Qt::AlignLeft | Qt::AlignTop,
+		st::normalFont->elided(QuoteText(quote), available));
+}
+
 void ListWidget::paintElement(Painter &p, const Element &element) const {
 	const auto outgoing = element.data.outgoing;
 	const auto bubble = element.bubble;
+	paintHighlight(p, element);
 	if (element.showUserpic) {
 		const auto size = st::msgPhotoSize;
 		const auto &author = element.data.author;
@@ -988,6 +1219,9 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 			bubble.y() + padding.top(),
 			width(),
 			font->elided(_session->name(element.data.author), available));
+	}
+	if (element.data.quote) {
+		paintQuote(p, element);
 	}
 	for (const auto &media : element.media) {
 		if (Visual(media.data)) {
