@@ -66,6 +66,9 @@ Widget::Widget(
 	_topBar.get(),
 	QString(),
 	st::historyTopBarStatus))
+, _infoToggle(Ui::CreateChild<Ui::IconButton>(
+	_topBar.get(),
+	st::historyTopBarInfo))
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
 , _composer(Ui::CreateChild<Ui::RpWidget>(this))
 , _attach(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historyAttach))
@@ -121,6 +124,22 @@ Widget::Widget(
 }
 
 void Widget::setupTopBar() {
+	_infoToggle->setClickedCallback([=] {
+		_infoToggleRequests.fire({});
+	});
+	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_topBar->setCursor(style::cur_pointer);
+	base::install_event_filter(_topBar, [=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::MouseButtonRelease) {
+			const auto mouse = static_cast<QMouseEvent*>(e.get());
+			if (mouse->button() == Qt::LeftButton
+				&& _topBar->rect().contains(mouse->pos())) {
+				_infoToggleRequests.fire({});
+			}
+		}
+		return base::EventFilterResult::Continue;
+	});
 	_topBar->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_topBar);
@@ -458,6 +477,16 @@ const QString &Widget::conversationId() const {
 	return _id;
 }
 
+rpl::producer<> Widget::infoToggleRequests() const {
+	return _infoToggleRequests.events();
+}
+
+void Widget::setInfoShown(bool shown) {
+	_infoToggle->setIconOverride(
+		shown ? &st::historyTopBarInfoActive : nullptr,
+		shown ? &st::historyTopBarInfoActive : nullptr);
+}
+
 void Widget::showConversation(const QString &id) {
 	cancelEditing();
 	cancelReplying();
@@ -589,10 +618,13 @@ void Widget::updateGeometry() {
 	const auto barHeight = st::historyTopBarHeight;
 	const auto &padding = st::historyTopBarPadding;
 	_topBar->setGeometry(0, 0, width(), barHeight);
+	_infoToggle->moveToRight(st::historyTopBarInfoRight, 0);
+	const auto titleRight = st::historyTopBarInfoRight
+		+ _infoToggle->width();
 	_title->resizeToWidth(std::max(
 		std::min(
 			_title->textMaxWidth(),
-			width() - padding.left() - padding.right()),
+			width() - padding.left() - titleRight),
 		1));
 	const auto hasStatus = (_status->textMaxWidth() > 0);
 	_title->moveToLeft(
@@ -604,7 +636,7 @@ void Widget::updateGeometry() {
 	_status->resizeToWidth(std::max(
 		std::min(
 			_status->textMaxWidth(),
-			width() - padding.left() - padding.right()),
+			width() - padding.left() - titleRight),
 		1));
 	_status->moveToLeft(padding.left(), st::historyTopBarStatusTop);
 

@@ -1,0 +1,124 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's info.style and info_profile_top_bar.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+using "ui/layers/layers.style";
+
+infoWidth: 320px;
+infoHistoryMinWidth: 340px;
+
+infoTopBarHeight: 54px;
+infoTopBarTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	maxHeight: 20px;
+	style: TextStyle(defaultTextStyle) {
+		font: font(14px semibold);
+	}
+}
+infoTopBarTitleLeft: 24px;
+infoTopBarTitleTop: 17px;
+infoTopBarBack: IconButton(defaultIconButton) {
+	width: 60px;
+	height: infoTopBarHeight;
+
+	icon: icon {{ "info/info_back", windowBoldFg }};
+	iconOver: icon {{ "info/info_back", windowBoldFg }};
+	iconPosition: point(11px, -1px);
+
+	rippleAreaPosition: point(6px, 6px);
+	rippleAreaSize: 42px;
+	ripple: universalRippleAnimation;
+}
+infoTopBarClose: IconButton(infoTopBarBack) {
+	width: 48px;
+	icon: icon {{ "info/info_close", windowBoldFg }};
+	iconOver: icon {{ "info/info_close", windowBoldFg }};
+	iconPosition: point(5px, -1px);
+	rippleAreaPosition: point(0px, 6px);
+}
+
+infoCoverPhotoTop: 0px;
+infoCoverPhotoSize: 80px;
+infoCoverNameTop: 90px;
+infoCoverStatusTop: 114px;
+infoCoverStatusHeight: 18px;
+infoCoverSideSkip: 20px;
+infoCoverName: FlatLabel(defaultFlatLabel) {
+	align: align(top);
+	maxHeight: 24px;
+	textFg: windowBoldFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(16px semibold);
+	}
+}
+infoCoverStatus: FlatLabel(defaultFlatLabel) {
+	align: align(top);
+	maxHeight: 18px;
+	textFg: windowSubTextFg;
+}
+
+infoActionButtonHeight: 52px;
+infoActionButtonsPadding: margins(18px, 16px, 18px, 16px);
+infoActionButtonsSkip: 10px;
+infoActionButtonBgOpacity: 0.16;
+infoActionButtonIconSize: 23px;
+infoActionButtonIconTop: 6px;
+infoActionButtonTextTop: 30px;
+infoActionButtonFont: font(11px);
+infoActionMessage: icon {{ "profile/message-23x23", windowBoldFg }};
+infoActionMute: icon {{ "profile/mute-23x23", windowBoldFg }};
+infoActionUnmute: icon {{ "profile/unmute-23x23", windowBoldFg }};
+
+infoSectionSkip: 8px;
+infoLabeledPadding: margins(23px, 9px, 20px, 7px);
+infoLabeledText: FlatLabel(defaultFlatLabel) {
+	minWidth: 100px;
+	textFg: windowBoldFg;
+}
+infoLabeledLabel: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(12px);
+	}
+}
+infoLabeledLabelSkip: 2px;
+
+infoMediaButton: SettingsButton(defaultSettingsButton) {
+	style: defaultTextStyle;
+	padding: margins(79px, 10px, 8px, 8px);
+	iconLeft: 22px;
+}
+infoIconMediaPhoto: icon {{ "info/info_media_photo", windowBoldFg }};
+infoIconMediaVideo: icon {{ "info/info_media_video", windowBoldFg }};
+infoIconMediaFile: icon {{ "info/info_media_file", windowBoldFg }};
+infoIconMediaVoice: icon {{ "info/info_media_voice", windowBoldFg }};
+
+infoMembersHeaderHeight: 56px;
+infoMembersIcon: icon {{ "info/info_members", windowBoldFg }};
+infoMembersIconPosition: point(20px, 16px);
+infoMembersHeaderTextLeft: 79px;
+infoMembersHeaderTextTop: 18px;
+infoMemberHeight: 54px;
+infoMemberPhotoSize: 42px;
+infoMemberPhotoPosition: point(18px, 6px);
+infoMemberNamePosition: point(79px, 9px);
+infoMemberStatusPosition: point(79px, 29px);
+infoMemberRight: 20px;
+infoMembersBottomSkip: 8px;
+
+infoMediaGridSkip: 2px;
+infoMediaGridMinSize: 100px;
+infoMediaGridColumnsMin: 3;
+infoMediaGridPlaySize: 36px;
+infoMediaPlay: icon {{ "history_file_play", historyFileInIconFg }};
+infoMediaFileHeight: 64px;
+infoMediaFileIconSize: 44px;
+infoMediaFileIconPosition: point(16px, 10px);
+infoMediaFileNamePosition: point(72px, 13px);
+infoMediaFileStatusPosition: point(72px, 34px);
+infoMediaFileRight: 16px;
+infoMediaFileDocument: icon {{ "history_file_document", historyFileInIconFg }};
+infoMediaFileDownload: icon {{ "history_file_download", historyFileInIconFg }};
+infoMediaPadding: margins(0px, 6px, 0px, 6px);
+infoMediaEmptyTop: 40px;

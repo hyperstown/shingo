@@ -4,6 +4,7 @@
 #include "core/core_service.h"
 #include "window/window_theme.h"
 #include "base/call_delayed.h"
+#include "ui/button_icon.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/painter.h"
@@ -15,26 +16,6 @@
 #include "styles/style_window.h"
 
 namespace Window {
-namespace {
-
-void AddIcon(not_null<Ui::SettingsButton*> button, const style::icon &icon) {
-	const auto widget = Ui::CreateChild<Ui::RpWidget>(button.get());
-	widget->setAttribute(Qt::WA_TransparentForMouseEvents);
-	widget->resize(icon.size());
-	widget->paintRequest(
-	) | rpl::on_next([=, &icon] {
-		auto p = QPainter(widget);
-		icon.paint(p, 0, 0, widget->width());
-	}, widget->lifetime());
-	button->heightValue(
-	) | rpl::on_next([=](int height) {
-		widget->moveToLeft(
-			button->st().iconLeft,
-			(height - widget->height()) / 2);
-	}, widget->lifetime());
-}
-
-} // namespace
 
 MainMenu::MainMenu(
 	QWidget *parent,
@@ -65,7 +46,7 @@ void MainMenu::setupSettings() {
 		this,
 		rpl::single(u"Settings"_q),
 		st::mainMenuButton);
-	AddIcon(_settings, st::mainMenuSettingsIcon);
+	Ui::AddButtonIcon(_settings, st::mainMenuSettingsIcon);
 	_settings->setClickedCallback([=] {
 		_showSettings();
 	});
@@ -98,7 +79,7 @@ void MainMenu::setupNightMode() {
 		this,
 		rpl::single(u"Night Mode"_q),
 		st::mainMenuButton);
-	AddIcon(_nightMode, st::mainMenuNightIcon);
+	Ui::AddButtonIcon(_nightMode, st::mainMenuNightIcon);
 	_nightMode->toggleOn(Theme::IsNightModeValue());
 
 	// Switching the palette mid-animation would make the toggle jump, so

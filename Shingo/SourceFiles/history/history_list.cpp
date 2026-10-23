@@ -59,20 +59,6 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 		&& (Ui::TimestampDate(a.sentAt) == Ui::TimestampDate(b.sentAt));
 }
 
-[[nodiscard]] bool Visual(const Data::Attachment &attachment) {
-	using Kind = Data::AttachmentKind;
-	switch (attachment.kind) {
-	case Kind::Image:
-	case Kind::Sticker:
-		return true;
-	case Kind::Gif:
-		// Signal sends most GIFs as MP4 video, which we can't show yet.
-		return attachment.contentType.startsWith(u"image/"_q);
-	default:
-		return false;
-	}
-}
-
 [[nodiscard]] int StatusWidth() {
 	return st::msgStatusSkip + st::historyReceivedIcon.width();
 }
@@ -617,7 +603,7 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 	}
 	auto hasVisual = false;
 	for (const auto &media : element.media) {
-		if (Visual(media.data)) {
+		if (media.data.shownInline()) {
 			hasVisual = true;
 			bubbleWidth = std::max(
 				bubbleWidth,
@@ -636,7 +622,7 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 	const auto &reactions = element.data.reactions;
 	const auto dateOverlay = !hasText
 		&& !element.media.empty()
-		&& Visual(element.media.back().data);
+		&& element.media.back().data.shownInline();
 	const auto dateWidth = st::msgDateFont->width(element.time)
 		+ (element.data.outgoing ? StatusWidth() : 0);
 	if (!reactions.empty()) {
@@ -684,11 +670,11 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 	}
 	auto first = true;
 	for (auto &media : element.media) {
-		if (!first && Visual(media.data)) {
+		if (!first && media.data.shownInline()) {
 			y += st::msgMediaSkip;
 		}
 		first = false;
-		if (Visual(media.data)) {
+		if (media.data.shownInline()) {
 			const auto size = VisualSize(media.data, bubbleWidth);
 			const auto height = element.sticker
 				? size.height()
@@ -919,7 +905,7 @@ void ListWidget::activate(const Data::Attachment &attachment) {
 	using State = Data::AttachmentState;
 	switch (attachment.state) {
 	case State::Ready:
-		if (Visual(attachment)) {
+		if (attachment.shownInline()) {
 			_mediaOpenRequests.fire_copy(attachment);
 		} else if (!attachment.path.isEmpty()) {
 			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
@@ -1030,7 +1016,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		const auto attachment = found->data;
 		_menu->addAction(u"Open"_q, [=] {
 			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
-		}, Visual(attachment) ? &st::historyMenuIconPhoto : &st::historyMenuIconFile);
+		}, attachment.shownInline() ? &st::historyMenuIconPhoto : &st::historyMenuIconFile);
 		_menu->addAction(u"Save As\u2026"_q, [=] {
 			saveAs(attachment);
 		}, &st::historyMenuIconSaveAs);
@@ -1100,7 +1086,7 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			paintService(p, *i);
 		} else {
 			for (const auto &media : i->media) {
-				if (Visual(media.data)) {
+				if (media.data.shownInline()) {
 					requestImage(media.data);
 				}
 			}
@@ -1369,7 +1355,7 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	}
 	paintReactions(p, element);
 	for (const auto &media : element.media) {
-		if (Visual(media.data)) {
+		if (media.data.shownInline()) {
 			paintVisual(p, element, media);
 		} else {
 			paintFile(p, element, media);
@@ -1537,7 +1523,7 @@ void ListWidget::paintDate(Painter &p, const Element &element) const {
 	const auto outgoing = element.data.outgoing;
 	const auto overlay = element.text.isEmpty()
 		&& !element.media.empty()
-		&& Visual(element.media.back().data);
+		&& element.media.back().data.shownInline();
 	if (overlay) {
 		const auto &font = st::msgDateFont;
 		const auto &pillPadding = st::msgDateImgPadding;

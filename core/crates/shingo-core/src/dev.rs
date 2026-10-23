@@ -111,6 +111,18 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     }
     store.mark_read("00000000-0000-4000-8000-0000000000d4")?;
     let alice = "00000000-0000-4000-8000-0000000000a1";
+    store.set_conversation_e164(alice, "+15550000142")?;
+    store.set_profile(
+        alice,
+        &crate::profiles::Profile {
+            name: Some("Alice".into()),
+            about: Some("Down the rabbit hole".into()),
+            about_emoji: Some("\u{1F407}".into()),
+            ..Default::default()
+        },
+        &[0; 32],
+        now,
+    )?;
     for message in store.messages(alice, None, 50)? {
         if message.body == "Ten minutes max" {
             store.mark_deleted(message.id)?;
@@ -353,7 +365,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         &GroupState {
             revision: 2,
             title: "Climbing Club".into(),
-            description: None,
+            description: Some("Weekend trips to the crag and gear swaps.".into()),
             avatar: None,
             timer: 0,
             members: vec![member(us, false), member(alice, true), member(bob, false), member(carol, false)],

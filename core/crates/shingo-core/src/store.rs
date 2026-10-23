@@ -209,6 +209,10 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 11: chats muted on the phone, until a time in milliseconds.
     "ALTER TABLE conversations ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;",
+    // 12: the About line of profiles, which needs fetching them again.
+    "ALTER TABLE conversations ADD COLUMN about TEXT;
+    ALTER TABLE conversations ADD COLUMN about_emoji TEXT;
+    UPDATE conversations SET profile_fetched_key = NULL;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

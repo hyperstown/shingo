@@ -23,11 +23,17 @@ namespace History {
 class Widget;
 } // namespace History
 
+namespace Info {
+class Panel;
+} // namespace Info
+
 namespace Window {
 
 class Notifications;
 
-// Chat list on the left, the open conversation on the right.
+// Chat list on the left, the open conversation next to it and, when
+// asked for, the chat's info in a third column. When the window is too
+// narrow for three, the info covers the conversation.
 class SessionWidget final : public Ui::RpWidget {
 public:
 	SessionWidget(
@@ -41,9 +47,17 @@ public:
 	void showConversation(const QString &id);
 
 private:
+	void toggleInfo();
+	[[nodiscard]] bool infoFits() const;
+	void updateGeometry();
+
 	const std::unique_ptr<Data::Session> _session;
 	not_null<Dialogs::Widget*> _dialogs;
 	not_null<History::Widget*> _history;
+	not_null<Info::Panel*> _info;
+	not_null<Ui::RpWidget*> _separator;
+	not_null<Ui::RpWidget*> _infoSeparator;
+	bool _infoShown = false;
 	std::unique_ptr<Notifications> _notifications;
 	rpl::event_stream<> _mainMenuRequests;
 

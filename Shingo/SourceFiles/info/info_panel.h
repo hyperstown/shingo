@@ -1,0 +1,65 @@
+// This file is part of Shingo, a native Signal client.
+#pragma once
+
+#include "data/data_types.h"
+#include "ui/rp_widget.h"
+
+namespace Data {
+class Session;
+} // namespace Data
+
+namespace Ui {
+class FlatLabel;
+class IconButton;
+class ScrollArea;
+} // namespace Ui
+
+namespace Info {
+
+// The column with a chat's details, like Telegram's third column: its
+// profile, and the profiles and media lists opened from there, with a
+// back button to return.
+class Panel final : public Ui::RpWidget {
+public:
+	Panel(QWidget *parent, not_null<Data::Session*> session);
+
+	// Starts over with the profile of the chat that is open.
+	void showConversation(const QString &id);
+
+	[[nodiscard]] rpl::producer<> closeRequests() const;
+	// "Message" on someone's profile.
+	[[nodiscard]] rpl::producer<QString> chatRequests() const;
+	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+
+private:
+	struct Page {
+		QString conversationId;
+		std::optional<Data::MediaKind> media;
+	};
+
+	void push(Page page);
+	void back();
+	void showPage();
+	void updateGeometry();
+
+	const not_null<Data::Session*> _session;
+	QString _chatId;
+	std::vector<Page> _stack;
+
+	not_null<Ui::RpWidget*> _topBar;
+	not_null<Ui::IconButton*> _back;
+	not_null<Ui::IconButton*> _close;
+	not_null<Ui::FlatLabel*> _title;
+	not_null<Ui::ScrollArea*> _scroll;
+	Ui::RpWidget *_content = nullptr;
+
+	rpl::event_stream<> _closeRequests;
+	rpl::event_stream<QString> _chatRequests;
+	rpl::event_stream<Data::Attachment> _mediaOpenRequests;
+
+};
+
+} // namespace Info

@@ -80,6 +80,10 @@ public:
 	void loadReceipts(int64 messageId);
 	// Replaces our reaction to a message; an empty emoji takes it back.
 	void react(int64 messageId, const QString &emoji);
+	void loadInfo(const QString &conversationId);
+	void loadMedia(const QString &conversationId, Data::MediaKind kind);
+	// Only on this computer; 0 unmutes.
+	void setMutedUntil(const QString &conversationId, uint64 until);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -90,6 +94,9 @@ public:
 	[[nodiscard]] rpl::producer<Data::MessageRemoved> messageRemoved() const;
 	[[nodiscard]] auto receiptsLoaded() const
 		-> rpl::producer<Data::MessageReceipts>;
+	[[nodiscard]] auto infoLoaded() const
+		-> rpl::producer<Data::ConversationInfo>;
+	[[nodiscard]] rpl::producer<Data::SharedMedia> mediaLoaded() const;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -116,6 +123,8 @@ private:
 	rpl::event_stream<Data::Message> _messageUpdated;
 	rpl::event_stream<Data::MessageRemoved> _messageRemoved;
 	rpl::event_stream<Data::MessageReceipts> _receiptsLoaded;
+	rpl::event_stream<Data::ConversationInfo> _infoLoaded;
+	rpl::event_stream<Data::SharedMedia> _mediaLoaded;
 	rpl::event_stream<QString> _errors;
 
 };

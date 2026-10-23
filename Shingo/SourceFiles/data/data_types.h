@@ -33,6 +33,7 @@ struct Conversation {
 	int members = 0;
 	bool left = false;
 	bool muted = false;
+	uint64 mutedUntil = 0;
 };
 
 enum class AttachmentKind {
@@ -69,6 +70,19 @@ struct Attachment {
 		return (kind == AttachmentKind::Image)
 			|| (kind == AttachmentKind::Gif)
 			|| (kind == AttachmentKind::Sticker);
+	}
+	// Photos we draw ourselves; the rest open in another app.
+	[[nodiscard]] bool shownInline() const {
+		switch (kind) {
+		case AttachmentKind::Image:
+		case AttachmentKind::Sticker:
+			return true;
+		case AttachmentKind::Gif:
+			// Signal sends most GIFs as MP4 video, which we can't show yet.
+			return contentType.startsWith(u"image/"_q);
+		default:
+			return false;
+		}
 	}
 	[[nodiscard]] bool loading() const {
 		return (state == AttachmentState::Queued)
@@ -133,6 +147,48 @@ struct MessageReceipts {
 struct MessageRemoved {
 	QString conversationId;
 	int64 messageId = 0;
+};
+
+struct GroupMember {
+	QString id;
+	bool admin = false;
+
+	friend bool operator==(const GroupMember &, const GroupMember &) = default;
+};
+
+// What the chat info panel shows besides the conversation itself.
+struct ConversationInfo {
+	QString conversationId;
+	QString about;
+	QString description;
+	std::vector<GroupMember> members;
+	int photos = 0;
+	int videos = 0;
+	int files = 0;
+	int voice = 0;
+
+	friend bool operator==(
+		const ConversationInfo &,
+		const ConversationInfo &) = default;
+};
+
+enum class MediaKind {
+	Photos,
+	Videos, // And GIFs.
+	Files, // And music.
+	Voice,
+};
+
+struct MediaItem {
+	int64 messageId = 0;
+	uint64 sentAt = 0;
+	Attachment attachment;
+};
+
+struct SharedMedia {
+	QString conversationId;
+	MediaKind kind = MediaKind::Photos;
+	std::vector<MediaItem> items;
 };
 
 struct MessagesSlice {

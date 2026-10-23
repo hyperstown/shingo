@@ -22,6 +22,10 @@ void SetNotificationSoundSetting(bool enabled);
 [[nodiscard]] bool CloseToTraySetting();
 void SetCloseToTraySetting(bool enabled);
 
+// The chat info column is open next to the chat.
+[[nodiscard]] bool InfoPanelSetting();
+void SetInfoPanelSetting(bool shown);
+
 // Fires whenever one of the settings above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 

@@ -97,6 +97,50 @@ namespace {
 		.members = int(map[u"members"_q].toInteger()),
 		.left = map[u"left"_q].toBool(),
 		.muted = map[u"muted"_q].toBool(),
+		.mutedUntil = uint64(map[u"muted_until"_q].toInteger()),
+	};
+}
+
+[[nodiscard]] QString SerializeMediaKind(Data::MediaKind kind) {
+	using Kind = Data::MediaKind;
+	switch (kind) {
+	case Kind::Photos: return u"photos"_q;
+	case Kind::Videos: return u"videos"_q;
+	case Kind::Files: return u"files"_q;
+	case Kind::Voice: return u"voice"_q;
+	}
+	Unexpected("Media kind in SerializeMediaKind.");
+}
+
+[[nodiscard]] Data::MediaKind ParseMediaKind(const QString &kind) {
+	using Kind = Data::MediaKind;
+	return (kind == u"photos"_q)
+		? Kind::Photos
+		: (kind == u"videos"_q)
+		? Kind::Videos
+		: (kind == u"voice"_q)
+		? Kind::Voice
+		: Kind::Files;
+}
+
+[[nodiscard]] Data::ConversationInfo ParseInfo(const QCborMap &map) {
+	auto members = std::vector<Data::GroupMember>();
+	for (const auto &item : map[u"members"_q].toArray()) {
+		const auto member = item.toMap();
+		members.push_back({
+			.id = member[u"id"_q].toString(),
+			.admin = member[u"admin"_q].toBool(),
+		});
+	}
+	return {
+		.conversationId = map[u"conversation_id"_q].toString(),
+		.about = map[u"about"_q].toString(),
+		.description = map[u"description"_q].toString(),
+		.members = std::move(members),
+		.photos = int(map[u"photos"_q].toInteger()),
+		.videos = int(map[u"videos"_q].toInteger()),
+		.files = int(map[u"files"_q].toInteger()),
+		.voice = int(map[u"voice"_q].toInteger()),
 	};
 }
 
@@ -278,6 +322,23 @@ void Service::handleEvent(const QCborMap &event) {
 			.messageId = event[u"message_id"_q].toInteger(),
 			.receipts = std::move(receipts),
 		});
+	} else if (type == u"info"_q) {
+		_infoLoaded.fire(ParseInfo(event[u"info"_q].toMap()));
+	} else if (type == u"media"_q) {
+		auto items = std::vector<Data::MediaItem>();
+		for (const auto &item : event[u"items"_q].toArray()) {
+			const auto map = item.toMap();
+			items.push_back({
+				.messageId = map[u"message_id"_q].toInteger(),
+				.sentAt = uint64(map[u"sent_at"_q].toInteger()),
+				.attachment = ParseAttachment(map[u"attachment"_q].toMap()),
+			});
+		}
+		_mediaLoaded.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.kind = ParseMediaKind(event[u"kind"_q].toString()),
+			.items = std::move(items),
+		});
 	} else if (type == u"error"_q) {
 		_errors.fire(event[u"message"_q].toString());
 	} else if (type == u"send_failed"_q) {
@@ -446,6 +507,29 @@ void Service::loadReceipts(int64 messageId) {
 	});
 }
 
+void Service::loadInfo(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"load_info"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::loadMedia(const QString &conversationId, Data::MediaKind kind) {
+	send(QCborMap{
+		{ u"type"_q, u"load_media"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"kind"_q, SerializeMediaKind(kind) },
+	});
+}
+
+void Service::setMutedUntil(const QString &conversationId, uint64 until) {
+	send(QCborMap{
+		{ u"type"_q, u"set_muted"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"until"_q, qint64(until) },
+	});
+}
+
 void Service::editMessage(int64 messageId, const QString &body) {
 	send(QCborMap{
 		{ u"type"_q, u"edit_message"_q },
@@ -488,6 +572,14 @@ rpl::producer<Data::MessageRemoved> Service::messageRemoved() const {
 
 rpl::producer<Data::MessageReceipts> Service::receiptsLoaded() const {
 	return _receiptsLoaded.events();
+}
+
+rpl::producer<Data::ConversationInfo> Service::infoLoaded() const {
+	return _infoLoaded.events();
+}
+
+rpl::producer<Data::SharedMedia> Service::mediaLoaded() const {
+	return _mediaLoaded.events();
 }
 
 rpl::producer<QString> Service::errors() const {

@@ -68,6 +68,14 @@ void SetCloseToTraySetting(bool enabled) {
 	Set(u"close_to_tray"_q, enabled);
 }
 
+bool InfoPanelSetting() {
+	return Get(u"info_panel"_q, false);
+}
+
+void SetInfoPanelSetting(bool shown) {
+	Set(u"info_panel"_q, shown);
+}
+
 rpl::producer<> SettingsChanges() {
 	return Changes().events();
 }

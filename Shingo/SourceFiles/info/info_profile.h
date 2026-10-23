@@ -1,0 +1,54 @@
+// This file is part of Shingo, a native Signal client.
+#pragma once
+
+#include "base/unique_qptr.h"
+#include "data/data_types.h"
+#include "ui/wrap/vertical_layout.h"
+
+namespace Data {
+class Session;
+} // namespace Data
+
+namespace Ui {
+class PopupMenu;
+} // namespace Ui
+
+namespace Info {
+
+// A chat's profile: the cover with its actions, then the contact's or the
+// group's details, shared media and members.
+class ProfileWidget final : public Ui::VerticalLayout {
+public:
+	// `chatOpen` tells whether this chat is the one open next to the panel.
+	ProfileWidget(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		const QString &conversationId,
+		bool chatOpen);
+	~ProfileWidget();
+
+	[[nodiscard]] rpl::producer<Data::MediaKind> mediaRequests() const;
+	[[nodiscard]] rpl::producer<QString> memberRequests() const;
+	[[nodiscard]] rpl::producer<QString> chatRequests() const;
+
+private:
+	void setupCover(bool chatOpen);
+	void refresh();
+	void addDetails();
+	void addMedia();
+	void addMembers();
+	void showMuteMenu();
+
+	const not_null<Data::Session*> _session;
+	const QString _id;
+	Data::ConversationInfo _info;
+	not_null<Ui::VerticalLayout*> _sections;
+	base::unique_qptr<Ui::PopupMenu> _menu;
+
+	rpl::event_stream<Data::MediaKind> _mediaRequests;
+	rpl::event_stream<QString> _memberRequests;
+	rpl::event_stream<QString> _chatRequests;
+
+};
+
+} // namespace Info

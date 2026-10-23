@@ -32,6 +32,11 @@ public:
 	void showConversation(const QString &id);
 	[[nodiscard]] const QString &conversationId() const;
 
+	// The chat header and its info button toggle the info column.
+	[[nodiscard]] rpl::producer<> infoToggleRequests() const;
+	void setInfoShown(bool shown);
+	void showMedia(const Data::Attachment &attachment);
+
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void dragEnterEvent(QDragEnterEvent *e) override;
@@ -55,7 +60,6 @@ private:
 	void chooseFiles();
 	void sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare);
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
-	void showMedia(const Data::Attachment &attachment);
 	void markRead();
 	void markReadIfActive();
 	void paintEmpty(QPainter &p);
@@ -68,6 +72,8 @@ private:
 	not_null<Ui::RpWidget*> _topBar;
 	not_null<Ui::FlatLabel*> _title;
 	not_null<Ui::FlatLabel*> _status;
+	not_null<Ui::IconButton*> _infoToggle;
+	rpl::event_stream<> _infoToggleRequests;
 	not_null<Ui::ScrollArea*> _scroll;
 	ListWidget *_list = nullptr;
 	not_null<Ui::RpWidget*> _composer;

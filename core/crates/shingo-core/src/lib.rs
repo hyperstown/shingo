@@ -11,6 +11,7 @@ mod crypto;
 mod encoding;
 mod groups;
 mod https;
+mod info;
 mod messages;
 mod net;
 mod outgoing;
@@ -105,6 +106,21 @@ pub enum Command {
         message_id: i64,
         emoji: Option<String>,
     },
+    /// What the chat info panel shows, answered with `Info`.
+    LoadInfo {
+        conversation_id: String,
+    },
+    /// Answered with `Media`.
+    LoadMedia {
+        conversation_id: String,
+        kind: info::MediaKind,
+    },
+    /// No notifications until `until` (milliseconds), 0 to unmute. Only
+    /// on this computer: the storage service is read only for us.
+    SetMuted {
+        conversation_id: String,
+        until: u64,
+    },
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -174,6 +190,12 @@ pub enum Event {
     /// Deleted for us, gone without a trace.
     MessageRemoved { conversation_id: String, message_id: i64 },
     Receipts { message_id: i64, receipts: Vec<messages::Receipt> },
+    Info { info: info::ConversationInfo },
+    Media {
+        conversation_id: String,
+        kind: info::MediaKind,
+        items: Vec<info::MediaItem>,
+    },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
@@ -391,17 +413,12 @@ impl Shared {
                     }
                     Err(error) => {
                         log::info!("no profile: {error}");
-                        profiles::Profile {
-                            name: None,
-                            avatar: None,
-                        }
+                        profiles::Profile::default()
                     }
                 };
                 self.update_profile_avatar(&id, profile.avatar.as_deref(), &key)
                     .await;
-                let saved =
-                    self.store
-                        .set_profile_name(&id, profile.name.as_deref(), &key, now_millis());
+                let saved = self.store.set_profile(&id, &profile, &key, now_millis());
                 if let Err(error) = saved {
                     log::error!("database error: {error}");
                 }
@@ -1406,6 +1423,40 @@ impl Core {
                             receipts,
                         }
                     });
+                });
+            }
+            Command::LoadInfo { conversation_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    shared.push_result(shared.store.conversation_info(&conversation_id), |info| {
+                        Event::Info { info }
+                    });
+                });
+            }
+            Command::LoadMedia {
+                conversation_id,
+                kind,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    let items = shared.store.shared_media(&conversation_id, kind);
+                    shared.push_result(items, |items| Event::Media {
+                        conversation_id,
+                        kind,
+                        items,
+                    });
+                });
+            }
+            Command::SetMuted {
+                conversation_id,
+                until,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    match shared.store.set_muted_until(&conversation_id, until) {
+                        Ok(()) => shared.push_conversation(&conversation_id),
+                        Err(error) => log::error!("database error: {error}"),
+                    }
                 });
             }
             Command::EditMessage { message_id, body } => {

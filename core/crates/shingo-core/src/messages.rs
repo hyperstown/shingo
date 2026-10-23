@@ -78,8 +78,9 @@ pub struct Conversation {
     pub members: u32,
     /// Groups we were removed from or left.
     pub left: bool,
-    /// Muted on the phone: no notifications.
+    /// No notifications until `muted_until` (milliseconds).
     pub muted: bool,
+    pub muted_until: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -246,11 +247,11 @@ impl AttachmentKind {
         }
     }
 
-    fn column(self) -> i64 {
+    pub(crate) fn column(self) -> i64 {
         Self::ALL.iter().position(|kind| *kind == self).unwrap_or_default() as i64
     }
 
-    fn from_column(value: i64) -> Self {
+    pub(crate) fn from_column(value: i64) -> Self {
         usize::try_from(value)
             .ok()
             .and_then(|index| Self::ALL.get(index).copied())
@@ -403,7 +404,7 @@ impl Store {
         Ok(())
     }
 
-    /// Muted on the phone until `until` (milliseconds), 0 for not muted.
+    /// Muted until `until` (milliseconds), 0 for not muted.
     pub fn set_muted_until(&self, id: &str, until: u64) -> Result<()> {
         self.connection().execute(
             "UPDATE conversations SET muted_until = ?2 WHERE id = ?1",
@@ -463,18 +464,26 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    pub fn set_profile_name(
+    pub fn set_profile(
         &self,
         id: &str,
-        name: Option<&str>,
+        profile: &crate::profiles::Profile,
         fetched_with: &[u8],
         fetched_at: u64,
     ) -> Result<()> {
         self.connection().execute(
             "UPDATE conversations
-             SET profile_name = ?2, profile_fetched_key = ?3, profile_fetched_at = ?4
+             SET profile_name = ?2, about = ?3, about_emoji = ?4,
+                profile_fetched_key = ?5, profile_fetched_at = ?6
              WHERE id = ?1",
-            params![id, name, fetched_with, fetched_at as i64],
+            params![
+                id,
+                profile.name,
+                profile.about,
+                profile.about_emoji,
+                fetched_with,
+                fetched_at as i64
+            ],
         )?;
         Ok(())
     }
@@ -937,27 +946,34 @@ impl Store {
         connection: &rusqlite::Connection,
         message_id: i64,
     ) -> Result<Vec<Attachment>> {
-        let mut statement = connection.prepare_cached(
-            "SELECT id, kind, content_type, file_name, size, width, height, blur_hash, file, state
-             FROM attachments WHERE message_id = ?1 ORDER BY position",
-        )?;
-        let rows = statement.query_map([message_id], |row| {
-            Ok(Attachment {
-                id: row.get(0)?,
-                kind: AttachmentKind::from_column(row.get(1)?),
-                content_type: row.get(2)?,
-                file_name: row.get(3)?,
-                size: row.get::<_, i64>(4)? as u64,
-                width: row.get(5)?,
-                height: row.get(6)?,
-                blur_hash: row.get(7)?,
-                path: row
-                    .get::<_, Option<String>>(8)?
-                    .map(|file| self.file_path(&file).to_string_lossy().into_owned()),
-                state: AttachmentState::from_column(row.get(9)?),
-            })
-        })?;
+        let mut statement = connection.prepare_cached(&format!(
+            "SELECT {ATTACHMENT_COLUMNS} FROM attachments a
+             WHERE a.message_id = ?1 ORDER BY a.position"
+        ))?;
+        let rows = statement.query_map([message_id], |row| self.attachment_from_row(row, 0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Reads `ATTACHMENT_COLUMNS`, starting at column `first`.
+    pub(crate) fn attachment_from_row(
+        &self,
+        row: &rusqlite::Row<'_>,
+        first: usize,
+    ) -> rusqlite::Result<Attachment> {
+        Ok(Attachment {
+            id: row.get(first)?,
+            kind: AttachmentKind::from_column(row.get(first + 1)?),
+            content_type: row.get(first + 2)?,
+            file_name: row.get(first + 3)?,
+            size: row.get::<_, i64>(first + 4)? as u64,
+            width: row.get(first + 5)?,
+            height: row.get(first + 6)?,
+            blur_hash: row.get(first + 7)?,
+            path: row
+                .get::<_, Option<String>>(first + 8)?
+                .map(|file| self.file_path(&file).to_string_lossy().into_owned()),
+            state: AttachmentState::from_column(row.get(first + 9)?),
+        })
     }
 
     /// Who got and read one of our messages.
@@ -1264,6 +1280,10 @@ impl ConversationRow {
     }
 }
 
+/// The columns `Store::attachment_from_row` reads, from `attachments a`.
+pub(crate) const ATTACHMENT_COLUMNS: &str =
+    "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file, a.state";
+
 /// What a message deleted for everyone shows in the chat list.
 const DELETED_NOTICE: &str = "This message was deleted.";
 
@@ -1292,6 +1312,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             members: row.get(11)?,
             left: row.get::<_, Option<bool>>(12)? == Some(false),
             muted: row.get::<_, i64>(16)? as u64 > now_millis(),
+            muted_until: row.get::<_, i64>(16)? as u64,
             id,
         },
         avatar: row.get(5)?,

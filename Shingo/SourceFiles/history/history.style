@@ -15,6 +15,20 @@ historyTopBarStatus: FlatLabel(defaultFlatLabel) {
 }
 historyTopBarStatusTop: 28px;
 historyTopBarTitleTop: 8px;
+historyTopBarInfo: IconButton {
+	width: 40px;
+	height: historyTopBarHeight;
+
+	icon: icon {{ "top_bar_profile", menuIconFg }};
+	iconOver: icon {{ "top_bar_profile", menuIconFgOver }};
+	iconPosition: point(4px, 11px);
+
+	rippleAreaPosition: point(0px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
+historyTopBarInfoRight: 8px;
 
 msgTextStyle: TextStyle(defaultTextStyle) {
 	font: font(fsize);

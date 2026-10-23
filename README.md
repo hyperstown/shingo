@@ -34,6 +34,11 @@ Early. Implemented so far:
   Plasma, and chats you muted on your phone staying quiet
 - A tray icon and taskbar badge with the unread count; closing the window
   keeps Shingo running in the tray (Settings in the side menu)
+- A chat info column like Telegram's (click the chat header): the
+  contact's number and About line or the group's description, shared
+  photos, videos, files and voice messages, group members with their
+  profiles, and muting (on this computer only; mutes from the phone
+  apply too)
 - A Telegram-style chat list and conversation view, the side menu with
   your profile, and Night mode (Telegram's Night theme)
 

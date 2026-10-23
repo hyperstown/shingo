@@ -20,6 +20,7 @@ include(cmake/shingo_core.cmake)
 set(style_files
     dialogs/dialogs.style
     history/history.style
+    info/info.style
     media/media.style
     window/window.style
     shingo.style
@@ -60,6 +61,12 @@ PRIVATE
     history/history_seen_action.h
     history/history_widget.cpp
     history/history_widget.h
+    info/info_media.cpp
+    info/info_media.h
+    info/info_panel.cpp
+    info/info_panel.h
+    info/info_profile.cpp
+    info/info_profile.h
     intro/intro_link.cpp
     intro/intro_link.h
     media/media_prepare.cpp
@@ -68,6 +75,8 @@ PRIVATE
     media/media_viewer.h
     ui/blurhash.cpp
     ui/blurhash.h
+    ui/button_icon.cpp
+    ui/button_icon.h
     ui/format.cpp
     ui/format.h
     ui/logo.cpp

@@ -1,6 +1,7 @@
-//! Profile names. Signal profiles are encrypted with the owner's profile
-//! key, which people share by including it in their messages.
-//! Mirrors `decryptProfileName` in Signal-Desktop's `ts/Crypto.node.ts`.
+//! Profile names and About lines. Signal profiles are encrypted with the
+//! owner's profile key, which people share by including it in their
+//! messages. Mirrors `decryptProfileName` in Signal-Desktop's
+//! `ts/Crypto.node.ts` and `doGetProfile` in `ts/services/profiles.preload.ts`.
 
 use std::time::Duration;
 
@@ -55,16 +56,30 @@ pub fn decrypt_name(encrypted: &str, profile_key: &[u8]) -> Option<String> {
     })
 }
 
+/// A padded text field, like the About line; `None` when empty.
+pub fn decrypt_text(encrypted: &str, profile_key: &[u8]) -> Option<String> {
+    let padded = decrypt_field(&crate::encoding::decode_base64(encrypted)?, profile_key)?;
+    let end = padded.iter().rposition(|&byte| byte != 0)? + 1;
+    let text = String::from_utf8_lossy(&padded[..end]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ProfileResponse {
     name: Option<String>,
     avatar: Option<String>,
+    about: Option<String>,
+    about_emoji: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Profile {
     pub name: Option<String>,
     /// Path of the encrypted avatar on CDN 0.
     pub avatar: Option<String>,
+    pub about: Option<String>,
+    pub about_emoji: Option<String>,
 }
 
 pub async fn fetch(
@@ -101,6 +116,14 @@ pub async fn fetch(
             .and_then(|name| decrypt_name(name, profile_key))
             .filter(|name| !name.trim().is_empty()),
         avatar: profile.avatar.filter(|path| !path.is_empty()),
+        about: profile
+            .about
+            .as_deref()
+            .and_then(|about| decrypt_text(about, profile_key)),
+        about_emoji: profile
+            .about_emoji
+            .as_deref()
+            .and_then(|emoji| decrypt_text(emoji, profile_key)),
     })
 }
 
@@ -143,5 +166,17 @@ mod tests {
         assert_eq!(decrypt_name(&encrypt(&given_only, &key), &key).unwrap(), "Bob");
 
         assert_eq!(decrypt_name(&encrypt(&padded, &key), &[4u8; 32]), None);
+    }
+
+    #[test]
+    fn about_decrypts_without_padding() {
+        let key = [3u8; 32];
+        let mut padded = "Out for lunch 🍕".as_bytes().to_vec();
+        padded.resize(128, 0);
+        assert_eq!(
+            decrypt_text(&encrypt(&padded, &key), &key).unwrap(),
+            "Out for lunch 🍕"
+        );
+        assert_eq!(decrypt_text(&encrypt(&[0; 128], &key), &key), None);
     }
 }
