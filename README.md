@@ -30,6 +30,10 @@ Early. Implemented so far:
 - Delivery and read status of the messages you send, read receipts for
   messages you read (if your account sends them), and read state synced
   with your phone both ways
+- Desktop notifications with Signal's sound, inline replies on KDE
+  Plasma, and chats you muted on your phone staying quiet
+- A tray icon and taskbar badge with the unread count; closing the window
+  keeps Shingo running in the tray (Settings in the side menu)
 - A Telegram-style chat list and conversation view, the side menu with
   your profile, and Night mode (Telegram's Night theme)
 

@@ -78,6 +78,8 @@ pub struct Conversation {
     pub members: u32,
     /// Groups we were removed from or left.
     pub left: bool,
+    /// Muted on the phone: no notifications.
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -158,6 +160,13 @@ pub struct StoredMessage {
 }
 
 const KIND_GROUP_CHANGE: i64 = 1;
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
+}
 
 pub struct NewMessage<'a> {
     pub conversation_id: &'a str,
@@ -390,6 +399,15 @@ impl Store {
         self.connection().execute(
             "UPDATE conversations SET title = ?2 WHERE id = ?1",
             params![id, title],
+        )?;
+        Ok(())
+    }
+
+    /// Muted on the phone until `until` (milliseconds), 0 for not muted.
+    pub fn set_muted_until(&self, id: &str, until: u64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET muted_until = ?2 WHERE id = ?1",
+            params![id, until.min(i64::MAX as u64) as i64],
         )?;
         Ok(())
     }
@@ -1213,7 +1231,8 @@ const CONVERSATION_QUERY: &str = concat!(
         g.is_member,
         (SELECT a.kind FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
         (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
-        m.deleted
+        m.deleted,
+        c.muted_until
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1272,6 +1291,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             preview_author: row.get(8)?,
             members: row.get(11)?,
             left: row.get::<_, Option<bool>>(12)? == Some(false),
+            muted: row.get::<_, i64>(16)? as u64 > now_millis(),
             id,
         },
         avatar: row.get(5)?,

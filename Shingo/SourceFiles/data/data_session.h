@@ -27,6 +27,9 @@ public:
 	// conversation has none.
 	[[nodiscard]] QImage userpic(const QString &id, int size) const;
 
+	// Unread messages in chats that aren't muted.
+	[[nodiscard]] rpl::producer<int> unreadCountValue() const;
+
 	[[nodiscard]] rpl::producer<> conversationsChanged() const;
 	[[nodiscard]] rpl::producer<Conversation> conversationUpdated() const;
 
@@ -45,6 +48,7 @@ private:
 	std::vector<Conversation> _conversations;
 	base::flat_map<QString, int> _indices;
 	mutable base::flat_map<QString, Photo> _photos;
+	rpl::variable<int> _unreadCount = 0;
 	rpl::event_stream<> _conversationsChanged;
 	rpl::event_stream<Conversation> _conversationUpdated;
 	rpl::lifetime _lifetime;

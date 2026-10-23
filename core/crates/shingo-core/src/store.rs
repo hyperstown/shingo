@@ -207,6 +207,8 @@ const MIGRATIONS: &[&str] = &[
         sent_at INTEGER NOT NULL,
         PRIMARY KEY (message_id, reactor)
     );",
+    // 11: chats muted on the phone, until a time in milliseconds.
+    "ALTER TABLE conversations ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

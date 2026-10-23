@@ -96,6 +96,7 @@ namespace {
 		.previewAuthor = map[u"preview_author"_q].toString(),
 		.members = int(map[u"members"_q].toInteger()),
 		.left = map[u"left"_q].toBool(),
+		.muted = map[u"muted"_q].toBool(),
 	};
 }
 

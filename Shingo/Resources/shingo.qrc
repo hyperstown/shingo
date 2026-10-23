@@ -2,5 +2,6 @@
   <qresource prefix="/gui">
     <file>night.tdesktop-palette</file>
     <file>art/shingo.svg</file>
+    <file>sounds/notification.ogg</file>
   </qresource>
 </RCC>

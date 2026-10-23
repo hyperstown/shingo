@@ -7,4 +7,22 @@ namespace Core {
 [[nodiscard]] bool NightModeSetting();
 void SetNightModeSetting(bool enabled);
 
+[[nodiscard]] bool NotificationsSetting();
+void SetNotificationsSetting(bool enabled);
+
+// Whether notifications show who wrote and what, or just that something
+// arrived.
+[[nodiscard]] bool NotificationPreviewSetting();
+void SetNotificationPreviewSetting(bool enabled);
+
+[[nodiscard]] bool NotificationSoundSetting();
+void SetNotificationSoundSetting(bool enabled);
+
+// Closing the window keeps Shingo running in the tray.
+[[nodiscard]] bool CloseToTraySetting();
+void SetCloseToTraySetting(bool enabled);
+
+// Fires whenever one of the settings above changes.
+[[nodiscard]] rpl::producer<> SettingsChanges();
+
 } // namespace Core

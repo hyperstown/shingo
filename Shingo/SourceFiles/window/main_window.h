@@ -16,6 +16,8 @@ class LayerStackWidget;
 
 namespace Window {
 
+class Tray;
+
 class MainWindow final : public Ui::RpWindow {
 public:
 	explicit MainWindow(not_null<Core::Service*> service);
@@ -24,7 +26,14 @@ public:
 	void showMainMenu();
 	void showBox(object_ptr<Ui::BoxContent> box);
 
+protected:
+	void closeEvent(QCloseEvent *e) override;
+
 private:
+	void showSettings();
+	void setUnreadCount(int count);
+	void quit();
+
 	void showContent(object_ptr<Ui::RpWidget> content);
 	void ensureLayerCreated();
 	void destroyLayer();
@@ -32,6 +41,8 @@ private:
 	const not_null<Core::Service*> _service;
 	object_ptr<Ui::RpWidget> _content = { nullptr };
 	base::unique_qptr<Ui::LayerStackWidget> _layer;
+	std::unique_ptr<Tray> _tray;
+	bool _quitting = false;
 
 };
 

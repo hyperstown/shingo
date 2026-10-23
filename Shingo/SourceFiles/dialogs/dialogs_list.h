@@ -37,6 +37,7 @@ private:
 		Ui::Text::String preview;
 		QString date;
 		int unread = 0;
+		bool muted = false;
 	};
 
 	void rebuild();

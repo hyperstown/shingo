@@ -15,7 +15,17 @@ namespace Ui {
 class BoxContent;
 } // namespace Ui
 
+namespace Dialogs {
+class Widget;
+} // namespace Dialogs
+
+namespace History {
+class Widget;
+} // namespace History
+
 namespace Window {
+
+class Notifications;
 
 // Chat list on the left, the open conversation on the right.
 class SessionWidget final : public Ui::RpWidget {
@@ -27,9 +37,14 @@ public:
 	~SessionWidget();
 
 	[[nodiscard]] rpl::producer<> mainMenuRequests() const;
+	[[nodiscard]] rpl::producer<int> unreadCountValue() const;
+	void showConversation(const QString &id);
 
 private:
 	const std::unique_ptr<Data::Session> _session;
+	not_null<Dialogs::Widget*> _dialogs;
+	not_null<History::Widget*> _history;
+	std::unique_ptr<Notifications> _notifications;
 	rpl::event_stream<> _mainMenuRequests;
 
 };

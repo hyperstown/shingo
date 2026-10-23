@@ -32,6 +32,7 @@ struct Conversation {
 	QString previewAuthor;
 	int members = 0;
 	bool left = false;
+	bool muted = false;
 };
 
 enum class AttachmentKind {

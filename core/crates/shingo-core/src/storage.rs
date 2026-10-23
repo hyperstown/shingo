@@ -26,11 +26,13 @@ use crate::messages::ConversationKind;
 use crate::proto::{self, manifest_record, storage_record};
 use crate::store::{Store, StoreError};
 
-/// The manifest version we last read everything from. Renamed from
-/// "storage_version" when we started reading the account record, so that
-/// existing installs read all records once more.
+/// The manifest version we last read everything from.
 const VERSION_ITEM: &str = "storage_manifest_version";
 const OLD_VERSION_ITEM: &str = "storage_version";
+/// What we take from records: when this grows, everything is read again
+/// once. 1: contacts, groups and the read receipt setting. 2: mutes.
+const RECORDS_ITEM: &str = "storage_records_version";
+const RECORDS_VERSION: u32 = 2;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_READ_KEYS: usize = 1000;
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
@@ -140,7 +142,12 @@ pub async fn sync(
 ) -> Result<Synced> {
     let storage_key = storage_key(account)?;
     let auth = credentials(chat).await?;
-    let known: Option<u64> = store.item(VERSION_ITEM)?;
+    let records: Option<u32> = store.item(RECORDS_ITEM)?;
+    let known: Option<u64> = if records == Some(RECORDS_VERSION) {
+        store.item(VERSION_ITEM)?
+    } else {
+        None
+    };
     let path = match known {
         Some(version) => format!("/v1/storage/manifest/version/{version}"),
         None => "/v1/storage/manifest".to_owned(),
@@ -225,6 +232,7 @@ pub async fn sync(
         }
     }
     store.put_item(VERSION_ITEM, &manifest.version)?;
+    store.put_item(RECORDS_ITEM, &RECORDS_VERSION)?;
     store.remove_item(OLD_VERSION_ITEM)?;
     Ok(synced)
 }
@@ -259,6 +267,7 @@ fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> 
         .or_else(|| join_name(&contact.system_given_name, &contact.system_family_name))
         .or_else(|| join_name(&contact.system_nickname, ""));
     store.set_contact_name(&id, contact_name.as_deref())?;
+    store.set_muted_until(&id, contact.muted_until_timestamp)?;
     if let Some(profile_name) = join_name(&contact.given_name, &contact.family_name) {
         store.set_profile_name_if_unknown(&id, &profile_name)?;
     }
@@ -269,11 +278,9 @@ fn apply_group(store: &Store, group: &proto::GroupV2Record) -> Result<bool> {
     let Some(secret) = crate::groups::secret_params(&group.master_key) else {
         return Ok(false);
     };
-    store.ensure_group(
-        &crate::groups::conversation_id(&secret),
-        &group.master_key,
-        0,
-    )?;
+    let id = crate::groups::conversation_id(&secret);
+    store.ensure_group(&id, &group.master_key, 0)?;
+    store.set_muted_until(&id, group.muted_until_timestamp)?;
     Ok(true)
 }
 
@@ -310,10 +317,14 @@ mod tests {
 
         let group = proto::GroupV2Record {
             master_key: vec![3; 32],
+            muted_until_timestamp: u64::MAX,
             ..Default::default()
         };
         assert!(apply_group(&store, &group).unwrap());
         assert_eq!(store.groups_to_fetch().unwrap().len(), 1);
+        let (id, _) = store.groups_to_fetch().unwrap().remove(0);
+        assert!(store.conversation(&id).unwrap().unwrap().muted);
+        assert!(!store.conversation(&aci.service_id_string()).unwrap().unwrap().muted);
 
         let identity = libsignal_protocol::IdentityKeyPair::generate(&mut rand::rng());
         let account = crate::account::tests::sample(&identity);

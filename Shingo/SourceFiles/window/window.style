@@ -36,6 +36,19 @@ mainMenuButton: SettingsButton(defaultSettingsButton) {
 	iconLeft: 21px;
 }
 mainMenuNightIcon: icon {{ "menu/night_mode", menuIconFg }};
+mainMenuSettingsIcon: icon {{ "menu/settings", menuIconFg }};
+
+settingsSectionTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowActiveTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: semiboldFont;
+	}
+}
+settingsSectionTitlePadding: margins(22px, 16px, 22px, 6px);
+settingsToggle: SettingsButton(defaultSettingsButton) {
+	padding: margins(22px, 10px, 22px, 8px);
+}
+settingsBottomSkip: 8px;
 
 mainMenuFooterLeft: 25px;
 mainMenuAppBottom: 38px;

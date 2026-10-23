@@ -80,8 +80,14 @@ PRIVATE
     window/session_widget.h
     window/window_main_menu.cpp
     window/window_main_menu.h
+    window/window_notifications.cpp
+    window/window_notifications.h
+    window/window_settings_box.cpp
+    window/window_settings_box.h
     window/window_theme.cpp
     window/window_theme.h
+    window/window_tray.cpp
+    window/window_tray.h
     main.cpp
     shingo_pch.h
 )

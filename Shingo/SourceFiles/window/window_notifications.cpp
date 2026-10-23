@@ -1,0 +1,357 @@
+// This file is part of Shingo, a native Signal client.
+#include "window/window_notifications.h"
+
+#include "base/invoke_queued.h"
+#include "core/core_service.h"
+#include "core/settings.h"
+#include "data/data_session.h"
+#include "media/media_prepare.h"
+#include "ui/logo.h"
+#include "ui/painter.h"
+#include "ui/userpic.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QProcess>
+#include <QtCore/QUrl>
+#include <QtDBus/QDBusConnection>
+#include <QtDBus/QDBusMessage>
+#include <QtDBus/QDBusPendingCallWatcher>
+#include <QtDBus/QDBusPendingReply>
+
+namespace Window {
+namespace {
+
+const auto kService = u"org.freedesktop.Notifications"_q;
+const auto kPath = u"/org/freedesktop/Notifications"_q;
+const auto kInterface = kService;
+
+// Messages arriving together, like when catching up, chime once.
+constexpr auto kSoundInterval = crl::time(2000);
+
+// The size images are rendered at for the notification server.
+constexpr auto kImageSize = 96;
+
+[[nodiscard]] QString AttachmentLabel(const Data::Attachment &attachment) {
+	using Kind = Data::AttachmentKind;
+	switch (attachment.kind) {
+	case Kind::Image: return u"Photo"_q;
+	case Kind::Gif: return u"GIF"_q;
+	case Kind::Sticker: return u"Sticker"_q;
+	case Kind::Video: return u"Video"_q;
+	case Kind::Voice: return u"Voice message"_q;
+	default: return attachment.fileName.isEmpty()
+		? u"File"_q
+		: attachment.fileName;
+	}
+}
+
+[[nodiscard]] QString MessageText(const Data::Message &message) {
+	if (!message.body.isEmpty()) {
+		return message.body;
+	} else if (!message.attachments.empty()) {
+		return AttachmentLabel(message.attachments.front());
+	}
+	return u"New message"_q;
+}
+
+// Notification servers need files, not resources.
+[[nodiscard]] QString ExtractResource(const QString &resource, const QString &name) {
+	QDir().mkpath(Media::TemporaryDir());
+	const auto path = Media::TemporaryDir() + name;
+	if (!QFile::exists(path)) {
+		QFile::copy(resource, path);
+	}
+	return path;
+}
+
+[[nodiscard]] QString SaveImage(const QImage &image, const QString &name) {
+	const auto dir = Media::TemporaryDir() + u"notifications/"_q;
+	QDir().mkpath(dir);
+	const auto path = dir + name + u".png"_q;
+	image.save(path, "PNG");
+	return path;
+}
+
+} // namespace
+
+Notifications::Notifications(
+	not_null<Data::Session*> session,
+	Fn<QString()> shown)
+: _session(session)
+, _shown(std::move(shown))
+, _soundPath(ExtractResource(
+	u":/gui/sounds/notification.ogg"_q,
+	u"notification.ogg"_q))
+, _iconPath(SaveImage(Ui::Logo(kImageSize), u"shingo"_q)) {
+	auto bus = QDBusConnection::sessionBus();
+	const auto connect = [&](const QString &name, const char *slot) {
+		bus.connect(kService, kPath, kInterface, name, this, slot);
+	};
+	connect(u"ActionInvoked"_q, SLOT(actionInvoked(uint,QString)));
+	connect(u"ActivationToken"_q, SLOT(activationToken(uint,QString)));
+	connect(u"NotificationReplied"_q, SLOT(notificationReplied(uint,QString)));
+	connect(u"NotificationClosed"_q, SLOT(notificationClosed(uint,uint)));
+
+	const auto capabilities = new QDBusPendingCallWatcher(
+		bus.asyncCall(QDBusMessage::createMethodCall(
+			kService,
+			kPath,
+			kInterface,
+			u"GetCapabilities"_q)),
+		this);
+	QObject::connect(
+		capabilities,
+		&QDBusPendingCallWatcher::finished,
+		this,
+		[=](QDBusPendingCallWatcher *watcher) {
+			watcher->deleteLater();
+			const auto reply = QDBusPendingReply<QStringList>(*watcher);
+			if (reply.isValid()) {
+				_capabilities = reply.value();
+			}
+		});
+
+	const auto service = _session->service();
+	service->messageAdded(
+	) | rpl::on_next([=](const Data::Message &message) {
+		// The chat's own update comes right after, with its name.
+		InvokeQueued(this, [=] { handle(message); });
+	}, _lifetime);
+
+	_session->conversationUpdated(
+	) | rpl::filter([=](const Data::Conversation &conversation) {
+		return !conversation.unread && _ids.contains(conversation.id);
+	}) | rpl::on_next([=](const Data::Conversation &conversation) {
+		close(conversation.id);
+	}, _lifetime);
+}
+
+Notifications::~Notifications() {
+	for (const auto &[conversationId, id] : _ids) {
+		auto call = QDBusMessage::createMethodCall(
+			kService,
+			kPath,
+			kInterface,
+			u"CloseNotification"_q);
+		call << id;
+		QDBusConnection::sessionBus().call(call, QDBus::NoBlock);
+	}
+}
+
+rpl::producer<QString> Notifications::activations() const {
+	return _activations.events();
+}
+
+void Notifications::handle(const Data::Message &message) {
+	if (message.outgoing || message.service || !Core::NotificationsSetting()) {
+		return;
+	}
+	const auto conversation = _session->conversation(message.conversationId);
+	if ((conversation && (conversation->muted || !conversation->unread))
+		|| _shown() == message.conversationId) {
+		return;
+	}
+	show(message.conversationId, message);
+}
+
+void Notifications::show(
+		const QString &conversationId,
+		const Data::Message &message) {
+	if (const auto i = _pending.find(conversationId); i != end(_pending)) {
+		i->second = message;
+		return;
+	}
+	const auto preview = Core::NotificationPreviewSetting();
+	const auto conversation = _session->conversation(conversationId);
+	const auto group = conversation && conversation->group;
+	const auto text = MessageText(message);
+	const auto summary = !preview
+		? u"Shingo"_q
+		: _session->name(conversationId);
+	auto body = !preview
+		? u"New message"_q
+		: group
+		? (_session->name(message.author) + u": "_q + text)
+		: text;
+	if (_capabilities.contains(u"body-markup"_q)) {
+		body = body.toHtmlEscaped();
+	}
+
+	auto actions = QStringList{
+		u"default"_q,
+		u"Open"_q,
+		u"mark-read"_q,
+		u"Mark as Read"_q,
+	};
+	if (_capabilities.contains(u"inline-reply"_q)) {
+		actions << u"inline-reply"_q << u"Reply"_q;
+	}
+	auto hints = QVariantMap{
+		{ u"desktop-entry"_q, u"shingo"_q },
+		{ u"category"_q, u"im.received"_q },
+		{ u"x-kde-reply-placeholder-text"_q, u"Reply…"_q },
+	};
+	if (preview) {
+		hints.insert(u"image-path"_q, imagePath(group
+			? conversationId
+			: message.author));
+	}
+	if (Core::NotificationSoundSetting() && takeSoundTurn()) {
+		if (_capabilities.contains(u"sound"_q)) {
+			hints.insert(u"sound-file"_q, _soundPath);
+		} else {
+			hints.insert(u"suppress-sound"_q, true);
+			playSoundOurselves();
+		}
+	} else {
+		hints.insert(u"suppress-sound"_q, true);
+	}
+
+	const auto i = _ids.find(conversationId);
+	auto call = QDBusMessage::createMethodCall(
+		kService,
+		kPath,
+		kInterface,
+		u"Notify"_q);
+	call << QCoreApplication::applicationName()
+		<< ((i != end(_ids)) ? i->second : uint(0))
+		<< QUrl::fromLocalFile(_iconPath).toString()
+		<< summary
+		<< body
+		<< actions
+		<< hints
+		<< int(-1);
+	_pending.emplace(conversationId, std::nullopt);
+	const auto watcher = new QDBusPendingCallWatcher(
+		QDBusConnection::sessionBus().asyncCall(call),
+		this);
+	QObject::connect(
+		watcher,
+		&QDBusPendingCallWatcher::finished,
+		this,
+		[=](QDBusPendingCallWatcher *watcher) {
+			watcher->deleteLater();
+			auto queued = std::optional<Data::Message>();
+			if (const auto i = _pending.find(conversationId)
+				; i != end(_pending)) {
+				queued = std::move(i->second);
+				_pending.erase(i);
+			}
+			const auto reply = QDBusPendingReply<uint>(*watcher);
+			if (reply.isValid()) {
+				_ids[conversationId] = reply.value();
+			}
+			if (queued) {
+				show(conversationId, *queued);
+			}
+		});
+}
+
+void Notifications::close(const QString &conversationId) {
+	const auto i = _ids.find(conversationId);
+	if (i == end(_ids)) {
+		return;
+	}
+	auto call = QDBusMessage::createMethodCall(
+		kService,
+		kPath,
+		kInterface,
+		u"CloseNotification"_q);
+	call << i->second;
+	QDBusConnection::sessionBus().asyncCall(call);
+	_ids.erase(i);
+}
+
+QString Notifications::imagePath(const QString &peerId) const {
+	const auto ratio = style::DevicePixelRatio();
+	auto image = QImage(
+		QSize(kImageSize, kImageSize) * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(ratio);
+	image.fill(Qt::transparent);
+	{
+		auto p = QPainter(&image);
+		const auto rect = QRect(0, 0, kImageSize, kImageSize);
+		if (_session->isSelf(peerId)) {
+			Ui::PaintNotesUserpic(p, rect);
+		} else {
+			Ui::PaintUserpic(
+				p,
+				rect,
+				_session->userpic(peerId, kImageSize),
+				peerId,
+				_session->name(peerId));
+		}
+	}
+	const auto name = QCryptographicHash::hash(
+		peerId.toUtf8(),
+		QCryptographicHash::Sha256).toHex().left(16);
+	return SaveImage(image, QString::fromLatin1(name));
+}
+
+bool Notifications::takeSoundTurn() {
+	const auto now = crl::now();
+	if (_lastSound && now - _lastSound < kSoundInterval) {
+		return false;
+	}
+	_lastSound = now;
+	return true;
+}
+
+void Notifications::playSoundOurselves() {
+	for (const auto &[program, arguments] : {
+		std::pair{ u"pw-play"_q, QStringList{ _soundPath } },
+		std::pair{ u"paplay"_q, QStringList{ _soundPath } },
+		std::pair{ u"canberra-gtk-play"_q, QStringList{ u"-f"_q, _soundPath } },
+	}) {
+		if (QProcess::startDetached(program, arguments)) {
+			return;
+		}
+	}
+}
+
+void Notifications::actionInvoked(uint id, const QString &action) {
+	const auto i = ranges::find(_ids, id, [](const auto &pair) {
+		return pair.second;
+	});
+	if (i == end(_ids)) {
+		return;
+	}
+	const auto conversationId = i->first;
+	if (action == u"default"_q) {
+		_activations.fire_copy(conversationId);
+	} else if (action == u"mark-read"_q) {
+		_session->service()->markRead(conversationId);
+	}
+}
+
+void Notifications::activationToken(uint id, const QString &token) {
+	// Lets Wayland compositors give our window focus for the click.
+	qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+}
+
+void Notifications::notificationReplied(uint id, const QString &text) {
+	const auto i = ranges::find(_ids, id, [](const auto &pair) {
+		return pair.second;
+	});
+	if (i == end(_ids) || text.trimmed().isEmpty()) {
+		return;
+	}
+	const auto service = _session->service();
+	service->sendText(i->first, text.trimmed());
+	service->markRead(i->first);
+}
+
+void Notifications::notificationClosed(uint id, uint reason) {
+	const auto i = ranges::find(_ids, id, [](const auto &pair) {
+		return pair.second;
+	});
+	if (i != end(_ids)) {
+		_ids.erase(i);
+	}
+}
+
+} // namespace Window

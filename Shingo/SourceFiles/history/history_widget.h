@@ -30,6 +30,7 @@ public:
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 	void showConversation(const QString &id);
+	[[nodiscard]] const QString &conversationId() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

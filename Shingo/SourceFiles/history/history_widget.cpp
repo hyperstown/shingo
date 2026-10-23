@@ -454,6 +454,10 @@ void Widget::dropEvent(QDropEvent *e) {
 	}
 }
 
+const QString &Widget::conversationId() const {
+	return _id;
+}
+
 void Widget::showConversation(const QString &id) {
 	cancelEditing();
 	cancelReplying();

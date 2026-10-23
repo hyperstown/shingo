@@ -57,6 +57,7 @@ void List::rebuild() {
 			.media = conversation.previewMedia,
 			.date = Ui::FormatDialogDate(conversation.lastActivity),
 			.unread = conversation.unread,
+			.muted = conversation.muted,
 		};
 		if (conversation.group && !conversation.previewAuthor.isEmpty()) {
 			const auto &author = conversation.previewAuthor;
@@ -183,7 +184,13 @@ void List::paintRow(
 		{
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
-			p.setBrush(active ? st::dialogsUnreadBgActive : st::dialogsUnreadBg);
+			p.setBrush(active
+				? (row.muted
+					? st::dialogsUnreadBgMutedActive
+					: st::dialogsUnreadBgActive)
+				: row.muted
+				? st::dialogsUnreadBgMuted
+				: st::dialogsUnreadBg);
 			p.drawRoundedRect(badge, height / 2., height / 2.);
 		}
 		p.setFont(st::dialogsUnreadFont);

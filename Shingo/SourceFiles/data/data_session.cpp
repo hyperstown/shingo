@@ -101,6 +101,10 @@ QImage Session::userpic(const QString &id, int size) const {
 	return circle;
 }
 
+rpl::producer<int> Session::unreadCountValue() const {
+	return _unreadCount.value();
+}
+
 rpl::producer<> Session::conversationsChanged() const {
 	return _conversationsChanged.events();
 }
@@ -133,9 +137,15 @@ void Session::sort() {
 		ranges::greater(),
 		&Conversation::lastActivity);
 	_indices.clear();
+	auto unread = 0;
 	for (auto i = 0, count = int(_conversations.size()); i != count; ++i) {
-		_indices.emplace(_conversations[i].id, i);
+		const auto &conversation = _conversations[i];
+		_indices.emplace(conversation.id, i);
+		if (!conversation.muted) {
+			unread += conversation.unread;
+		}
 	}
+	_unreadCount = unread;
 }
 
 } // namespace Data

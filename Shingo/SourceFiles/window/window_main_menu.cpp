@@ -36,9 +36,13 @@ void AddIcon(not_null<Ui::SettingsButton*> button, const style::icon &icon) {
 
 } // namespace
 
-MainMenu::MainMenu(QWidget *parent, not_null<Core::Service*> service)
+MainMenu::MainMenu(
+	QWidget *parent,
+	not_null<Core::Service*> service,
+	Fn<void()> showSettings)
 : LayerWidget(parent)
-, _service(service) {
+, _service(service)
+, _showSettings(std::move(showSettings)) {
 	refreshName();
 	_service->selfProfileChanges(
 	) | rpl::on_next([=] {
@@ -51,8 +55,25 @@ MainMenu::MainMenu(QWidget *parent, not_null<Core::Service*> service)
 		update();
 	}, lifetime());
 
+	setupSettings();
 	setupNightMode();
 	setupFooter();
+}
+
+void MainMenu::setupSettings() {
+	_settings = Ui::CreateChild<Ui::SettingsButton>(
+		this,
+		rpl::single(u"Settings"_q),
+		st::mainMenuButton);
+	AddIcon(_settings, st::mainMenuSettingsIcon);
+	_settings->setClickedCallback([=] {
+		_showSettings();
+	});
+	widthValue(
+	) | rpl::on_next([=](int width) {
+		_settings->resizeToWidth(width);
+		_settings->moveToLeft(0, st::mainMenuCoverHeight + st::mainMenuSkip);
+	}, _settings->lifetime());
 }
 
 void MainMenu::refreshName() {
@@ -95,7 +116,9 @@ void MainMenu::setupNightMode() {
 	widthValue(
 	) | rpl::on_next([=](int width) {
 		_nightMode->resizeToWidth(width);
-		_nightMode->moveToLeft(0, st::mainMenuCoverHeight + st::mainMenuSkip);
+		_nightMode->moveToLeft(
+			0,
+			st::mainMenuCoverHeight + st::mainMenuSkip + _settings->height());
 	}, _nightMode->lifetime());
 }
 

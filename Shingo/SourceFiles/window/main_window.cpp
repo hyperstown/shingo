@@ -4,18 +4,29 @@
 #include "core/core_service.h"
 #include "intro/intro_link.h"
 #include "window/session_widget.h"
+#include "core/settings.h"
 #include "window/window_main_menu.h"
+#include "window/window_settings_box.h"
+#include "window/window_tray.h"
+#include "ui/layers/generic_box.h"
 #include "ui/layers/box_content.h"
 #include "ui/layers/layer_widget.h"
 #include "ui/toast/toast.h"
+#include <QtWidgets/QApplication>
 #include "styles/palette.h"
 #include "styles/style_shingo.h"
 
 namespace Window {
 
 MainWindow::MainWindow(not_null<Core::Service*> service)
-: _service(service) {
+: _service(service)
+, _tray(std::make_unique<Tray>(this, [=] { quit(); })) {
 	setTitle(u"Shingo"_q);
+	// Logging out of the desktop has to close us even with the tray.
+	QObject::connect(
+		qApp,
+		&QGuiApplication::commitDataRequest,
+		[=] { _quitting = true; });
 	setMinimumSize(st::windowMinSize);
 	resize(st::windowDefaultSize);
 
@@ -49,6 +60,10 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 			) | rpl::on_next([=] {
 				showMainMenu();
 			}, session->lifetime());
+			session->unreadCountValue(
+			) | rpl::on_next([=](int count) {
+				setUnreadCount(count);
+			}, session->lifetime());
 			showContent(std::move(session));
 		} break;
 		}
@@ -62,6 +77,35 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 
 MainWindow::~MainWindow() = default;
 
+void MainWindow::closeEvent(QCloseEvent *e) {
+	if (!_quitting && _tray->available() && Core::CloseToTraySetting()) {
+		e->ignore();
+		hide();
+		return;
+	}
+	RpWindow::closeEvent(e);
+}
+
+void MainWindow::quit() {
+	_quitting = true;
+	QApplication::quit();
+}
+
+void MainWindow::setUnreadCount(int count) {
+	setTitle(count
+		? u"Shingo (%1)"_q.arg(count)
+		: u"Shingo"_q);
+	_tray->setUnreadCount(count);
+}
+
+void MainWindow::showSettings() {
+	ensureLayerCreated();
+	_layer->showBox(
+		Box(SettingsBox, _tray->available()),
+		Ui::LayerOption::CloseOther,
+		anim::type::normal);
+}
+
 void MainWindow::showBox(object_ptr<Ui::BoxContent> box) {
 	ensureLayerCreated();
 	_layer->showBox(
@@ -73,7 +117,7 @@ void MainWindow::showBox(object_ptr<Ui::BoxContent> box) {
 void MainWindow::showMainMenu() {
 	ensureLayerCreated();
 	_layer->showMainMenu(
-		object_ptr<MainMenu>(body(), _service),
+		object_ptr<MainMenu>(body(), _service, [=] { showSettings(); }),
 		anim::type::normal);
 }
 
