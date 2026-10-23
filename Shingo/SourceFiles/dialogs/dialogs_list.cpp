@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "dialogs/dialogs_list.h"
 
+#include "core/core_service.h"
 #include "data/data_session.h"
 #include "ui/format.h"
 #include "ui/painter.h"
@@ -12,6 +13,9 @@
 namespace Dialogs {
 namespace {
 
+// Typing fast searches once, when the typing stops.
+constexpr auto kSearchDelay = crl::time(300);
+
 [[nodiscard]] QString FirstName(const QString &name) {
 	const auto words = name.split(' ', Qt::SkipEmptyParts);
 	return words.isEmpty() ? name : words.front();
@@ -21,10 +25,18 @@ namespace {
 
 List::List(QWidget *parent, not_null<Data::Session*> session)
 : RpWidget(parent)
-, _session(session) {
+, _session(session)
+, _searchTimer([=] { _session->service()->searchMessages(_query); }) {
 	setMouseTracking(true);
 	_session->conversationsChanged(
 	) | rpl::on_next([=] {
+		rebuild();
+	}, lifetime());
+	_session->service()->searchResults(
+	) | rpl::filter([=](const Data::SearchResults &results) {
+		return (results.query == _query);
+	}) | rpl::on_next([=](Data::SearchResults &&results) {
+		_found = std::move(results.results);
 		rebuild();
 	}, lifetime());
 	rebuild();
@@ -38,73 +50,217 @@ void List::setActive(const QString &id) {
 	update();
 }
 
+void List::setQuery(const QString &query) {
+	const auto trimmed = query.trimmed();
+	if (_query == trimmed) {
+		return;
+	}
+	_query = trimmed;
+	_found.clear();
+	if (_query.isEmpty()) {
+		_searchTimer.cancel();
+	} else {
+		_searchTimer.callOnce(kSearchDelay);
+	}
+	rebuild();
+}
+
+void List::setArchive(bool shown) {
+	if (_archive != shown) {
+		_archive = shown;
+		rebuild();
+	}
+}
+
 rpl::producer<QString> List::chosen() const {
 	return _chosen.events();
 }
 
+auto List::messageChosen() const
+-> rpl::producer<std::pair<QString, int64>> {
+	return _messageChosen.events();
+}
+
+rpl::producer<> List::archiveRequests() const {
+	return _archiveRequests.events();
+}
+
+bool List::empty() const {
+	return _rows.empty();
+}
+
+auto List::chatRow(const Data::Conversation &conversation) const -> Row {
+	auto row = Row{
+		.id = conversation.id,
+		.group = conversation.group,
+		.self = _session->isSelf(conversation.id),
+		.media = conversation.previewMedia,
+		.date = (conversation.lastActivity
+			? Ui::FormatDialogDate(conversation.lastActivity)
+			: QString()),
+		.unread = conversation.unread,
+		.muted = conversation.muted,
+	};
+	if (conversation.group && !conversation.previewAuthor.isEmpty()) {
+		const auto &author = conversation.previewAuthor;
+		row.author = (_session->isSelf(author)
+			? u"You"_q
+			: FirstName(_session->name(author))) + ':';
+	}
+	row.name.setText(st::semiboldTextStyle, conversation.title);
+	// Contacts we never wrote with show their number instead.
+	row.preview.setText(
+		st::defaultTextStyle,
+		conversation.lastActivity
+			? conversation.preview.simplified()
+			: conversation.phone);
+	return row;
+}
+
 void List::rebuild() {
-	const auto &conversations = _session->conversations();
 	_rows.clear();
-	_rows.reserve(conversations.size());
-	for (const auto &conversation : conversations) {
-		if (!conversation.lastActivity) {
-			continue;
-		}
-		auto row = Row{
-			.id = conversation.id,
-			.group = conversation.group,
-			.self = _session->isSelf(conversation.id),
-			.media = conversation.previewMedia,
-			.date = Ui::FormatDialogDate(conversation.lastActivity),
-			.unread = conversation.unread,
-			.muted = conversation.muted,
-		};
-		if (conversation.group && !conversation.previewAuthor.isEmpty()) {
-			const auto &author = conversation.previewAuthor;
-			row.author = (_session->isSelf(author)
-				? u"You"_q
-				: FirstName(_session->name(author))) + ':';
-		}
-		row.name.setText(st::semiboldTextStyle, conversation.title);
-		row.preview.setText(
-			st::defaultTextStyle,
-			conversation.preview.simplified());
-		_rows.push_back(std::move(row));
+	if (_query.isEmpty()) {
+		addChats();
+	} else {
+		addSearchResults();
+	}
+	auto top = 0;
+	for (auto &row : _rows) {
+		row.top = top;
+		top += rowHeight(row);
 	}
 	_over = _pressed = -1;
 	resizeToWidth(width());
 	update();
 }
 
+void List::addChats() {
+	const auto &conversations = _session->conversations();
+	auto archived = std::vector<const Data::Conversation*>();
+	for (const auto &conversation : conversations) {
+		if (!conversation.lastActivity) {
+			continue;
+		} else if (conversation.archived != _archive) {
+			if (conversation.archived) {
+				archived.push_back(&conversation);
+			}
+			continue;
+		}
+		_rows.push_back(chatRow(conversation));
+	}
+	if (archived.empty()) {
+		return;
+	}
+	// Like Telegram's archive: a row on top, listing who is inside.
+	auto row = Row{ .kind = Kind::Archive, .muted = true };
+	auto names = QStringList();
+	for (const auto conversation : archived) {
+		row.unread += conversation->unread;
+		names.push_back(conversation->title);
+	}
+	row.name.setText(st::semiboldTextStyle, u"Archived chats"_q);
+	row.preview.setText(st::defaultTextStyle, names.join(u", "_q));
+	_rows.insert(begin(_rows), std::move(row));
+}
+
+void List::addSearchResults() {
+	const auto matches = [&](const QString &text) {
+		return text.contains(_query, Qt::CaseInsensitive);
+	};
+	for (const auto &conversation : _session->conversations()) {
+		const auto contact = !conversation.group
+			&& !conversation.title.isEmpty();
+		if ((conversation.lastActivity || contact)
+			&& (matches(conversation.title)
+				|| (!conversation.group && matches(conversation.phone)))) {
+			_rows.push_back(chatRow(conversation));
+		}
+	}
+	if (_found.empty()) {
+		return;
+	}
+	auto header = Row{ .kind = Kind::Header };
+	header.name.setText(
+		st::semiboldTextStyle,
+		(_found.size() == 1)
+			? u"Found 1 message"_q
+			: u"Found %1 messages"_q.arg(_found.size()));
+	_rows.push_back(std::move(header));
+	for (const auto &found : _found) {
+		const auto conversation = _session->conversation(
+			found.conversationId);
+		auto row = Row{
+			.kind = Kind::Found,
+			.id = found.conversationId,
+			.messageId = found.messageId,
+			.group = conversation && conversation->group,
+			.self = _session->isSelf(found.conversationId),
+			.date = Ui::FormatDialogDate(found.sentAt),
+		};
+		if (found.outgoing) {
+			row.author = u"You:"_q;
+		} else if (row.group) {
+			row.author = FirstName(_session->name(found.author)) + ':';
+		}
+		row.name.setText(
+			st::semiboldTextStyle,
+			_session->name(found.conversationId));
+		row.preview.setText(st::defaultTextStyle, found.text.simplified());
+		_rows.push_back(std::move(row));
+	}
+}
+
+int List::rowHeight(const Row &row) const {
+	return (row.kind == Kind::Header)
+		? st::dialogsSearchHeaderHeight
+		: st::dialogsRowHeight;
+}
+
 int List::resizeGetHeight(int newWidth) {
-	return int(_rows.size()) * st::dialogsRowHeight;
+	return _rows.empty() ? 0 : (_rows.back().top + rowHeight(_rows.back()));
 }
 
 void List::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 	const auto clip = e->rect();
 	p.fillRect(clip, st::dialogsBg);
-	const auto from = std::max(clip.top() / st::dialogsRowHeight, 0);
-	const auto till = std::min(
-		(clip.bottom() / st::dialogsRowHeight) + 1,
-		int(_rows.size()));
-	for (auto i = from; i < till; ++i) {
+	for (auto i = 0, count = int(_rows.size()); i != count; ++i) {
 		const auto &row = _rows[i];
-		paintRow(
-			p,
-			row,
-			i * st::dialogsRowHeight,
-			(i == _over),
-			(row.id == _active));
+		if (row.top > clip.bottom()) {
+			break;
+		} else if (row.top + rowHeight(row) <= clip.top()) {
+			continue;
+		}
+		if (row.kind == Kind::Header) {
+			paintHeader(p, row);
+		} else {
+			paintRow(
+				p,
+				row,
+				(i == _over),
+				(row.kind == Kind::Chat && row.id == _active));
+		}
 	}
 }
 
-void List::paintRow(
-		Painter &p,
-		const Row &row,
-		int top,
-		bool over,
-		bool active) {
+void List::paintHeader(Painter &p, const Row &row) {
+	p.fillRect(
+		0,
+		row.top,
+		width(),
+		st::dialogsSearchHeaderHeight,
+		st::searchedBarBg);
+	p.setPen(st::searchedBarFg);
+	row.name.drawLeftElided(
+		p,
+		st::dialogsPadding.left(),
+		row.top + st::dialogsSearchHeaderTop,
+		width() - st::dialogsPadding.left() - st::dialogsPadding.right(),
+		width());
+}
+
+void List::paintRow(Painter &p, const Row &row, bool over, bool active) {
+	const auto top = row.top;
 	const auto full = QRect(0, top, width(), st::dialogsRowHeight);
 	if (active) {
 		p.fillRect(full, st::dialogsBgActive);
@@ -117,7 +273,13 @@ void List::paintRow(
 		top + padding.top(),
 		st::dialogsPhotoSize,
 		st::dialogsPhotoSize);
-	if (row.self) {
+	if (row.kind == Kind::Archive) {
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::historyPeerArchiveUserpicBg);
+		p.drawEllipse(photo);
+		st::dialogsArchiveUserpic.paintInCenter(p, photo);
+	} else if (row.self) {
 		Ui::PaintNotesUserpic(p, photo);
 	} else {
 		Ui::PaintUserpic(
@@ -236,13 +398,22 @@ int List::rowAt(QPoint position) const {
 	if (position.y() < 0 || !rect().contains(position)) {
 		return -1;
 	}
-	const auto index = position.y() / st::dialogsRowHeight;
-	return (index < int(_rows.size())) ? index : -1;
+	const auto i = ranges::upper_bound(
+		_rows,
+		position.y(),
+		ranges::less(),
+		&Row::top);
+	if (i == begin(_rows)) {
+		return -1;
+	}
+	const auto index = int(i - begin(_rows)) - 1;
+	return (_rows[index].kind == Kind::Header) ? -1 : index;
 }
 
 void List::updateRow(int index) {
-	if (index >= 0) {
-		update(0, index * st::dialogsRowHeight, width(), st::dialogsRowHeight);
+	if (index >= 0 && index < int(_rows.size())) {
+		const auto &row = _rows[index];
+		update(0, row.top, width(), rowHeight(row));
 	}
 }
 
@@ -270,8 +441,15 @@ void List::mousePressEvent(QMouseEvent *e) {
 void List::mouseReleaseEvent(QMouseEvent *e) {
 	const auto pressed = std::exchange(_pressed, -1);
 	updateOver(e->pos());
-	if (pressed >= 0 && pressed == _over && e->button() == Qt::LeftButton) {
-		_chosen.fire_copy(_rows[pressed].id);
+	if (pressed < 0 || pressed != _over || e->button() != Qt::LeftButton) {
+		return;
+	}
+	const auto &row = _rows[pressed];
+	switch (row.kind) {
+	case Kind::Chat: _chosen.fire_copy(row.id); break;
+	case Kind::Archive: _archiveRequests.fire({}); break;
+	case Kind::Found: _messageChosen.fire({ row.id, row.messageId }); break;
+	case Kind::Header: break;
 	}
 }
 

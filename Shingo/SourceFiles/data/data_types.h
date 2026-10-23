@@ -45,6 +45,7 @@ struct Conversation {
 	// Whose safety number changed after we verified it: sending to them
 	// waits for the user's OK.
 	std::vector<QString> untrusted;
+	bool archived = false; // On the phone, until a new message comes.
 };
 
 enum class AttachmentKind {
@@ -229,6 +230,21 @@ struct SafetyNumber {
 	QString digits;
 	QByteArray qr;
 	VerifiedState verified = VerifiedState::Default;
+};
+
+// A message the chat list's search found.
+struct SearchResult {
+	int64 messageId = 0;
+	QString conversationId;
+	QString author;
+	bool outgoing = false;
+	uint64 sentAt = 0;
+	QString text; // As shown: mentions spelled out, spoilers hidden.
+};
+
+struct SearchResults {
+	QString query;
+	std::vector<SearchResult> results;
 };
 
 struct MessagesSlice {

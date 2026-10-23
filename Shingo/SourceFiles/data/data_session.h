@@ -27,7 +27,7 @@ public:
 	// conversation has none.
 	[[nodiscard]] QImage userpic(const QString &id, int size) const;
 
-	// Unread messages in chats that aren't muted.
+	// Unread messages in chats that aren't muted or archived.
 	[[nodiscard]] rpl::producer<int> unreadCountValue() const;
 
 	[[nodiscard]] rpl::producer<> conversationsChanged() const;

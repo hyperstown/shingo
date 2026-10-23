@@ -559,6 +559,9 @@ impl Receiver {
             expires_at: None,
             body_ranges: &text::ranges_of(body, &message.body_ranges),
         })?;
+        if stored.is_some() {
+            self.store.unarchive_for_message(&conversation_id)?;
+        }
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
@@ -662,6 +665,9 @@ impl Receiver {
             body_ranges: &text::ranges_of(body, &message.body_ranges),
         })?;
         self.wanted.expiry.notify_one();
+        if stored.is_some() {
+            self.store.unarchive_for_message(&conversation_id)?;
+        }
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)

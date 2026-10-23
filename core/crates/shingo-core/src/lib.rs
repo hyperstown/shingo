@@ -140,6 +140,10 @@ pub enum Command {
         conversation_id: String,
         seconds: u32,
     },
+    /// Answered with `SearchResults`.
+    SearchMessages {
+        query: String,
+    },
     /// Answered with `SafetyNumber`.
     LoadSafetyNumber {
         conversation_id: String,
@@ -223,6 +227,10 @@ pub enum Event {
     MessageRemoved { conversation_id: String, message_id: i64 },
     Receipts { message_id: i64, receipts: Vec<messages::Receipt> },
     Info { info: info::ConversationInfo },
+    SearchResults {
+        query: String,
+        results: Vec<messages::SearchResult>,
+    },
     /// `None` until we have the contact's key.
     SafetyNumber {
         conversation_id: String,
@@ -817,6 +825,9 @@ impl Shared {
             }
         };
         self.wanted.expiry.notify_one();
+        if let Err(error) = self.store.unarchive_for_message(&conversation_id) {
+            log::error!("database error: {error}");
+        }
         self.queue.push(Event::MessageAdded {
             message: message.clone(),
         });
@@ -1827,6 +1838,13 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().set_timer(conversation_id, seconds));
+            }
+            Command::SearchMessages { query } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    let results = shared.store.search_messages(&query);
+                    shared.push_result(results, |results| Event::SearchResults { query, results });
+                });
             }
             Command::LoadSafetyNumber { conversation_id } => {
                 let shared = self.shared.clone();

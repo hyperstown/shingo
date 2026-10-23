@@ -91,6 +91,8 @@ pub struct Conversation {
     /// The contact, or the group's members, whose safety number changed
     /// after we verified it: sending waits for the user's OK.
     pub untrusted: Vec<String>,
+    /// Archived on the phone, until a new message brings it back.
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -156,6 +158,21 @@ pub struct NewQuote {
     pub content_type: Option<String>,
     pub file_name: Option<String>,
 }
+
+/// A message the chat list's search found.
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchResult {
+    pub message_id: i64,
+    pub conversation_id: String,
+    pub author: String,
+    pub outgoing: bool,
+    pub sent_at: u64,
+    /// The text as shown, mentions spelled out and spoilers hidden.
+    pub text: String,
+}
+
+/// The most messages a search finds.
+const SEARCH_LIMIT: usize = 50;
 
 /// One recipient's receipts for one of our messages.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -424,6 +441,67 @@ impl Store {
             params![id, title],
         )?;
         Ok(())
+    }
+
+    /// Archived on the phone. The storage service is read only for us, so
+    /// this only follows the phone.
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET archived = ?2 WHERE id = ?1",
+            params![id, archived],
+        )?;
+        Ok(())
+    }
+
+    /// A new message brings an archived chat back, unless it's muted and
+    /// the phone keeps muted chats archived. Mirrors Signal-Desktop's
+    /// `canConversationBeUnarchived`.
+    pub fn unarchive_for_message(&self, id: &str) -> Result<()> {
+        let keep_muted = self.item::<bool>(KEEP_MUTED_ARCHIVED_ITEM)?.unwrap_or_default();
+        self.connection().execute(
+            "UPDATE conversations SET archived = 0
+             WHERE id = ?1 AND archived = 1 AND (muted_until <= ?2 OR NOT ?3)",
+            params![id, now_millis() as i64, keep_muted],
+        )?;
+        Ok(())
+    }
+
+    /// The newest messages whose text has `query` in it, ignoring case.
+    /// SQLite only folds ASCII case, so the matching happens here.
+    pub fn search_messages(&self, query: &str) -> Result<Vec<SearchResult>> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT id, conversation_id, author, outgoing, sent_at, body, body_ranges
+             FROM messages
+             WHERE kind = 0 AND deleted = 0 AND body IS NOT NULL AND body != ''
+             ORDER BY sent_at DESC",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut results = Vec::new();
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(5)?;
+            let ranges = ranges_from_column(row.get(6)?);
+            let text = crate::text::plain(&body, &ranges, |id| display_name(&connection, id));
+            if !text.to_lowercase().contains(&query) {
+                continue;
+            }
+            results.push(SearchResult {
+                message_id: row.get(0)?,
+                conversation_id: row.get(1)?,
+                author: row.get(2)?,
+                outgoing: row.get(3)?,
+                sent_at: row.get::<_, i64>(4)? as u64,
+                text,
+            });
+            if results.len() == SEARCH_LIMIT {
+                break;
+            }
+        }
+        Ok(results)
     }
 
     /// Muted until `until` (milliseconds), 0 for not muted.
@@ -1312,7 +1390,8 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT i.verified FROM identities i WHERE i.address = c.id),
         (SELECT group_concat(gm.member) FROM group_members gm
             JOIN identities i ON i.address = gm.member
-            WHERE gm.group_id = c.id AND i.verified = 2)
+            WHERE gm.group_id = c.id AND i.verified = 2),
+        c.archived
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1368,6 +1447,9 @@ fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
 pub(crate) const ATTACHMENT_COLUMNS: &str =
     "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file, a.state";
 
+/// The phone's "keep muted chats archived" setting.
+pub(crate) const KEEP_MUTED_ARCHIVED_ITEM: &str = "keep_muted_chats_archived";
+
 /// What a message deleted for everyone shows in the chat list.
 const DELETED_NOTICE: &str = "This message was deleted.";
 
@@ -1409,6 +1491,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             } else {
                 Vec::new()
             },
+            archived: row.get(21)?,
             id,
         },
         avatar: row.get(5)?,
@@ -1708,6 +1791,49 @@ mod tests {
 
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
+    }
+
+    #[test]
+    fn new_messages_unarchive_unless_kept_muted() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let archived = |store: &Store| store.conversation("them").unwrap().unwrap().archived;
+
+        store.set_archived("them", true).unwrap();
+        store.unarchive_for_message("them").unwrap();
+        assert!(!archived(&store));
+
+        store.set_archived("them", true).unwrap();
+        store.set_muted_until("them", u64::MAX).unwrap();
+        store.put_item(KEEP_MUTED_ARCHIVED_ITEM, &true).unwrap();
+        store.unarchive_for_message("them").unwrap();
+        assert!(archived(&store), "muted chats stay archived");
+
+        store.put_item(KEEP_MUTED_ARCHIVED_ITEM, &false).unwrap();
+        store.unarchive_for_message("them").unwrap();
+        assert!(!archived(&store));
+    }
+
+    #[test]
+    fn search_ignores_case_and_spoilers() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let spoiler = [BodyRange {
+            start: 5,
+            length: 6,
+            mention: None,
+            style: Some(crate::text::TextStyle::Spoiler),
+        }];
+        let mut hidden = message("them", 100, "Żółw secret");
+        hidden.body_ranges = &spoiler;
+        store.insert_message(&hidden).unwrap();
+        store.insert_message(&message("them", 200, "ŻÓŁW again")).unwrap();
+
+        let found = store.search_messages("żółw").unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].text, "ŻÓŁW again", "newest first");
+        assert!(store.search_messages("secret").unwrap().is_empty());
+        assert!(store.search_messages("  ").unwrap().is_empty());
     }
 
     #[test]

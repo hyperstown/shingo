@@ -525,6 +525,12 @@ void Widget::dropEvent(QDropEvent *e) {
 	}
 }
 
+void Widget::showMessage(int64 messageId) {
+	if (_list) {
+		_list->jumpTo(messageId);
+	}
+}
+
 const QString &Widget::conversationId() const {
 	return _id;
 }

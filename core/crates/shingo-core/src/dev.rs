@@ -115,6 +115,8 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         }
     }
     store.mark_read("00000000-0000-4000-8000-0000000000d4")?;
+    store.set_archived("00000000-0000-4000-8000-0000000000c3", true)?;
+    store.set_archived("00000000-0000-4000-8000-0000000000d4", true)?;
     let alice = "00000000-0000-4000-8000-0000000000a1";
     store.set_conversation_e164(alice, "+15550000142")?;
     store.apply_timer(alice, alice, 7 * 24 * 60 * 60, 2, now - 3 * MINUTE)?;

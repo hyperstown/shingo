@@ -33,6 +33,8 @@ public:
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 	void showConversation(const QString &id);
+	// Scrolls to a message of the open chat, loading older ones first.
+	void showMessage(int64 messageId);
 	[[nodiscard]] const QString &conversationId() const;
 
 	// The chat header and its info button toggle the info column.

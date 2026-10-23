@@ -53,6 +53,12 @@ Early. Implemented so far:
   photos, videos, files and voice messages, group members with their
   profiles, and muting (on this computer only; mutes from the phone
   apply too)
+- Search in the chat list for chats, contacts (to start a chat with
+  anyone in your contacts) and messages, which open scrolled to the
+  message
+- Chats archived on your phone sit behind an "Archived chats" row, like
+  Telegram's archive, and come back on a new message the way Signal does
+  it
 - A Telegram-style chat list and conversation view, the side menu with
   your profile, and Night mode (Telegram's Night theme)
 

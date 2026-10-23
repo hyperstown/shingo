@@ -86,6 +86,7 @@ public:
 	void setMutedUntil(const QString &conversationId, uint64 until);
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
+	void searchMessages(const QString &query);
 	void loadSafetyNumber(const QString &conversationId);
 	void setVerified(const QString &conversationId, bool verified);
 	// Sends to people whose safety number changed anyway.
@@ -105,6 +106,7 @@ public:
 	[[nodiscard]] rpl::producer<Data::SharedMedia> mediaLoaded() const;
 	[[nodiscard]] auto safetyNumberLoaded() const
 		-> rpl::producer<Data::SafetyNumber>;
+	[[nodiscard]] rpl::producer<Data::SearchResults> searchResults() const;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -134,6 +136,7 @@ private:
 	rpl::event_stream<Data::ConversationInfo> _infoLoaded;
 	rpl::event_stream<Data::SharedMedia> _mediaLoaded;
 	rpl::event_stream<Data::SafetyNumber> _safetyNumberLoaded;
+	rpl::event_stream<Data::SearchResults> _searchResults;
 	rpl::event_stream<QString> _errors;
 
 };

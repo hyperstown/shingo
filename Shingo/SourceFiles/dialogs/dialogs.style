@@ -16,6 +16,69 @@ dialogsHeaderStatus: FlatLabel(defaultFlatLabel) {
 	textFg: windowSubTextFg;
 }
 dialogsHeaderPadding: margins(6px, 0px, 16px, 0px);
+dialogsFilter: InputField(defaultInputField) {
+	textBg: filterInputInactiveBg;
+	textBgActive: filterInputActiveBg;
+	textMargins: margins(12px, 8px, 30px, 5px);
+
+	placeholderFg: placeholderFg;
+	placeholderFgActive: placeholderFgActive;
+	placeholderFgError: placeholderFgActive;
+	placeholderMargins: margins(5px, 0px, 2px, 0px);
+	placeholderScale: 0.;
+	placeholderShift: -50px;
+	placeholderFont: normalFont;
+
+	borderFg: filterInputInactiveBg;
+	borderFgActive: windowBgRipple;
+	borderFgError: activeLineFgError;
+
+	border: 3px;
+	borderActive: 2px;
+	borderRadius: 18px;
+	borderDenominator: 2;
+
+	style: defaultTextStyle;
+
+	heightMin: 35px;
+}
+dialogsFilterSkip: 6px;
+dialogsCancelSearch: CrossButton {
+	width: 35px;
+	height: 35px;
+
+	cross: CrossAnimation {
+		size: 35px;
+		skip: 12px;
+		stroke: 1.5;
+		minScale: 0.3;
+	}
+	crossFg: dialogsMenuIconFg;
+	crossFgOver: dialogsMenuIconFgOver;
+	crossPosition: point(0px, 0px);
+
+	duration: 150;
+	loadingPeriod: 1000;
+	ripple: emptyRippleAnimation;
+}
+dialogsBack: IconButton(defaultIconButton) {
+	width: 40px;
+	height: 40px;
+
+	icon: icon {{ "info/info_back", dialogsMenuIconFg }};
+	iconOver: icon {{ "info/info_back", dialogsMenuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+dialogsConnecting: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+}
+dialogsConnectingPadding: margins(12px, 7px, 12px, 7px);
+dialogsConnectingMargin: 10px;
+dialogsConnectingRadius: 6px;
 dialogsMenuToggleLeft: 8px;
 dialogsHeaderStatusSkip: 8px;
 
@@ -56,3 +119,6 @@ dialogsChatIcon: ThreeStateIcon {
 	active: icon {{ "dialogs/dialogs_chat", dialogsChatIconFgActive, point(1px, 4px) }};
 }
 dialogsNotesUserpic: icon {{ "dialogs/avatar_notes", historyPeerUserpicFg }};
+dialogsArchiveUserpic: icon {{ "archive_userpic", historyPeerUserpicFg }};
+dialogsSearchHeaderHeight: 28px;
+dialogsSearchHeaderTop: 5px;

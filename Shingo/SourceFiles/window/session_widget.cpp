@@ -70,6 +70,11 @@ SessionWidget::SessionWidget(
 	) | rpl::on_next([=](const QString &id) {
 		showConversation(id);
 	}, _dialogs->lifetime());
+	_dialogs->messageChosen(
+	) | rpl::on_next([=](const std::pair<QString, int64> &found) {
+		showConversation(found.first);
+		_history->showMessage(found.second);
+	}, _dialogs->lifetime());
 
 	_notifications = std::make_unique<Notifications>(_session.get(), [=] {
 		const auto active = window()->isVisible() && window()->isActiveWindow();

@@ -23,7 +23,7 @@ use sha2::Sha256;
 use crate::account::Account;
 use crate::crypto::hmac_sha256;
 use crate::https;
-use crate::messages::{ConversationKind, now_millis};
+use crate::messages::{ConversationKind, KEEP_MUTED_ARCHIVED_ITEM, now_millis};
 use crate::proto::{self, manifest_record, storage_record};
 use crate::safety::VerifiedState;
 use crate::store::{Store, StoreError};
@@ -33,9 +33,9 @@ const VERSION_ITEM: &str = "storage_manifest_version";
 const OLD_VERSION_ITEM: &str = "storage_version";
 /// What we take from records: when this grows, everything is read again
 /// once. 1: contacts, groups and the read receipt setting. 2: mutes.
-/// 3: verified safety numbers.
+/// 3: verified safety numbers. 4: archived chats.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 3;
+const RECORDS_VERSION: u32 = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_READ_KEYS: usize = 1000;
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
@@ -229,6 +229,7 @@ pub async fn sync(
                 Some(storage_record::Record::Account(record)) => {
                     crate::account::set_read_receipts(store, record.read_receipts)?;
                     synced.read_receipts = Some(record.read_receipts);
+                    store.put_item(KEEP_MUTED_ARCHIVED_ITEM, &record.keep_muted_chats_archived)?;
                 }
                 _ => {}
             }
@@ -271,6 +272,7 @@ fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> 
         .or_else(|| join_name(&contact.system_nickname, ""));
     store.set_contact_name(&id, contact_name.as_deref())?;
     store.set_muted_until(&id, contact.muted_until_timestamp)?;
+    store.set_archived(&id, contact.archived)?;
     if let Some(profile_name) = join_name(&contact.given_name, &contact.family_name) {
         store.set_profile_name_if_unknown(&id, &profile_name)?;
     }
@@ -293,6 +295,7 @@ fn apply_group(store: &Store, group: &proto::GroupV2Record) -> Result<bool> {
     let id = crate::groups::conversation_id(&secret);
     store.ensure_group(&id, &group.master_key, 0)?;
     store.set_muted_until(&id, group.muted_until_timestamp)?;
+    store.set_archived(&id, group.archived)?;
     Ok(true)
 }
 

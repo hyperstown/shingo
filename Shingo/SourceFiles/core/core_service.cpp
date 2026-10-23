@@ -114,6 +114,7 @@ namespace {
 		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
 		.verified = ParseVerified(map[u"verified"_q].toString()),
 		.untrusted = std::move(untrusted),
+		.archived = map[u"archived"_q].toBool(),
 	};
 }
 
@@ -414,6 +415,23 @@ void Service::handleEvent(const QCborMap &event) {
 			.kind = ParseMediaKind(event[u"kind"_q].toString()),
 			.items = std::move(items),
 		});
+	} else if (type == u"search_results"_q) {
+		auto results = std::vector<Data::SearchResult>();
+		for (const auto &item : event[u"results"_q].toArray()) {
+			const auto map = item.toMap();
+			results.push_back({
+				.messageId = map[u"message_id"_q].toInteger(),
+				.conversationId = map[u"conversation_id"_q].toString(),
+				.author = map[u"author"_q].toString(),
+				.outgoing = map[u"outgoing"_q].toBool(),
+				.sentAt = uint64(map[u"sent_at"_q].toInteger()),
+				.text = map[u"text"_q].toString(),
+			});
+		}
+		_searchResults.fire({
+			.query = event[u"query"_q].toString(),
+			.results = std::move(results),
+		});
 	} else if (type == u"safety_number"_q) {
 		const auto number = event[u"number"_q].toMap();
 		_safetyNumberLoaded.fire({
@@ -615,6 +633,13 @@ void Service::setTimer(const QString &conversationId, int seconds) {
 	});
 }
 
+void Service::searchMessages(const QString &query) {
+	send(QCborMap{
+		{ u"type"_q, u"search_messages"_q },
+		{ u"query"_q, query },
+	});
+}
+
 void Service::loadSafetyNumber(const QString &conversationId) {
 	send(QCborMap{
 		{ u"type"_q, u"load_safety_number"_q },
@@ -702,6 +727,10 @@ rpl::producer<Data::SharedMedia> Service::mediaLoaded() const {
 
 rpl::producer<Data::SafetyNumber> Service::safetyNumberLoaded() const {
 	return _safetyNumberLoaded.events();
+}
+
+rpl::producer<Data::SearchResults> Service::searchResults() const {
+	return _searchResults.events();
 }
 
 rpl::producer<QString> Service::errors() const {

@@ -228,6 +228,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE prekeys ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;",
     // 15: formatting and mentions in the body, as JSON `BodyRange`s.
     "ALTER TABLE messages ADD COLUMN body_ranges TEXT;",
+    // 16: chats archived on the phone.
+    "ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

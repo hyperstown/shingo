@@ -141,7 +141,7 @@ void Session::sort() {
 	for (auto i = 0, count = int(_conversations.size()); i != count; ++i) {
 		const auto &conversation = _conversations[i];
 		_indices.emplace(conversation.id, i);
-		if (!conversation.muted) {
+		if (!conversation.muted && !conversation.archived) {
 			unread += conversation.unread;
 		}
 	}
