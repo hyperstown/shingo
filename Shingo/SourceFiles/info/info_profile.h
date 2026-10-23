@@ -38,10 +38,12 @@ private:
 	void addMedia();
 	void addMembers();
 	void showMuteMenu();
+	void showTimerMenu();
 
 	const not_null<Data::Session*> _session;
 	const QString _id;
 	Data::ConversationInfo _info;
+	int _timer = 0;
 	not_null<Ui::VerticalLayout*> _sections;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 

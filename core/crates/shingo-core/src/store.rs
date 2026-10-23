@@ -213,6 +213,14 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE conversations ADD COLUMN about TEXT;
     ALTER TABLE conversations ADD COLUMN about_emoji TEXT;
     UPDATE conversations SET profile_fetched_key = NULL;",
+    // 13: disappearing messages. A 1:1 chat's timer comes with a version
+    // so that an older change can't undo a newer one (groups keep theirs
+    // in `groups.timer`); a message's countdown starts when it's read.
+    "ALTER TABLE conversations ADD COLUMN expire_timer INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE conversations ADD COLUMN expire_timer_version INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE messages ADD COLUMN expire_timer INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN expires_at INTEGER;
+    CREATE INDEX messages_by_expiry ON messages (expires_at) WHERE expires_at IS NOT NULL;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

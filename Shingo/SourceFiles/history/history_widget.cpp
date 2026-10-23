@@ -11,6 +11,10 @@
 #include "window/window_theme.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/icon_button_with_text.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/format.h"
+#include "ui/timer_menu.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -77,6 +81,9 @@ Widget::Widget(
 	st::historyComposeField,
 	Ui::InputField::Mode::MultiLine,
 	rpl::single(u"Message"_q)))
+, _timer(Ui::CreateChild<Ui::IconButtonWithText>(
+	_composer.get(),
+	st::historyMessagesTTL))
 , _send(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historySend))
 , _editBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
@@ -185,6 +192,9 @@ void Widget::setupComposer() {
 	});
 	_attach->setClickedCallback([=] {
 		chooseFiles();
+	});
+	_timer->setClickedCallback([=] {
+		showTimerMenu();
 	});
 	_field->setMimeDataHook([=](
 			not_null<const QMimeData*> data,
@@ -389,6 +399,24 @@ void Widget::confirmDelete(const Data::Message &message) {
 	}));
 }
 
+void Widget::showTimerMenu() {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation) {
+		return;
+	} else if (conversation->group) {
+		// Groups change their timer on the group servers.
+		Ui::Toast::Show(window(), u"Change the group's timer on your phone."_q);
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this);
+	const auto service = _session->service();
+	const auto id = _id;
+	Ui::FillTimerMenu(_menu.get(), conversation->expireTimer, [=](int seconds) {
+		service->setTimer(id, seconds);
+	});
+	_menu->popup(QCursor::pos());
+}
+
 void Widget::chooseFiles() {
 	if (!canSend() || _id.isEmpty()) {
 		return;
@@ -562,9 +590,12 @@ void Widget::updateTitle() {
 	_title->setText(conversation ? conversation->title : QString());
 	_status->setText(conversation ? Status(*conversation) : QString());
 	const auto sending = canSend();
+	const auto timer = conversation ? conversation->expireTimer : 0;
 	_field->setVisible(sending);
 	_send->setVisible(sending);
 	_attach->setVisible(sending);
+	_timer->setVisible(sending && timer > 0);
+	_timer->setText(timer ? Ui::FormatDurationShort(timer) : QString());
 	_composer->update();
 	updateGeometry();
 }
@@ -641,14 +672,16 @@ void Widget::updateGeometry() {
 	_status->moveToLeft(padding.left(), st::historyTopBarStatusTop);
 
 	const auto &margins = st::historyComposeFieldMargins;
+	const auto timer = _timer->isHidden() ? 0 : _timer->width();
 	_field->resizeToWidth(std::max(
-		width() - _attach->width() - margins.right() - _send->width(),
+		width() - _attach->width() - margins.right() - timer - _send->width(),
 		1));
 	const auto composer = composerHeight();
 	_composer->setGeometry(0, height() - composer, width(), composer);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());
+	_timer->moveToRight(_send->width(), composer - _timer->height());
 
 	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;
 	_editBar->setGeometry(0, height() - composer - edit, width(), edit);

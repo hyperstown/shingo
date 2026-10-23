@@ -3,6 +3,7 @@
 use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
 
+use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
 use crate::store::{Result, Store};
 
@@ -81,6 +82,8 @@ pub struct Conversation {
     /// No notifications until `muted_until` (milliseconds).
     pub muted: bool,
     pub muted_until: u64,
+    /// Seconds after which new messages disappear, 0 for never.
+    pub expire_timer: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -104,6 +107,10 @@ pub struct Message {
     pub quote: Option<Quote>,
     /// One entry per emoji, in the order they were first used.
     pub reactions: Vec<Reaction>,
+    /// Disappears this many seconds after it was read, or sent for ours.
+    pub expire_timer: u32,
+    /// When it disappears (milliseconds), once its countdown started.
+    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -180,6 +187,9 @@ pub struct NewMessage<'a> {
     pub status: MessageStatus,
     pub attachments: &'a [NewAttachment],
     pub quote: Option<&'a NewQuote>,
+    /// Seconds, 0 for a message that doesn't disappear.
+    pub expire_timer: u32,
+    pub expires_at: Option<u64>,
 }
 
 /// How an attachment is shown.
@@ -508,8 +518,8 @@ impl Store {
             "INSERT OR IGNORE INTO messages
                 (conversation_id, author, author_device, sent_at, received_at,
                  outgoing, body, status, read, quote_sent_at, quote_author,
-                 quote_text, quote_content_type, quote_file_name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?9, ?10, ?11, ?12, ?13)",
+                 quote_text, quote_content_type, quote_file_name, expire_timer, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 message.conversation_id,
                 message.author,
@@ -524,6 +534,8 @@ impl Store {
                 message.quote.map(|quote| quote.text.as_str()),
                 message.quote.and_then(|quote| quote.content_type.as_deref()),
                 message.quote.and_then(|quote| quote.file_name.as_deref()),
+                message.expire_timer,
+                message.expires_at.map(|at| at as i64),
             ],
         )?;
         if inserted == 0 {
@@ -617,6 +629,8 @@ impl Store {
             attachments: Vec::new(),
             quote: None,
             reactions: Vec::new(),
+            expire_timer: 0,
+            expires_at: None,
         }))
     }
 
@@ -1212,6 +1226,7 @@ impl Store {
             "UPDATE messages SET read = 1 WHERE conversation_id = ?1 AND read = 0",
             [conversation_id],
         )?;
+        start_expiry(&connection, conversation_id, now_millis())?;
         Ok(unread)
     }
 
@@ -1232,6 +1247,7 @@ impl Store {
                  WHERE conversation_id = ?1 AND sent_at <= ?2 AND read = 0",
                 params![conversation_id, sent_at as i64],
             )?;
+            start_expiry(&connection, conversation_id, now_millis())?;
         }
         Ok(conversation_id)
     }
@@ -1248,7 +1264,8 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT a.kind FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
         (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
         m.deleted,
-        c.muted_until
+        c.muted_until,
+        COALESCE(g.timer, c.expire_timer)
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1313,6 +1330,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             left: row.get::<_, Option<bool>>(12)? == Some(false),
             muted: row.get::<_, i64>(16)? as u64 > now_millis(),
             muted_until: row.get::<_, i64>(16)? as u64,
+            expire_timer: row.get(17)?,
             id,
         },
         avatar: row.get(5)?,
@@ -1327,7 +1345,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
-        quote_content_type, quote_file_name
+        quote_content_type, quote_file_name, expire_timer, expires_at
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -1355,6 +1373,8 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             attachments: Vec::new(),
             quote: None,
             reactions: Vec::new(),
+            expire_timer: row.get(16)?,
+            expires_at: row.get::<_, Option<i64>>(17)?.map(|at| at as u64),
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {
@@ -1522,6 +1542,8 @@ mod tests {
             status: MessageStatus::Delivered,
             attachments: &[],
             quote: None,
+            expire_timer: 0,
+            expires_at: None,
         }
     }
 

@@ -26,6 +26,10 @@ Early. Implemented so far:
   pills under messages, and who reacted in groups
 - Editing your messages and deleting messages, for everyone or just for
   you (on all your devices); messages that failed to send just disappear
+- Disappearing messages: timers set on either side apply here, messages
+  disappear on time (counting from when you read them), and you can set
+  a 1:1 chat's timer from the chat info or the composer's timer button
+  (a group's timer changes on the phone for now)
 - Who saw your messages and when, in the message menu, like Telegram
 - Delivery and read status of the messages you send, read receipts for
   messages you read (if your account sends them), and read state synced
@@ -45,7 +49,7 @@ Early. Implemented so far:
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, reacting with any emoji
 (only Signal's six quick reactions so far), thumbnails in the replies we
-send, edit history, disappearing messages, creating or managing groups, accepting
+send, edit history, creating or managing groups, accepting
 group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
 rest yet.
 

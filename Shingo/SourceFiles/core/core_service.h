@@ -84,6 +84,8 @@ public:
 	void loadMedia(const QString &conversationId, Data::MediaKind kind);
 	// Only on this computer; 0 unmutes.
 	void setMutedUntil(const QString &conversationId, uint64 until);
+	// The disappearing message timer of a 1:1 chat, 0 for off.
+	void setTimer(const QString &conversationId, int seconds);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;

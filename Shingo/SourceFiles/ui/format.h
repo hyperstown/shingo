@@ -17,4 +17,9 @@ namespace Ui {
 // "340 B", "1.2 MB" and so on.
 [[nodiscard]] QString FormatSize(int64 bytes);
 
+// "1 week", "8 hours", like the notices of timer changes.
+[[nodiscard]] QString FormatDuration(int seconds);
+// "1w", "8h", for the auto-delete button.
+[[nodiscard]] QString FormatDurationShort(int seconds);
+
 } // namespace Ui

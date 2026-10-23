@@ -106,12 +106,15 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
                 status,
                 attachments: &[],
                 quote: None,
+                expire_timer: 0,
+                expires_at: None,
             })?;
         }
     }
     store.mark_read("00000000-0000-4000-8000-0000000000d4")?;
     let alice = "00000000-0000-4000-8000-0000000000a1";
     store.set_conversation_e164(alice, "+15550000142")?;
+    store.apply_timer(alice, alice, 7 * 24 * 60 * 60, 2, now - 3 * MINUTE)?;
     store.set_profile(
         alice,
         &crate::profiles::Profile {
@@ -210,6 +213,8 @@ fn seed_replies(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             },
             attachments: &[],
             quote: quote.as_ref(),
+            expire_timer: 0,
+            expires_at: None,
         })?;
     }
     Ok(())
@@ -306,6 +311,8 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         status: MessageStatus::Delivered,
         attachments: &[attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)],
         quote: None,
+        expire_timer: 0,
+        expires_at: None,
     })?;
     for (author, ago, body, attachments) in messages {
         store.insert_message(&NewMessage {
@@ -323,6 +330,8 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             },
             attachments: &attachments,
             quote: None,
+            expire_timer: 0,
+            expires_at: None,
         })?;
     }
     Ok(())
@@ -419,6 +428,8 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             },
             attachments: &[],
             quote: None,
+            expire_timer: 0,
+            expires_at: None,
         })?;
         if author == us {
             for (recipient, status, received_ago) in receipts {

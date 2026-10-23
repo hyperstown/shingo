@@ -2,6 +2,7 @@
 #pragma once
 
 #include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 #include "data/data_types.h"
 #include "ui/rp_widget.h"
 
@@ -13,7 +14,9 @@ namespace Ui {
 class BoxContent;
 class FlatLabel;
 class IconButton;
+class IconButtonWithText;
 class InputField;
+class PopupMenu;
 class ScrollArea;
 } // namespace Ui
 
@@ -58,6 +61,7 @@ private:
 	[[nodiscard]] bool canSend() const;
 	void send();
 	void chooseFiles();
+	void showTimerMenu();
 	void sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare);
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
 	void markRead();
@@ -79,12 +83,14 @@ private:
 	not_null<Ui::RpWidget*> _composer;
 	not_null<Ui::IconButton*> _attach;
 	not_null<Ui::InputField*> _field;
+	not_null<Ui::IconButtonWithText*> _timer;
 	not_null<Ui::IconButton*> _send;
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
 	std::optional<Data::Message> _editing;
 	std::optional<Data::Message> _replyTo;
 
+	base::unique_qptr<Ui::PopupMenu> _menu;
 	QImage _background;
 
 };

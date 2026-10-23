@@ -9,6 +9,29 @@ namespace {
 
 constexpr auto kWeekDays = 6;
 
+struct DurationUnit {
+	int seconds = 0;
+	QString name;
+	QString letter;
+};
+
+// The largest unit the duration is a whole number of.
+[[nodiscard]] std::pair<int, DurationUnit> SplitDuration(int seconds) {
+	const auto units = std::array{
+		DurationUnit{ 7 * 24 * 60 * 60, u"week"_q, u"w"_q },
+		DurationUnit{ 24 * 60 * 60, u"day"_q, u"d"_q },
+		DurationUnit{ 60 * 60, u"hour"_q, u"h"_q },
+		DurationUnit{ 60, u"minute"_q, u"m"_q },
+		DurationUnit{ 1, u"second"_q, u"s"_q },
+	};
+	for (const auto &unit : units) {
+		if (seconds % unit.seconds == 0) {
+			return { seconds / unit.seconds, unit };
+		}
+	}
+	return { seconds, units.back() };
+}
+
 [[nodiscard]] QDateTime ToDateTime(uint64 timestamp) {
 	return QDateTime::fromMSecsSinceEpoch(qint64(timestamp));
 }
@@ -74,6 +97,18 @@ QString FormatSize(int64 bytes) {
 		value /= kUnit;
 	}
 	return QString();
+}
+
+QString FormatDuration(int seconds) {
+	const auto [count, unit] = SplitDuration(seconds);
+	return (count == 1)
+		? (u"1 "_q + unit.name)
+		: u"%1 %2s"_q.arg(count).arg(unit.name);
+}
+
+QString FormatDurationShort(int seconds) {
+	const auto [count, unit] = SplitDuration(seconds);
+	return QString::number(count) + unit.letter;
 }
 
 } // namespace Ui

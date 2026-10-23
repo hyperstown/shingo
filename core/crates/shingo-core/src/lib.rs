@@ -5,9 +5,11 @@
 mod account;
 mod attachments;
 mod connection;
+mod contacts;
 #[cfg(feature = "dev")]
 pub mod dev;
 mod crypto;
+mod disappearing;
 mod encoding;
 mod groups;
 mod https;
@@ -120,6 +122,11 @@ pub enum Command {
     SetMuted {
         conversation_id: String,
         until: u64,
+    },
+    /// The disappearing message timer of a 1:1 chat, 0 to turn it off.
+    SetTimer {
+        conversation_id: String,
+        seconds: u32,
     },
 }
 
@@ -242,6 +249,10 @@ pub(crate) struct Wanted {
     pub storage: tokio::sync::Notify,
     /// Attachments queued for download.
     pub attachments: tokio::sync::Notify,
+    /// A disappearing message's countdown started.
+    pub expiry: tokio::sync::Notify,
+    /// The phone sent its contact list, or we're online to ask for it.
+    pub contacts: tokio::sync::Notify,
 }
 
 struct Shared {
@@ -743,13 +754,27 @@ impl Shared {
             .iter()
             .map(|upload| upload.attachment.clone())
             .collect();
-        let message = match outgoing.prepare(&conversation_id, &body, &attachments, quote.as_ref()) {
+        let timer = match self.store.conversation_timer(&conversation_id) {
+            Ok(timer) => timer,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        let message = match outgoing.prepare(
+            &conversation_id,
+            &body,
+            &attachments,
+            quote.as_ref(),
+            timer,
+        ) {
             Ok(message) => message,
             Err(error) => {
                 log::error!("failed to store outgoing message: {error}");
                 return;
             }
         };
+        self.wanted.expiry.notify_one();
         self.queue.push(Event::MessageAdded {
             message: message.clone(),
         });
@@ -782,6 +807,8 @@ impl Shared {
                             r#type: Some(proto::data_message::quote::Type::Normal.into()),
                             ..Default::default()
                         }),
+                        expire_timer: (timer.seconds > 0).then_some(timer.seconds),
+                        expire_timer_version: timer.version,
                         ..Default::default()
                     };
                     outgoing
@@ -1081,12 +1108,21 @@ impl Shared {
                 return;
             }
         };
+        // The edit keeps the timer the message was sent with.
+        let expire_timer = match self.store.message(id) {
+            Ok(found) => found.map(|found| found.expire_timer).unwrap_or_default(),
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
         let timestamp = now_millis();
         let result = async {
             let destination = self.destination(&chat, &message.conversation_id).await?;
             let data = proto::DataMessage {
                 body: Some(body.clone()),
                 attachments,
+                expire_timer: (expire_timer > 0).then_some(expire_timer),
                 ..Default::default()
             };
             outgoing
@@ -1126,6 +1162,178 @@ impl Shared {
     }
 
     /// Downloads queued attachments, a few at a time, whenever woken.
+    /// Deletes disappearing messages when their time is up, sleeping until
+    /// the next one is due or a countdown starts.
+    async fn expire_messages(self: Arc<Self>) {
+        if let Err(error) = self.store.start_pending_expiries(now_millis()) {
+            log::error!("database error: {error}");
+        }
+        loop {
+            let next = match self.store.next_expiry() {
+                Ok(next) => next,
+                Err(error) => {
+                    log::error!("database error: {error}");
+                    None
+                }
+            };
+            let Some(next) = next else {
+                self.wanted.expiry.notified().await;
+                continue;
+            };
+            let wait = std::time::Duration::from_millis(next.saturating_sub(now_millis()));
+            if !wait.is_zero() {
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = self.wanted.expiry.notified() => continue,
+                }
+            }
+            let expired = match self.store.expired_messages(now_millis()) {
+                Ok(expired) => expired,
+                Err(error) => {
+                    log::error!("database error: {error}");
+                    continue;
+                }
+            };
+            let mut conversations = Vec::new();
+            for message_id in expired {
+                match self.store.delete_message(message_id) {
+                    Ok(Some(conversation_id)) => {
+                        self.queue.push(Event::MessageRemoved {
+                            conversation_id: conversation_id.clone(),
+                            message_id,
+                        });
+                        if !conversations.contains(&conversation_id) {
+                            conversations.push(conversation_id);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::error!("database error: {error}"),
+                }
+            }
+            for conversation_id in conversations {
+                self.push_conversation(&conversation_id);
+            }
+        }
+    }
+
+    /// Asks the phone once for its contact list, which has each chat's
+    /// disappearing message timer, and applies the lists it sends.
+    async fn sync_contacts(self: Arc<Self>) {
+        loop {
+            self.wanted.contacts.notified().await;
+            let Some(chat) = self.chat.read().await.clone() else {
+                continue;
+            };
+            match self.store.item::<Vec<u8>>(contacts::PENDING_ITEM) {
+                Ok(Some(pointer)) => self.apply_contacts(&pointer).await,
+                Ok(None) => {}
+                Err(error) => log::error!("database error: {error}"),
+            }
+            let requested = self
+                .store
+                .item::<bool>(contacts::REQUESTED_ITEM)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if requested {
+                continue;
+            }
+            let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+                continue;
+            };
+            match outgoing.send_contacts_request(&chat).await {
+                Ok(()) => {
+                    if let Err(error) = self.store.put_item(contacts::REQUESTED_ITEM, &true) {
+                        log::error!("database error: {error}");
+                    }
+                }
+                Err(error) => log::warn!("failed to ask for the contact list: {error}"),
+            }
+        }
+    }
+
+    async fn apply_contacts(&self, pointer: &[u8]) {
+        let downloaded = match proto::AttachmentPointer::decode(pointer) {
+            Ok(pointer) => attachments::download(&pointer).await.map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        match downloaded {
+            Ok(data) => {
+                let contacts = contacts::parse(&data);
+                log::info!("the phone sent {} contacts", contacts.len());
+                match contacts::apply(&self.store, &contacts) {
+                    Ok(changed) => {
+                        for id in changed {
+                            self.push_conversation(&id);
+                        }
+                    }
+                    Err(error) => log::error!("database error: {error}"),
+                }
+            }
+            // The phone sends a new list when asked again; this one is gone.
+            Err(error) => log::warn!("failed to download the contact list: {error}"),
+        }
+        if let Err(error) = self.store.remove_item(contacts::PENDING_ITEM) {
+            log::error!("database error: {error}");
+        }
+    }
+
+    /// Changes a 1:1 chat's disappearing message timer and tells the other
+    /// side and our devices. Mirrors Signal-Desktop's
+    /// `sendDirectExpirationTimerUpdate`.
+    async fn set_timer(self: Arc<Self>, conversation_id: String, seconds: u32) {
+        let timer = match self.store.conversation_timer(&conversation_id) {
+            Ok(timer) => timer,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        if timer.version.is_none() {
+            self.push_error("Changing the timer of a group isn't supported yet.");
+            return;
+        } else if timer.seconds == seconds {
+            return;
+        }
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't change the timer while offline.");
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let timestamp = now_millis();
+        let (version, notice) = match self.store.set_own_timer(&conversation_id, seconds, timestamp) {
+            Ok(changed) => changed,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        if let Some(message) = notice {
+            self.queue.push(Event::MessageAdded { message });
+        }
+        self.push_conversation(&conversation_id);
+        let result = async {
+            let destination = self.destination(&chat, &conversation_id).await?;
+            let data = proto::DataMessage {
+                flags: Some(proto::data_message::Flags::ExpirationTimerUpdate as u32),
+                expire_timer: Some(seconds),
+                expire_timer_version: Some(version),
+                ..Default::default()
+            };
+            outgoing
+                .send(&chat, &destination, timestamp, Outbound::Data(data))
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            log::error!("failed to send a timer change: {error}");
+            self.push_error("Couldn't tell the other side about the new timer.");
+        }
+    }
+
     async fn download_attachments(self: Arc<Self>) {
         const PARALLEL: usize = 3;
         loop {
@@ -1241,6 +1449,8 @@ impl Shared {
                 tokio::spawn(shared.clone().refresh_groups(account.clone())),
                 tokio::spawn(shared.clone().sync_storage(account.clone())),
                 tokio::spawn(shared.clone().download_attachments()),
+                tokio::spawn(shared.clone().expire_messages()),
+                tokio::spawn(shared.clone().sync_contacts()),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
@@ -1459,6 +1669,13 @@ impl Core {
                     }
                 });
             }
+            Command::SetTimer {
+                conversation_id,
+                seconds,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().set_timer(conversation_id, seconds));
+            }
             Command::EditMessage { message_id, body } => {
                 self.runtime
                     .spawn(self.shared.clone().edit_message(message_id, body));
@@ -1487,6 +1704,7 @@ impl Core {
                         }
                     };
                     shared.push_conversation(&conversation_id);
+                    shared.wanted.expiry.notify_one();
                     if !read.is_empty() {
                         shared.send_read_receipts(read).await;
                     }

@@ -14,6 +14,7 @@ use libsignal_protocol::{
 use prost::Message as _;
 
 use crate::account::Account;
+use crate::disappearing::Timer;
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
     NewQuote,
@@ -402,6 +403,14 @@ impl Receiver {
                     Some(sync_message::Content::DeleteForMe(delete)) => {
                         events.extend(self.handle_delete_for_me(delete)?);
                     }
+                    Some(sync_message::Content::Contacts(contacts)) => {
+                        // Downloaded by the contacts worker, off this thread.
+                        if let Some(blob) = &contacts.blob {
+                            self.store
+                                .put_item(crate::contacts::PENDING_ITEM, &blob.encode_to_vec())?;
+                            self.wanted.contacts.notify_one();
+                        }
+                    }
                     Some(sync_message::Content::Configuration(configuration)) => {
                         if let Some(enabled) = configuration.read_receipts {
                             log::info!("read receipts turned {}", if enabled { "on" } else { "off" });
@@ -506,6 +515,7 @@ impl Receiver {
         }
         let sent_at = message.timestamp.unwrap_or(envelope.client_timestamp());
         let mut events = Vec::new();
+        let direct = group.is_none();
         if let Some(change) = group.and_then(|group| group.change) {
             let stored = self.store.insert_group_change(
                 &conversation_id,
@@ -517,11 +527,15 @@ impl Receiver {
             )?;
             events.extend(self.message_events(&conversation_id, stored)?);
         }
+        if direct {
+            events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
+        }
         let body = message.body.as_deref().unwrap_or_default();
         let attachments = attachments(message);
         if body.is_empty() && attachments.is_empty() {
             return Ok(events);
         }
+        // The countdown starts once we read it.
         let stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
@@ -533,6 +547,8 @@ impl Receiver {
             status: MessageStatus::Delivered,
             attachments: &attachments,
             quote: quote(message).as_ref(),
+            expire_timer: message.expire_timer(),
+            expires_at: None,
         })?;
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
@@ -595,6 +611,7 @@ impl Receiver {
         }
         let sent_at = sent.timestamp.or(message.timestamp).unwrap_or_default();
         let mut events = Vec::new();
+        let direct = group.is_none();
         if let Some(change) = group.and_then(|group| group.change) {
             let stored = self.store.insert_group_change(
                 &conversation_id,
@@ -606,11 +623,20 @@ impl Receiver {
             )?;
             events.extend(self.message_events(&conversation_id, stored)?);
         }
+        if direct {
+            events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
+        }
         let body = message.body.as_deref().unwrap_or_default();
         let attachments = attachments(message);
         if body.is_empty() && attachments.is_empty() {
             return Ok(events);
         }
+        // Our messages count down from when they were sent.
+        let timer = Timer {
+            seconds: message.expire_timer(),
+            version: None,
+        };
+        let start = sent.expiration_start_timestamp.unwrap_or(sent_at).min(now_millis());
         let stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
@@ -622,10 +648,33 @@ impl Receiver {
             status: MessageStatus::Sent,
             attachments: &attachments,
             quote: quote(message).as_ref(),
+            expire_timer: timer.seconds,
+            expires_at: timer.expires_at(start),
         })?;
+        self.wanted.expiry.notify_one();
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
+    }
+
+    /// A 1:1 message brings its sender's timer, which replaces ours unless
+    /// it's older. Mirrors `handleDataMessage` in Signal-Desktop's
+    /// `ts/messages/handleDataMessage.preload.ts`.
+    fn apply_timer(
+        &self,
+        conversation_id: &str,
+        actor: &str,
+        message: &proto::DataMessage,
+        sent_at: u64,
+    ) -> Result<Vec<Event>> {
+        let notice = self.store.apply_timer(
+            conversation_id,
+            actor,
+            message.expire_timer(),
+            message.expire_timer_version(),
+            sent_at,
+        )?;
+        self.message_events(conversation_id, notice)
     }
 
     /// `author` deleted their message sent at `target` for everyone.
@@ -795,6 +844,9 @@ impl Receiver {
             {
                 conversations.push(conversation_id);
             }
+        }
+        if !conversations.is_empty() {
+            self.wanted.expiry.notify_one();
         }
         let mut events = Vec::new();
         for conversation_id in conversations {
@@ -1141,6 +1193,39 @@ mod tests {
         assert_eq!(messages[0].body, "");
         let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!(conversation.preview, "This message was deleted.");
+    }
+
+    #[test]
+    fn messages_bring_their_timer() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let day = 24 * 60 * 60;
+        let message = |body: &str, timestamp: u64, version: u32| proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some(body.into()),
+                timestamp: Some(timestamp),
+                expire_timer: Some(day),
+                expire_timer_version: Some(version),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &message("psst", now, 2), now);
+        let alice_id = alice.aci.service_id_string();
+        let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].service, "the notice comes first");
+        assert!(messages[0].body.ends_with(" set the disappearing message time to 1 day."));
+        assert_eq!(messages[1].expire_timer, day);
+        assert_eq!(messages[1].expires_at, None, "it counts down once read");
+        assert_eq!(receiver.store.conversation_timer(&alice_id).unwrap().seconds, day);
+
+        deliver(&receiver, &our_address, &mut alice, &message("again", now + 5, 2), now + 5);
+        assert_eq!(
+            receiver.store.messages(&alice_id, None, 10).unwrap().len(),
+            3,
+            "the same timer adds no notice"
+        );
     }
 
     #[test]

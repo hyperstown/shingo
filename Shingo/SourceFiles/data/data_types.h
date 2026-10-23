@@ -34,6 +34,7 @@ struct Conversation {
 	bool left = false;
 	bool muted = false;
 	uint64 mutedUntil = 0;
+	int expireTimer = 0; // Seconds after which new messages disappear.
 };
 
 enum class AttachmentKind {
@@ -130,6 +131,8 @@ struct Message {
 	std::vector<Attachment> attachments;
 	std::optional<Quote> quote;
 	std::vector<Reaction> reactions;
+	int expireTimer = 0;
+	uint64 expiresAt = 0; // Once its countdown started.
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

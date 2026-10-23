@@ -28,6 +28,7 @@ use prost::Message as _;
 use serde::Deserialize;
 
 use crate::account::Account;
+use crate::disappearing::Timer;
 use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage, NewQuote};
 use crate::proto;
 use crate::protocol_store::ProtocolStore;
@@ -197,12 +198,14 @@ impl Outgoing {
     }
 
     /// Stores the message as sending; `send` then delivers it.
+    /// Its countdown starts right away when it disappears.
     pub fn prepare(
         &self,
         conversation_id: &str,
         body: &str,
         attachments: &[NewAttachment],
         quote: Option<&NewQuote>,
+        timer: Timer,
     ) -> Result<Message> {
         let sent_at = now_millis();
         self.store
@@ -217,6 +220,8 @@ impl Outgoing {
                 status: MessageStatus::Sending,
                 attachments,
                 quote,
+                expire_timer: timer.seconds,
+                expires_at: timer.expires_at(sent_at),
             })?
             .ok_or(SendError::Server("duplicate message timestamp".into()))
     }
@@ -430,6 +435,29 @@ impl Outgoing {
                         ..Default::default()
                     })
                     .collect(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
+    /// Asks our phone for its contact list.
+    pub async fn send_contacts_request(&self, chat: &AuthenticatedChatConnection) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::Request(
+                    proto::sync_message::Request {
+                        r#type: Some(proto::sync_message::request::Type::Contacts.into()),
+                    },
+                )),
                 ..Default::default()
             })),
             ..Default::default()

@@ -205,6 +205,8 @@ mod tests {
                     status: MessageStatus::Delivered,
                     attachments,
                     quote: None,
+                    expire_timer: 0,
+                    expires_at: None,
                 })
                 .unwrap();
         }

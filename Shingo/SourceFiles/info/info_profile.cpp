@@ -4,6 +4,8 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "ui/button_icon.h"
+#include "ui/format.h"
+#include "ui/timer_menu.h"
 #include "ui/effects/animation_value.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/toast/toast.h"
@@ -225,7 +227,6 @@ void Cover::paintEvent(QPaintEvent *e) {
 }
 
 // A value with what it is under it, like "+1 555 0100" over "Mobile".
-// Clicking copies the value.
 class LabeledRow final : public Ui::RippleButton {
 public:
 	LabeledRow(QWidget *parent, const QString &text, const QString &label);
@@ -249,10 +250,6 @@ LabeledRow::LabeledRow(
 , _label(Ui::CreateChild<Ui::FlatLabel>(this, label, st::infoLabeledLabel)) {
 	_text->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_label->setAttribute(Qt::WA_TransparentForMouseEvents);
-	setClickedCallback([=] {
-		QGuiApplication::clipboard()->setText(text);
-		Ui::Toast::Show(window(), u"Copied to clipboard"_q);
-	});
 }
 
 int LabeledRow::resizeGetHeight(int newWidth) {
@@ -484,7 +481,13 @@ ProfileWidget::ProfileWidget(
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return (conversation.id == _id);
-	}) | rpl::on_next(reload, lifetime());
+	}) | rpl::on_next([=](const Data::Conversation &conversation) {
+		if (_timer != conversation.expireTimer) {
+			_timer = conversation.expireTimer;
+			refresh();
+		}
+		reload();
+	}, lifetime());
 	rpl::merge(
 		service->messageAdded(),
 		service->messageUpdated()
@@ -497,6 +500,9 @@ ProfileWidget::ProfileWidget(
 	}) | rpl::on_next(reload, lifetime());
 
 	_info.conversationId = _id;
+	if (const auto conversation = _session->conversation(_id)) {
+		_timer = conversation->expireTimer;
+	}
 	refresh();
 	reload();
 }
@@ -587,11 +593,26 @@ void ProfileWidget::refresh() {
 }
 
 void ProfileWidget::addDetails() {
+	struct Row {
+		QString text;
+		QString label;
+		Fn<void()> clicked;
+	};
+	const auto copy = [=](const QString &text) {
+		return [=] {
+			QGuiApplication::clipboard()->setText(text);
+			Ui::Toast::Show(window(), u"Copied to clipboard"_q);
+		};
+	};
 	const auto conversation = _session->conversation(_id);
-	auto rows = std::vector<std::pair<QString, QString>>();
+	auto rows = std::vector<Row>();
 	if (conversation && conversation->group) {
 		if (!_info.description.isEmpty()) {
-			rows.emplace_back(_info.description, u"Description"_q);
+			rows.push_back({
+				_info.description,
+				u"Description"_q,
+				copy(_info.description),
+			});
 		}
 	} else {
 		const auto phone = _session->isSelf(_id)
@@ -600,11 +621,20 @@ void ProfileWidget::addDetails() {
 			? conversation->phone
 			: QString();
 		if (!phone.isEmpty()) {
-			rows.emplace_back(phone, u"Mobile"_q);
+			rows.push_back({ phone, u"Mobile"_q, copy(phone) });
 		}
 		if (!_info.about.isEmpty()) {
-			rows.emplace_back(_info.about, u"About"_q);
+			rows.push_back({ _info.about, u"About"_q, copy(_info.about) });
 		}
+	}
+	if (conversation && !conversation->left) {
+		rows.push_back({
+			(conversation->expireTimer
+				? Ui::FormatDuration(conversation->expireTimer)
+				: u"Off"_q),
+			u"Disappearing messages"_q,
+			[=] { showTimerMenu(); },
+		});
 	}
 	if (rows.empty()) {
 		return;
@@ -612,9 +642,33 @@ void ProfileWidget::addDetails() {
 	_sections->add(object_ptr<Ui::FixedHeightWidget>(
 		_sections,
 		st::infoSectionSkip));
-	for (const auto &[text, label] : rows) {
-		_sections->add(object_ptr<LabeledRow>(_sections, text, label));
+	for (const auto &row : rows) {
+		const auto button = _sections->add(object_ptr<LabeledRow>(
+			_sections,
+			row.text,
+			row.label));
+		button->setClickedCallback(row.clicked);
 	}
+}
+
+void ProfileWidget::showTimerMenu() {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation) {
+		return;
+	} else if (conversation->group) {
+		// Groups change their timer on the group servers.
+		Ui::Toast::Show(
+			window(),
+			u"Change the group's timer on your phone."_q);
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this);
+	const auto service = _session->service();
+	const auto id = _id;
+	Ui::FillTimerMenu(_menu.get(), conversation->expireTimer, [=](int seconds) {
+		service->setTimer(id, seconds);
+	});
+	_menu->popup(QCursor::pos());
 }
 
 void ProfileWidget::addMedia() {

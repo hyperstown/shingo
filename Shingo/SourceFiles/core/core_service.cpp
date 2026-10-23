@@ -98,6 +98,7 @@ namespace {
 		.left = map[u"left"_q].toBool(),
 		.muted = map[u"muted"_q].toBool(),
 		.mutedUntil = uint64(map[u"muted_until"_q].toInteger()),
+		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
 	};
 }
 
@@ -196,6 +197,8 @@ namespace {
 		.attachments = std::move(attachments),
 		.quote = ParseQuote(map[u"quote"_q]),
 		.reactions = ParseReactions(map[u"reactions"_q].toArray()),
+		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
+		.expiresAt = uint64(map[u"expires_at"_q].toInteger()),
 	};
 }
 
@@ -519,6 +522,14 @@ void Service::loadMedia(const QString &conversationId, Data::MediaKind kind) {
 		{ u"type"_q, u"load_media"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"kind"_q, SerializeMediaKind(kind) },
+	});
+}
+
+void Service::setTimer(const QString &conversationId, int seconds) {
+	send(QCborMap{
+		{ u"type"_q, u"set_timer"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"seconds"_q, seconds },
 	});
 }
 

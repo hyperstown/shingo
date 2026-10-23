@@ -232,6 +232,18 @@ historyAttach: IconButton(defaultIconButton) {
 		color: lightButtonBgOver;
 	}
 }
+historyMessagesTTL: IconButtonWithText {
+	iconButton: IconButton(historyAttach) {
+		icon: icon {{ "chat/input_autodelete", historyComposeIconFg }};
+		iconOver: icon {{ "chat/input_autodelete", historyComposeIconFgOver }};
+	}
+	textFg: historyComposeIconFg;
+	textFgOver: historyComposeIconFgOver;
+	textPadding: margins(21px, 20px, 3px, 7px);
+	textAlign: align(left);
+
+	font: font(10px semibold);
+}
 historySend: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;
