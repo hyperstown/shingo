@@ -110,6 +110,10 @@ PRIVATE
     window/window_theme.h
     window/window_tray.cpp
     window/window_tray.h
+    window/window_wallpaper.cpp
+    window/window_wallpaper.h
+    window/window_wallpaper_box.cpp
+    window/window_wallpaper_box.h
     main.cpp
     shingo_pch.h
 )

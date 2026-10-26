@@ -12,6 +12,7 @@
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
 #include "window/window_theme.h"
+#include "window/window_wallpaper_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/icon_button_with_text.h"
@@ -41,6 +42,9 @@
 
 namespace History {
 namespace {
+
+// A resized chat redraws its wallpaper once the resizing stops.
+constexpr auto kBackgroundRefreshDelay = crl::time(150);
 
 // Signal's default limit for deleting a message for everyone, from
 // Signal-Desktop's ts/util/getDeleteMaxAgeMs.dom.ts.
@@ -103,11 +107,17 @@ Widget::Widget(
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
 	_editBar.get(),
 	st::historyReplyCancel))
-, _background(Window::Theme::ChatBackground()) {
+, _backgroundTimer([=] { refreshBackground(); }) {
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
-		_background = Window::Theme::ChatBackground();
-		update();
+		refreshBackground();
+	}, lifetime());
+	Window::Theme::ChatWallpaperChanges(
+	) | rpl::filter([=](const QString &id) {
+		return (id == _id);
+	}) | rpl::on_next([=] {
+		_wallpaper = Window::Theme::ChatWallpaper(_id);
+		refreshBackground();
 	}, lifetime());
 
 	setupTopBar();
@@ -152,6 +162,7 @@ Widget::Widget(
 	sizeValue(
 	) | rpl::on_next([=] {
 		updateGeometry();
+		_backgroundTimer.callOnce(kBackgroundRefreshDelay);
 	}, lifetime());
 
 	showConversation(QString());
@@ -225,6 +236,9 @@ void Widget::showMenu() {
 	}
 	const auto session = _session;
 	const auto showBox = _showBox;
+	addAction(u"Set Wallpaper"_q, [=] {
+		showBox(Box(Window::WallpaperBox, id));
+	}, &st::historyMenuIconWallpaper);
 	addAction(u"Export chat history"_q, [=] {
 		showBox(Box(Export::SettingsBox, session, id, [=] {
 			showBox(Box(Export::ProgressBox, session, id));
@@ -726,6 +740,11 @@ void Widget::showConversation(const QString &id) {
 	cancelReplying();
 	_id = id;
 	setSearchInChat(_searchInChat);
+	auto wallpaper = Window::Theme::ChatWallpaper(_id);
+	if (wallpaper != _wallpaper) {
+		_wallpaper = std::move(wallpaper);
+		refreshBackground();
+	}
 	const auto shown = !_id.isEmpty();
 	_topBar->setVisible(shown);
 	_scroll->setVisible(shown);
@@ -946,9 +965,22 @@ void Widget::updateGeometry() {
 	}
 }
 
+void Widget::refreshBackground() {
+	_backgroundTimer.cancel();
+	if (width() > 0 && height() > 0) {
+		_background = Window::Theme::PrepareWallpaper(_wallpaper, size());
+		update();
+	}
+}
+
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	{
+	if (_background.isNull() && width() > 0 && height() > 0) {
+		_background = Window::Theme::PrepareWallpaper(_wallpaper, size());
+	}
+	if (_background.size() == size() * _background.devicePixelRatio()) {
+		p.drawImage(0, 0, _background);
+	} else {
 		auto hq = PainterHighQualityEnabler(p);
 		p.drawImage(rect(), _background);
 	}

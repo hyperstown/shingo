@@ -2,8 +2,10 @@
 #pragma once
 
 #include "base/object_ptr.h"
+#include "base/timer.h"
 #include "base/unique_qptr.h"
 #include "data/data_text.h"
+#include "window/window_wallpaper.h"
 #include "ui/rp_widget.h"
 
 namespace Data {
@@ -83,6 +85,7 @@ private:
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
 	void markRead();
 	void markReadIfActive();
+	void refreshBackground();
 	void paintEmpty(QPainter &p);
 	[[nodiscard]] int composerHeight() const;
 	[[nodiscard]] Data::FormattedText composedText() const;
@@ -116,7 +119,9 @@ private:
 	std::vector<QString> _approvedSafety;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
-	QImage _background;
+	Window::Theme::Wallpaper _wallpaper;
+	QImage _background; // The wallpaper as big as it was last drawn.
+	base::Timer _backgroundTimer;
 
 };
 

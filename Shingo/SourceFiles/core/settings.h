@@ -35,6 +35,13 @@ void SetExportOptionsSetting(const Data::ExportOptions &options);
 [[nodiscard]] QString ExportPathSetting();
 void SetExportPathSetting(const QString &path);
 
+// A chat's wallpaper as Window::Theme::Wallpaper writes it, empty for
+// the default.
+[[nodiscard]] QString ChatWallpaperSetting(const QString &conversationId);
+void SetChatWallpaperSetting(
+	const QString &conversationId,
+	const QString &wallpaper);
+
 // Fires whenever one of the settings above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 

@@ -3,6 +3,7 @@
     <file>night.tdesktop-palette</file>
     <file>art/shingo.svg</file>
     <file>art/shingo-shape.svg</file>
+    <file>art/background.tgv</file>
     <file>linux/shingo.desktop</file>
     <file>sounds/notification.ogg</file>
   </qresource>

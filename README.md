@@ -57,9 +57,11 @@ Early. Implemented so far:
   anyone in your contacts) and messages, which open scrolled to the
   message; or in one chat with the search button in its header (Ctrl+F),
   stepping through what it found with the arrow keys
-- The chat's menu (⋮ in its header), like Telegram's: muting, clearing
-  the chat's history and deleting the chat, which deletes its messages
-  on your phone and other devices too, the way Signal does
+- The chat's menu (⋮ in its header), like Telegram's: muting, a
+  wallpaper for the chat (Telegram's pattern over a gradient, a color or
+  a picture, on this computer only), clearing the chat's history and
+  deleting the chat, which deletes its messages on your phone and other
+  devices too, the way Signal does
 - Exporting a chat's history like Telegram does: HTML pages that look
   like Telegram's export, or JSON in Telegram's format, with the photos,
   videos, voice messages, stickers, GIFs and files you pick (downloading

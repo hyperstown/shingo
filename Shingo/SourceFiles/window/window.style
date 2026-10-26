@@ -63,3 +63,18 @@ mainMenuAppLabel: FlatLabel(defaultFlatLabel) {
 mainMenuVersionLabel: FlatLabel(mainMenuAppLabel) {
 	style: defaultTextStyle;
 }
+
+// The wallpaper box, from Telegram Desktop's boxes.style.
+wallpaperTileSize: size(108px, 193px);
+wallpaperTilePadding: 10px;
+wallpaperCheckSize: 29px;
+wallpaperCheckSkip: 5px;
+wallpaperCheckBorder: 2px;
+wallpaperCheckIcon: icon {{ "overview_photo_check", overviewCheckFgActive, point(4px, 8px) }};
+wallpaperFileButton: SettingsButton(defaultSettingsButton) {
+	style: defaultTextStyle;
+	padding: margins(79px, 10px, 8px, 8px);
+	iconLeft: 22px;
+}
+wallpaperFileIcon: icon {{ "info/info_media_photo", windowBoldFg }};
+wallpaperFileSkip: 8px;

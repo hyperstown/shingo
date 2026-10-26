@@ -26,6 +26,12 @@ void Set(const QString &key, bool value) {
 	Changes().fire({});
 }
 
+// Group ids have characters QSettings keys can't, so the keys are hex.
+[[nodiscard]] QString WallpaperKey(const QString &conversationId) {
+	return u"wallpapers/"_q + QString::fromLatin1(
+		conversationId.toUtf8().toHex());
+}
+
 } // namespace
 
 bool NightModeSetting() {
@@ -120,6 +126,22 @@ QString ExportPathSetting() {
 
 void SetExportPathSetting(const QString &path) {
 	Settings().setValue(u"export/path"_q, path);
+	Changes().fire({});
+}
+
+QString ChatWallpaperSetting(const QString &conversationId) {
+	return Settings().value(WallpaperKey(conversationId)).toString();
+}
+
+void SetChatWallpaperSetting(
+		const QString &conversationId,
+		const QString &wallpaper) {
+	auto settings = Settings();
+	if (wallpaper.isEmpty()) {
+		settings.remove(WallpaperKey(conversationId));
+	} else {
+		settings.setValue(WallpaperKey(conversationId), wallpaper);
+	}
 	Changes().fire({});
 }
 
