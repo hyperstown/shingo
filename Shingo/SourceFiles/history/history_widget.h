@@ -43,6 +43,8 @@ public:
 	[[nodiscard]] rpl::producer<> searchRequests() const;
 	// The chat a search is limited to, which keeps our button pressed.
 	void setSearchInChat(const QString &id);
+	// The chat was deleted from its menu.
+	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// A mention was clicked: the person's id.
 	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	void setInfoShown(bool shown);
@@ -56,6 +58,10 @@ protected:
 
 private:
 	void setupTopBar();
+	void showMenu();
+	void confirmClearHistory();
+	void confirmDeleteChat();
+	void createList();
 	void setupComposer();
 	void setupEditBar();
 	void startEditing(const Data::Message &message);
@@ -90,8 +96,10 @@ private:
 	not_null<Ui::FlatLabel*> _status;
 	not_null<Ui::IconButton*> _infoToggle;
 	not_null<Ui::IconButton*> _searchButton;
+	not_null<Ui::IconButton*> _menuToggle;
 	rpl::event_stream<> _infoToggleRequests;
 	rpl::event_stream<> _searchRequests;
+	rpl::event_stream<> _closeRequests;
 	QString _searchInChat;
 	rpl::event_stream<QString> _profileRequests;
 	not_null<Ui::ScrollArea*> _scroll;

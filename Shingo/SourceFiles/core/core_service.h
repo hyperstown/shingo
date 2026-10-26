@@ -94,6 +94,10 @@ public:
 	void setVerified(const QString &conversationId, bool verified);
 	// Sends to people whose safety number changed anyway.
 	void approveSafetyNumbers(const QString &conversationId);
+	// Deletes every message of a chat, here and on our other devices. The
+	// chat stays in the list if `keepInList`, like Telegram's "Clear
+	// history"; otherwise it leaves it, like Signal's "Delete chat".
+	void deleteConversation(const QString &conversationId, bool keepInList);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -102,6 +106,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::Message> messageAdded() const;
 	[[nodiscard]] rpl::producer<Data::Message> messageUpdated() const;
 	[[nodiscard]] rpl::producer<Data::MessageRemoved> messageRemoved() const;
+	// Many of a chat's messages are gone at once: load it again.
+	[[nodiscard]] rpl::producer<QString> conversationCleared() const;
 	[[nodiscard]] auto receiptsLoaded() const
 		-> rpl::producer<Data::MessageReceipts>;
 	[[nodiscard]] auto infoLoaded() const
@@ -135,6 +141,7 @@ private:
 	rpl::event_stream<Data::Message> _messageAdded;
 	rpl::event_stream<Data::Message> _messageUpdated;
 	rpl::event_stream<Data::MessageRemoved> _messageRemoved;
+	rpl::event_stream<QString> _conversationCleared;
 	rpl::event_stream<Data::MessageReceipts> _receiptsLoaded;
 	rpl::event_stream<Data::ConversationInfo> _infoLoaded;
 	rpl::event_stream<Data::SharedMedia> _mediaLoaded;

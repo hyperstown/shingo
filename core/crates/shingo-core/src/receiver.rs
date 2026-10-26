@@ -819,29 +819,19 @@ impl Receiver {
         self.updated_message_events(conversation_id, message.id)
     }
 
-    /// Messages we deleted on another device.
+    /// Messages and chats we deleted on another device. Mirrors
+    /// Signal-Desktop's `ts/util/deleteForMe.preload.ts`.
     fn handle_delete_for_me(
         &self,
         delete: &proto::sync_message::DeleteForMe,
     ) -> Result<Vec<Event>> {
-        use proto::addressable_message::Author;
         let mut events = Vec::new();
         for deletes in &delete.message_deletes {
             for message in &deletes.messages {
-                let author = match &message.author {
-                    Some(Author::AuthorServiceId(id)) => ServiceId::parse_from_service_id_string(id),
-                    Some(Author::AuthorServiceIdBinary(id)) => {
-                        ServiceId::parse_from_service_id_binary(id)
-                    }
-                    _ => None,
-                };
-                let Some(author) = author else {
+                let Some((author, sent_at)) = addressable(message) else {
                     continue;
                 };
-                let Some(stored) = self
-                    .store
-                    .find_message(&author.service_id_string(), message.sent_timestamp())?
-                else {
+                let Some(stored) = self.store.find_message(&author, sent_at)? else {
                     continue;
                 };
                 if let Some(conversation_id) = self.store.delete_message(stored.id)? {
@@ -855,6 +845,88 @@ impl Receiver {
                 }
             }
         }
+        for delete in &delete.conversation_deletes {
+            let Some(conversation_id) = self.deleted_conversation(delete.conversation.as_ref())?
+            else {
+                continue;
+            };
+            let named = |messages: &[proto::AddressableMessage]| {
+                messages.iter().filter_map(addressable).collect::<Vec<_>>()
+            };
+            let mut until = self
+                .store
+                .newest_of(&conversation_id, &named(&delete.most_recent_messages))?;
+            if until.is_none() {
+                until = self.store.newest_of(
+                    &conversation_id,
+                    &named(&delete.most_recent_non_expiring_messages),
+                )?;
+            }
+            let full = delete.is_full_delete();
+            match until {
+                Some(until) => {
+                    self.store
+                        .delete_conversation_messages(&conversation_id, Some(until), !full)?;
+                }
+                None => log::warn!("a chat delete names no message we have"),
+            }
+            if full {
+                self.delete_local_only_conversation(&conversation_id)?;
+            }
+            events.extend(self.cleared_conversation_events(conversation_id)?);
+        }
+        for delete in &delete.local_only_conversation_deletes {
+            let Some(conversation_id) = self.deleted_conversation(delete.conversation.as_ref())?
+            else {
+                continue;
+            };
+            self.delete_local_only_conversation(&conversation_id)?;
+            events.extend(self.cleared_conversation_events(conversation_id)?);
+        }
+        Ok(events)
+    }
+
+    /// Our id of a chat a sync message names, if we have it.
+    fn deleted_conversation(
+        &self,
+        identifier: Option<&proto::ConversationIdentifier>,
+    ) -> Result<Option<String>> {
+        use proto::conversation_identifier::Identifier;
+        let id = match identifier.and_then(|identifier| identifier.identifier.as_ref()) {
+            Some(Identifier::ThreadServiceId(id)) => ServiceId::parse_from_service_id_string(id)
+                .map(|id| id.service_id_string()),
+            Some(Identifier::ThreadServiceIdBinary(id)) => {
+                ServiceId::parse_from_service_id_binary(id).map(|id| id.service_id_string())
+            }
+            Some(Identifier::ThreadGroupId(id)) => Some(groups::conversation_id_of(id)),
+            Some(Identifier::ThreadE164(_)) | None => None,
+        };
+        let Some(id) = id else {
+            log::warn!("a chat delete names a chat we can't tell");
+            return Ok(None);
+        };
+        Ok(self.store.conversation(&id)?.map(|_| id))
+    }
+
+    /// Takes a chat out of the list if nothing in it is a message other
+    /// devices could have, like Signal-Desktop's
+    /// `deleteLocalOnlyConversation`.
+    fn delete_local_only_conversation(&self, conversation_id: &str) -> Result<()> {
+        if self.store.addressable_messages(conversation_id, 1, false)?.is_empty() {
+            self.store
+                .delete_conversation_messages(conversation_id, None, false)?;
+        } else {
+            log::warn!("not deleting a chat that has newer messages");
+        }
+        Ok(())
+    }
+
+    fn cleared_conversation_events(&self, conversation_id: String) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        if let Some(conversation) = self.store.conversation(&conversation_id)? {
+            events.push(Event::ConversationUpdated { conversation });
+        }
+        events.push(Event::ConversationCleared { conversation_id });
         Ok(events)
     }
 
@@ -921,6 +993,17 @@ impl Receiver {
         }
         Ok(events)
     }
+}
+
+/// The author and sent time a sync message names a message by.
+fn addressable(message: &proto::AddressableMessage) -> Option<(String, u64)> {
+    use proto::addressable_message::Author;
+    let author = match &message.author {
+        Some(Author::AuthorServiceId(id)) => ServiceId::parse_from_service_id_string(id),
+        Some(Author::AuthorServiceIdBinary(id)) => ServiceId::parse_from_service_id_binary(id),
+        _ => None,
+    }?;
+    Some((author.service_id_string(), message.sent_timestamp?))
 }
 
 #[cfg(test)]
@@ -1243,6 +1326,63 @@ mod tests {
         assert_eq!(messages[0].body, "");
         let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!(conversation.preview, "This message was deleted.");
+    }
+
+    #[test]
+    fn chats_deleted_on_our_other_devices() {
+        use proto::sync_message::delete_for_me::{ConversationDelete, LocalOnlyConversationDelete};
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        for offset in 0..3 {
+            let sent_at = now + offset;
+            deliver(&receiver, &our_address, &mut alice, &text("hi", sent_at), sent_at);
+        }
+        let alice_id = alice.aci.service_id_string();
+        let conversation = || {
+            Some(proto::ConversationIdentifier {
+                identifier: Some(proto::conversation_identifier::Identifier::ThreadServiceId(
+                    alice_id.clone(),
+                )),
+            })
+        };
+        let named = |sent_at| proto::AddressableMessage {
+            author: Some(proto::addressable_message::Author::AuthorServiceId(
+                alice_id.clone(),
+            )),
+            sent_timestamp: Some(sent_at),
+        };
+        let delete_until = |sent_at| proto::sync_message::DeleteForMe {
+            conversation_deletes: vec![ConversationDelete {
+                conversation: conversation(),
+                most_recent_messages: vec![named(sent_at), named(now)],
+                most_recent_non_expiring_messages: Vec::new(),
+                is_full_delete: Some(true),
+            }],
+            ..Default::default()
+        };
+        let count = || receiver.store.messages(&alice_id, None, 10).unwrap().len();
+        let listed = || receiver.store.conversation(&alice_id).unwrap().unwrap().last_activity > 0;
+
+        // The phone hadn't seen the newest message yet: it stays.
+        let events = receiver.handle_delete_for_me(&delete_until(now + 1)).unwrap();
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, Event::ConversationCleared { .. })));
+        assert_eq!(count(), 1);
+        assert!(listed());
+
+        let local_only = proto::sync_message::DeleteForMe {
+            local_only_conversation_deletes: vec![LocalOnlyConversationDelete {
+                conversation: conversation(),
+            }],
+            ..Default::default()
+        };
+        receiver.handle_delete_for_me(&local_only).unwrap();
+        assert_eq!(count(), 1, "a message the phone could have keeps the chat");
+
+        receiver.handle_delete_for_me(&delete_until(now + 2)).unwrap();
+        assert_eq!(count(), 0);
+        assert!(!listed());
     }
 
     #[test]

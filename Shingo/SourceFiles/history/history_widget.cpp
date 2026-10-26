@@ -14,7 +14,12 @@
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/icon_button_with_text.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/shadow.h"
+#include "ui/text/text_utilities.h"
+#include "ui/mute_menu.h"
 #include "ui/format.h"
 #include "ui/timer_menu.h"
 #include "ui/toast/toast.h"
@@ -78,6 +83,9 @@ Widget::Widget(
 , _searchButton(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarSearch))
+, _menuToggle(Ui::CreateChild<Ui::IconButton>(
+	_topBar.get(),
+	st::historyTopBarMenu))
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
 , _composer(Ui::CreateChild<Ui::RpWidget>(this))
 , _attach(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historyAttach))
@@ -104,6 +112,16 @@ Widget::Widget(
 	setupTopBar();
 	setupComposer();
 	setupEditBar();
+
+	_session->service()->conversationCleared(
+	) | rpl::filter([=](const QString &id) {
+		return (id == _id);
+	}) | rpl::on_next([=] {
+		cancelEditing();
+		cancelReplying();
+		createList();
+		updateGeometry();
+	}, lifetime());
 
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
@@ -145,6 +163,9 @@ void Widget::setupTopBar() {
 	_searchButton->setClickedCallback([=] {
 		_searchRequests.fire({});
 	});
+	_menuToggle->setClickedCallback([=] {
+		showMenu();
+	});
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_topBar->setCursor(style::cur_pointer);
@@ -169,6 +190,130 @@ void Widget::setupTopBar() {
 			st::lineWidth,
 			st::shadowFg);
 	}, _topBar->lifetime());
+}
+
+void Widget::showMenu() {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation) {
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::historyChatMenu);
+	_menuToggle->setForceRippled(true);
+	_menu->setDestroyedCallback(crl::guard(this, [=] {
+		_menuToggle->setForceRippled(false);
+	}));
+	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu.get());
+	const auto service = _session->service();
+	const auto id = _id;
+	if (_session->isSelf(id)) {
+	} else if (conversation->muted) {
+		addAction(u"Unmute notifications"_q, [=] {
+			service->setMutedUntil(id, 0);
+		}, &st::historyMenuIconUnmute);
+	} else {
+		addAction({
+			.text = u"Mute notifications"_q,
+			.icon = &st::historyMenuIconMute,
+			.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
+				Ui::FillMuteMenu(menu, [=](uint64 until) {
+					service->setMutedUntil(id, until);
+				});
+			},
+		});
+		addAction({ .isSeparator = true });
+	}
+	addAction(u"Clear history"_q, [=] {
+		confirmClearHistory();
+	}, &st::historyMenuIconClear);
+	addAction({
+		.text = u"Delete chat"_q,
+		.handler = [=] { confirmDeleteChat(); },
+		.icon = &st::historyMenuIconDeleteChat,
+		.isAttention = true,
+	});
+	_menu->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
+	const auto position = _topBar->mapToGlobal(QPoint(
+		_topBar->width()
+			+ st::historyTopBarMenuPosition.x()
+			+ Ui::BoxShadow::ExtendFor(_menu->st().shadow).right(),
+		st::historyTopBarMenuPosition.y()));
+	_menu->popup(Ui::PopupMenu::ConstrainToParentScreen(_menu.get(), position));
+}
+
+void Widget::confirmClearHistory() {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation) {
+		return;
+	}
+	auto text = TextWithEntities();
+	if (_session->isSelf(_id)) {
+		text.append(u"Are you sure you want to delete all your notes?"_q);
+	} else {
+		text.append(conversation->group
+			? u"Are you sure you want to delete all messages in "_q
+			: u"Are you sure you want to delete all messages in your chat with "_q
+		).append(Ui::Text::Bold(conversation->title)).append('?');
+	}
+	text.append(u"\n\nThey will be deleted from all your devices. "
+		"This can't be undone."_q);
+	const auto service = _session->service();
+	const auto id = _id;
+	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Clear history"_q));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(text),
+			st::boxLabel));
+		box->addButton(rpl::single(u"Clear history"_q), [=] {
+			service->deleteConversation(id, true);
+			box->closeBox();
+		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void Widget::confirmDeleteChat() {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation) {
+		return;
+	}
+	// Signal-Desktop's DeleteMessagesConfirmationDialog says what happens.
+	auto text = TextWithEntities();
+	if (_session->isSelf(_id)) {
+		text.append(u"Are you sure you want to delete Note to Self?"_q);
+	} else {
+		text.append(conversation->group
+			? u"Are you sure you want to delete "_q
+			: u"Are you sure you want to delete the chat with "_q
+		).append(Ui::Text::Bold(conversation->title)).append('?');
+	}
+	text.append(u"\n\nAll its messages will be deleted from all your "
+		"devices."_q);
+	if (conversation->group && !conversation->left) {
+		text.append(u" You will still be a member of this group."_q);
+	}
+	const auto service = _session->service();
+	const auto id = _id;
+	const auto weak = QPointer<Widget>(this);
+	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Delete chat"_q));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(text),
+			st::boxLabel));
+		box->addButton(rpl::single(u"Delete chat"_q), [=] {
+			service->deleteConversation(id, false);
+			box->closeBox();
+			if (weak && weak->_id == id) {
+				weak->_closeRequests.fire({});
+			}
+		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
 }
 
 void Widget::setupComposer() {
@@ -545,6 +690,10 @@ rpl::producer<> Widget::infoToggleRequests() const {
 	return _infoToggleRequests.events();
 }
 
+rpl::producer<> Widget::closeRequests() const {
+	return _closeRequests.events();
+}
+
 rpl::producer<> Widget::searchRequests() const {
 	return _searchRequests.events();
 }
@@ -580,6 +729,16 @@ void Widget::showConversation(const QString &id) {
 		return;
 	}
 
+	createList();
+	updateTitle();
+	updateGeometry();
+	markRead();
+	_field->clear();
+	_field->setFocus();
+	update();
+}
+
+void Widget::createList() {
 	_list = _scroll->setOwnedWidget(object_ptr<ListWidget>(
 		_scroll.get(),
 		_session,
@@ -628,13 +787,6 @@ void Widget::showConversation(const QString &id) {
 		const auto top = _scroll->scrollTop();
 		_list->setVisibleTopBottom(top, top + _scroll->height());
 	}, _list->lifetime());
-
-	updateTitle();
-	updateGeometry();
-	markRead();
-	_field->clear();
-	_field->setFocus();
-	update();
 }
 
 void Widget::updateTitle() {
@@ -729,11 +881,12 @@ void Widget::updateGeometry() {
 	const auto barHeight = st::historyTopBarHeight;
 	const auto &padding = st::historyTopBarPadding;
 	_topBar->setGeometry(0, 0, width(), barHeight);
-	_infoToggle->moveToRight(st::historyTopBarInfoRight, 0);
+	_menuToggle->moveToRight(0, 0);
+	_infoToggle->moveToRight(_menuToggle->width(), 0);
 	_searchButton->moveToRight(
-		st::historyTopBarInfoRight + _infoToggle->width(),
+		_menuToggle->width() + _infoToggle->width(),
 		0);
-	const auto titleRight = st::historyTopBarInfoRight
+	const auto titleRight = _menuToggle->width()
 		+ _infoToggle->width()
 		+ _searchButton->width();
 	_title->resizeToWidth(std::max(

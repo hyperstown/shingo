@@ -14,6 +14,7 @@
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "ui/mute_menu.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/painter.h"
@@ -32,10 +33,6 @@
 
 namespace Info {
 namespace {
-
-// What Signal-Desktop's mute menu offers, from ts/util/getMuteOptions.std.ts.
-constexpr auto kHour = uint64(60 * 60 * 1000);
-constexpr auto kMuteAlways = uint64(9007199254740991); // Number.MAX_SAFE_INTEGER
 
 [[nodiscard]] QString Count(int count, const QString &one, const QString &many) {
 	return (count == 1) ? (u"1 "_q + one) : u"%1 %2"_q.arg(count).arg(many);
@@ -571,19 +568,9 @@ void ProfileWidget::showMuteMenu() {
 	_menu = base::make_unique_q<Ui::PopupMenu>(this);
 	const auto service = _session->service();
 	const auto id = _id;
-	const auto add = [&](const QString &text, uint64 duration) {
-		_menu->addAction(text, [=] {
-			const auto now = uint64(QDateTime::currentMSecsSinceEpoch());
-			service->setMutedUntil(
-				id,
-				duration ? (now + duration) : kMuteAlways);
-		});
-	};
-	add(u"Mute for 1 hour"_q, kHour);
-	add(u"Mute for 8 hours"_q, 8 * kHour);
-	add(u"Mute for 1 day"_q, 24 * kHour);
-	add(u"Mute for 1 week"_q, 7 * 24 * kHour);
-	add(u"Mute always"_q, 0);
+	Ui::FillMuteMenu(_menu.get(), [=](uint64 until) {
+		service->setMutedUntil(id, until);
+	});
 	_menu->popup(QCursor::pos());
 }
 

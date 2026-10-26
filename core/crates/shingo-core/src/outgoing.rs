@@ -366,12 +366,7 @@ impl Outgoing {
         let mut by_conversation: Vec<proto::sync_message::delete_for_me::MessageDeletes> =
             Vec::new();
         for (conversation, author, sent_at) in deleted {
-            let message = proto::AddressableMessage {
-                author: Some(proto::addressable_message::Author::AuthorServiceId(
-                    author.clone(),
-                )),
-                sent_timestamp: Some(*sent_at),
-            };
+            let message = addressable(author, *sent_at);
             match by_conversation
                 .iter_mut()
                 .find(|deletes| deletes.conversation.as_ref() == Some(conversation))
@@ -383,14 +378,66 @@ impl Outgoing {
                 }),
             }
         }
+        self.send_delete_for_me(
+            chat,
+            proto::sync_message::DeleteForMe {
+                message_deletes: by_conversation,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Tells our other devices we deleted a chat's messages: the ones up
+    /// to the newest of `recent` they have (or of `lasting`, the newest
+    /// that don't disappear, if they have none of those). With `full` the
+    /// chat leaves their chat list too; a chat with nothing they could
+    /// find in it just goes. Mirrors Signal-Desktop's
+    /// `destroyMessagesInner` in `ts/models/conversations.preload.ts`.
+    pub async fn send_conversation_delete_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        conversation: proto::ConversationIdentifier,
+        recent: &[(String, u64)],
+        lasting: &[(String, u64)],
+        full: bool,
+    ) -> Result<()> {
+        use proto::sync_message::delete_for_me::{ConversationDelete, LocalOnlyConversationDelete};
+        let delete = if recent.is_empty() {
+            proto::sync_message::DeleteForMe {
+                local_only_conversation_deletes: vec![LocalOnlyConversationDelete {
+                    conversation: Some(conversation),
+                }],
+                ..Default::default()
+            }
+        } else {
+            let addressables = |messages: &[(String, u64)]| {
+                messages
+                    .iter()
+                    .map(|(author, sent_at)| addressable(author, *sent_at))
+                    .collect()
+            };
+            proto::sync_message::DeleteForMe {
+                conversation_deletes: vec![ConversationDelete {
+                    conversation: Some(conversation),
+                    most_recent_messages: addressables(recent),
+                    most_recent_non_expiring_messages: addressables(lasting),
+                    is_full_delete: Some(full),
+                }],
+                ..Default::default()
+            }
+        };
+        self.send_delete_for_me(chat, delete).await
+    }
+
+    async fn send_delete_for_me(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        delete: proto::sync_message::DeleteForMe,
+    ) -> Result<()> {
         let content = proto::Content {
             content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::DeleteForMe(
-                    proto::sync_message::DeleteForMe {
-                        message_deletes: by_conversation,
-                        ..Default::default()
-                    },
-                )),
+                content: Some(proto::sync_message::Content::DeleteForMe(delete)),
                 ..Default::default()
             })),
             ..Default::default()
@@ -728,6 +775,16 @@ impl Outgoing {
             status,
             ..message.clone()
         })
+    }
+}
+
+/// A message as sync messages name it: by author and sent time.
+fn addressable(author: &str, sent_at: u64) -> proto::AddressableMessage {
+    proto::AddressableMessage {
+        author: Some(proto::addressable_message::Author::AuthorServiceId(
+            author.to_owned(),
+        )),
+        sent_timestamp: Some(sent_at),
     }
 }
 

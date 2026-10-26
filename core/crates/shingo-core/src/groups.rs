@@ -71,7 +71,11 @@ pub fn secret_params(master_key: &[u8]) -> Option<GroupSecretParams> {
 
 /// Our conversation id for a group: "group:" and the base64 group id.
 pub fn conversation_id(secret: &GroupSecretParams) -> String {
-    format!("group:{}", BASE64.encode(secret.get_group_identifier()))
+    conversation_id_of(&secret.get_group_identifier())
+}
+
+pub fn conversation_id_of(group_id: &[u8]) -> String {
+    format!("group:{}", BASE64.encode(group_id))
 }
 
 fn random() -> [u8; 32] {

@@ -28,11 +28,34 @@ historyTopBarInfo: IconButton {
 	ripple: defaultRippleAnimationBgOver;
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
-historyTopBarInfoRight: 8px;
 historyTopBarSearch: IconButton(historyTopBarInfo) {
 	icon: icon {{ "top_bar_search", menuIconFg }};
 	iconOver: icon {{ "top_bar_search", menuIconFgOver }};
 }
+historyTopBarMenu: IconButton(historyTopBarInfo) {
+	width: 44px;
+	icon: menuToggleIcon;
+	iconOver: menuToggleIconOver;
+	iconPosition: point(16px, 17px);
+}
+historyTopBarMenuPosition: point(-6px, 45px);
+
+// The chat's menu in the header, Telegram's with a thick separator.
+historyChatMenuSeparator: MenuSeparator(defaultMenuSeparator) {
+	padding: margins(0px, 4px, 0px, 4px);
+	width: 6px;
+}
+historyChatMenu: PopupMenu(popupMenuWithIcons) {
+	menu: Menu(menuWithIcons) {
+		separator: historyChatMenuSeparator;
+	}
+}
+historyMenuIconMute: icon {{ "menu/mute", menuIconColor }};
+historyMenuIconUnmute: icon {{ "menu/unmute", menuIconColor }};
+historyMenuIconWallpaper: icon {{ "menu/colors", menuIconColor }};
+historyMenuIconExport: icon {{ "menu/export", menuIconColor }};
+historyMenuIconClear: icon {{ "menu/clear", menuIconColor }};
+historyMenuIconDeleteChat: icon {{ "menu/delete", menuIconAttentionColor }};
 
 msgTextStyle: TextStyle(defaultTextStyle) {
 	font: font(fsize);

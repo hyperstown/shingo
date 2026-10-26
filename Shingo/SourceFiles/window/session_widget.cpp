@@ -67,6 +67,10 @@ SessionWidget::SessionWidget(
 	_dialogs->mainMenuRequests(
 	) | rpl::start_to_stream(_mainMenuRequests, _dialogs->lifetime());
 
+	_history->closeRequests(
+	) | rpl::on_next([=] {
+		showConversation(QString());
+	}, lifetime());
 	_history->searchRequests(
 	) | rpl::on_next([=] {
 		_dialogs->searchInChat(_history->conversationId());

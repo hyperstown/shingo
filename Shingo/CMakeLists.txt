@@ -85,6 +85,8 @@ PRIVATE
     ui/format.h
     ui/logo.cpp
     ui/logo.h
+    ui/mute_menu.cpp
+    ui/mute_menu.h
     ui/timer_menu.cpp
     ui/timer_menu.h
     ui/userpic.cpp

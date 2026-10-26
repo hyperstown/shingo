@@ -415,6 +415,8 @@ void Service::handleEvent(const QCborMap &event) {
 			.kind = ParseMediaKind(event[u"kind"_q].toString()),
 			.items = std::move(items),
 		});
+	} else if (type == u"conversation_cleared"_q) {
+		_conversationCleared.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"search_results"_q) {
 		auto results = std::vector<Data::SearchResult>();
 		for (const auto &item : event[u"results"_q].toArray()) {
@@ -647,6 +649,16 @@ void Service::searchMessages(
 	send(command);
 }
 
+void Service::deleteConversation(
+		const QString &conversationId,
+		bool keepInList) {
+	send(QCborMap{
+		{ u"type"_q, u"delete_conversation"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"keep_in_list"_q, keepInList },
+	});
+}
+
 void Service::loadSafetyNumber(const QString &conversationId) {
 	send(QCborMap{
 		{ u"type"_q, u"load_safety_number"_q },
@@ -734,6 +746,10 @@ rpl::producer<Data::SharedMedia> Service::mediaLoaded() const {
 
 rpl::producer<Data::SafetyNumber> Service::safetyNumberLoaded() const {
 	return _safetyNumberLoaded.events();
+}
+
+rpl::producer<QString> Service::conversationCleared() const {
+	return _conversationCleared.events();
 }
 
 rpl::producer<Data::SearchResults> Service::searchResults() const {

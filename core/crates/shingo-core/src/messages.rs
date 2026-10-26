@@ -171,6 +171,14 @@ pub struct SearchResult {
     pub text: String,
 }
 
+/// A message our other devices can find, for syncing deletes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddressableMessage {
+    pub author: String,
+    pub sent_at: u64,
+    pub disappearing: bool,
+}
+
 /// The most messages a search finds, in all chats and in one.
 const SEARCH_LIMIT: usize = 50;
 const CHAT_SEARCH_LIMIT: usize = 500;
@@ -1203,6 +1211,104 @@ impl Store {
         Ok(Some(message.conversation_id))
     }
 
+    /// The newest messages of a chat that our other devices can find by
+    /// author and time, newest first: up to `limit`, and only ones that
+    /// don't disappear if `lasting`. Mirrors Signal-Desktop's
+    /// `getMostRecentAddressableMessages` and
+    /// `getMostRecentAddressableNondisappearingMessages`.
+    pub fn addressable_messages(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        lasting: bool,
+    ) -> Result<Vec<AddressableMessage>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT author, sent_at, expire_timer FROM messages
+             WHERE conversation_id = ?1 AND kind = 0 AND (NOT ?2 OR expire_timer = 0)
+             ORDER BY received_at DESC, id DESC
+             LIMIT ?3",
+        )?;
+        let rows = statement
+            .query_map(params![conversation_id, lasting, limit], |row| {
+                Ok(AddressableMessage {
+                    author: row.get(0)?,
+                    sent_at: row.get::<_, i64>(1)? as u64,
+                    disappearing: row.get::<_, u32>(2)? > 0,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// When the newest of these messages, which another device named, was
+    /// sent, if we have any of them in the chat.
+    pub fn newest_of(
+        &self,
+        conversation_id: &str,
+        messages: &[(String, u64)],
+    ) -> Result<Option<u64>> {
+        let connection = self.connection();
+        let mut newest = None;
+        for (author, sent_at) in messages {
+            let found = connection
+                .query_row(
+                    "SELECT 1 FROM messages
+                     WHERE conversation_id = ?1 AND author = ?2 AND sent_at = ?3",
+                    params![conversation_id, author, *sent_at as i64],
+                    |_| Ok(*sent_at),
+                )
+                .optional()?;
+            newest = newest.max(found);
+        }
+        Ok(newest)
+    }
+
+    /// Deletes a chat's messages sent up to `until`, or all of them, with
+    /// their files. Unless `keep_in_list`, a chat left without messages
+    /// leaves the chat list and the archive until a new one comes, like
+    /// Signal's "Delete chat".
+    pub fn delete_conversation_messages(
+        &self,
+        conversation_id: &str,
+        until: Option<u64>,
+        keep_in_list: bool,
+    ) -> Result<()> {
+        let until = until.map_or(i64::MAX, |until| until.min(i64::MAX as u64) as i64);
+        let files: Vec<String> = {
+            let connection = self.connection();
+            let mut statement = connection.prepare(
+                "SELECT a.file FROM attachments a JOIN messages m ON m.id = a.message_id
+                 WHERE m.conversation_id = ?1 AND m.sent_at <= ?2 AND a.file IS NOT NULL",
+            )?;
+            statement
+                .query_map(params![conversation_id, until], |row| row.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        {
+            let connection = self.connection();
+            connection.execute(
+                "DELETE FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2",
+                params![conversation_id, until],
+            )?;
+            if !keep_in_list {
+                connection.execute(
+                    "UPDATE conversations SET
+                        last_activity = COALESCE(
+                            (SELECT MAX(sent_at) FROM messages WHERE conversation_id = ?1), 0),
+                        archived = archived AND EXISTS (
+                            SELECT 1 FROM messages WHERE conversation_id = ?1)
+                     WHERE id = ?1",
+                    [conversation_id],
+                )?;
+            }
+        }
+        for file in files {
+            self.remove_file(&file);
+        }
+        Ok(())
+    }
+
     fn remove_attachments(&self, message_id: i64) -> Result<()> {
         let files: Vec<String> = {
             let connection = self.connection();
@@ -1846,6 +1952,42 @@ mod tests {
         assert_eq!(found[0].text, "ŻÓŁW again", "newest first");
         assert!(store.search_messages("secret", None).unwrap().is_empty());
         assert!(store.search_messages("  ", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chats_are_cleared_and_deleted() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        for sent_at in [100, 200, 300] {
+            store.insert_message(&message("them", sent_at, "hi")).unwrap();
+        }
+        let mut disappearing = message("them", 400, "gone soon");
+        disappearing.expire_timer = 60;
+        store.insert_message(&disappearing).unwrap();
+
+        let recent = store.addressable_messages("them", 5, false).unwrap();
+        let times = recent.iter().map(|m| m.sent_at).collect::<Vec<_>>();
+        assert_eq!(times, [400, 300, 200, 100], "newest first");
+        assert!(recent[0].disappearing);
+        assert_eq!(store.addressable_messages("them", 5, true).unwrap().len(), 3);
+
+        let named = [("them".to_owned(), 200), ("them".to_owned(), 999)];
+        assert_eq!(store.newest_of("them", &named).unwrap(), Some(200));
+
+        store.delete_conversation_messages("them", Some(200), false).unwrap();
+        assert_eq!(store.messages("them", None, 10).unwrap().len(), 2);
+        assert_eq!(store.conversation("them").unwrap().unwrap().last_activity, 400);
+
+        store.delete_conversation_messages("them", None, true).unwrap();
+        assert!(store.messages("them", None, 10).unwrap().is_empty());
+        let conversation = store.conversation("them").unwrap().unwrap();
+        assert_eq!(conversation.last_activity, 400, "a cleared chat stays in the list");
+
+        store.set_archived("them", true).unwrap();
+        store.delete_conversation_messages("them", None, false).unwrap();
+        let conversation = store.conversation("them").unwrap().unwrap();
+        assert_eq!(conversation.last_activity, 0, "a deleted chat leaves the list");
+        assert!(!conversation.archived);
     }
 
     #[test]

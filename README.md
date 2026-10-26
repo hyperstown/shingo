@@ -57,6 +57,9 @@ Early. Implemented so far:
   anyone in your contacts) and messages, which open scrolled to the
   message; or in one chat with the search button in its header (Ctrl+F),
   stepping through what it found with the arrow keys
+- The chat's menu (⋮ in its header), like Telegram's: muting, clearing
+  the chat's history and deleting the chat, which deletes its messages
+  on your phone and other devices too, the way Signal does
 - Chats archived on your phone sit behind an "Archived chats" row, like
   Telegram's archive, and come back on a new message the way Signal does
   it

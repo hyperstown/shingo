@@ -160,6 +160,13 @@ pub enum Command {
     ApproveSafetyNumbers {
         conversation_id: String,
     },
+    /// Deletes every message of a chat, here and on our other devices.
+    /// The chat stays in the list with `keep_in_list` (Telegram's "Clear
+    /// history"), otherwise it leaves it (Signal's "Delete chat").
+    DeleteConversation {
+        conversation_id: String,
+        keep_in_list: bool,
+    },
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -228,6 +235,8 @@ pub enum Event {
     MessageUpdated { message: Message },
     /// Deleted for us, gone without a trace.
     MessageRemoved { conversation_id: String, message_id: i64 },
+    /// Many of a chat's messages are gone at once: load it again.
+    ConversationCleared { conversation_id: String },
     Receipts { message_id: i64, receipts: Vec<messages::Receipt> },
     Info { info: info::ConversationInfo },
     SearchResults {
@@ -326,6 +335,10 @@ const PROFILE_OPEN_AGE: u64 = 60 * 60 * 1000;
 const DELETE_FOR_EVERYONE_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
 const EDIT_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
 const MAX_EDITS: u32 = 10;
+
+/// How many of a chat's newest messages a chat delete names, from
+/// Signal-Desktop's `destroyMessagesInner`.
+const DELETE_SYNC_MESSAGES: u32 = 5;
 
 /// How other devices refer to a conversation in sync messages.
 fn conversation_identifier(conversation_id: &str) -> proto::ConversationIdentifier {
@@ -1039,6 +1052,73 @@ impl Shared {
             && let Err(error) = outgoing.send_delete_sync(chat, &synced).await
         {
             log::warn!("failed to sync deleted messages to our devices: {error}");
+        }
+    }
+
+    /// Deletes a chat's messages here, then tells our other devices.
+    /// Mirrors Signal-Desktop's `destroyMessagesInner` in
+    /// `ts/models/conversations.preload.ts`.
+    async fn delete_conversation(self: Arc<Self>, conversation_id: String, keep_in_list: bool) {
+        let named = |messages: Vec<messages::AddressableMessage>| {
+            messages
+                .into_iter()
+                .map(|message| (message.author, message.sent_at))
+                .collect::<Vec<_>>()
+        };
+        let recent = match self
+            .store
+            .addressable_messages(&conversation_id, DELETE_SYNC_MESSAGES, false)
+        {
+            Ok(recent) => recent,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        let lasting = if recent.iter().any(|message| message.disappearing) {
+            self.store
+                .addressable_messages(&conversation_id, DELETE_SYNC_MESSAGES, true)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Err(error) =
+            self.store
+                .delete_conversation_messages(&conversation_id, None, keep_in_list)
+        {
+            log::error!("failed to delete a chat: {error}");
+            self.push_error("Couldn't delete the messages.");
+            return;
+        }
+        self.push_conversation(&conversation_id);
+        self.queue.push(Event::ConversationCleared {
+            conversation_id: conversation_id.clone(),
+        });
+
+        // A cleared chat with nothing the phone could find stays as it is
+        // there; Signal has no way to say "keep it" for that.
+        if recent.is_empty() && keep_in_list {
+            return;
+        }
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let Some(chat) = self.chat.read().await.clone() else {
+            log::warn!("offline, not syncing a deleted chat");
+            return;
+        };
+        if let Err(error) = outgoing
+            .send_conversation_delete_sync(
+                &chat,
+                conversation_identifier(&conversation_id),
+                &named(recent),
+                &named(lasting),
+                !keep_in_list,
+            )
+            .await
+        {
+            log::warn!("failed to sync a deleted chat to our devices: {error}");
         }
     }
 
@@ -1858,6 +1938,16 @@ impl Core {
                         results,
                     });
                 });
+            }
+            Command::DeleteConversation {
+                conversation_id,
+                keep_in_list,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .delete_conversation(conversation_id, keep_in_list),
+                );
             }
             Command::LoadSafetyNumber { conversation_id } => {
                 let shared = self.shared.clone();
