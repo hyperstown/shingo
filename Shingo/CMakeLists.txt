@@ -93,6 +93,8 @@ PRIVATE
     window/main_window.h
     window/session_widget.cpp
     window/session_widget.h
+    window/window_launcher.cpp
+    window/window_launcher.h
     window/window_main_menu.cpp
     window/window_main_menu.h
     window/window_notifications.cpp

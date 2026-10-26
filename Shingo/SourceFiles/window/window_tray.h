@@ -1,6 +1,8 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/timer.h"
+
 class QMenu;
 class QSystemTrayIcon;
 
@@ -25,6 +27,7 @@ private:
 	const not_null<QWidget*> _window;
 	std::unique_ptr<QSystemTrayIcon> _icon;
 	std::unique_ptr<QMenu> _menu;
+	base::Timer _launcherRetry;
 	int _unreadCount = 0;
 
 };

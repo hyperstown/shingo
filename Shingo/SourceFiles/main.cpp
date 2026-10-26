@@ -4,6 +4,7 @@
 #include "core/sandbox.h"
 #include "media/media_prepare.h"
 #include "window/main_window.h"
+#include "window/window_launcher.h"
 #include "window/window_theme.h"
 #include "base/call_delayed.h"
 #include "base/concurrent_timer.h"
@@ -178,6 +179,7 @@ int main(int argc, char *argv[]) {
 
 	auto sandbox = Core::Sandbox(argc, argv);
 	QApplication::setWindowIcon(Ui::LogoIcon());
+	Window::InstallLauncher();
 	auto processor = Ui::MainQueueProcessor();
 	auto timers = base::ConcurrentTimerEnvironment();
 

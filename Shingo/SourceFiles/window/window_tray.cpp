@@ -1,11 +1,13 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_tray.h"
 
-#include "ui/logo.h"
+#include "base/event_filter.h"
 #include "ui/painter.h"
 
 #include <QtDBus/QDBusConnection>
 #include <QtDBus/QDBusMessage>
+#include <QtGui/QPalette>
+#include <QtSvg/QSvgRenderer>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QSystemTrayIcon>
@@ -17,18 +19,37 @@ namespace {
 
 const auto kLauncherPath = u"/com/canonical/unity/launcherentry/shingo"_q;
 
-// The logo with a badge for the unread count, like Telegram's tray icon.
-[[nodiscard]] QPixmap TrayPixmap(int size, int count) {
-	auto image = QImage(
+// Text darker than this means a light panel.
+constexpr auto kLightPanelText = 128;
+
+// The taskbar learns about a launcher entry we just wrote a moment after
+// we start, and drops counts for entries it doesn't know yet.
+constexpr auto kLauncherRetryDelay = crl::time(5000);
+
+// The white lighthouse outline, in the desktop's text color where that
+// is dark, so that it shows on light panels too.
+[[nodiscard]] QImage Shape(int size) {
+	static auto renderer = QSvgRenderer(u":/gui/art/shingo-shape.svg"_q);
+	auto result = QImage(
 		QSize(size, size),
 		QImage::Format_ARGB32_Premultiplied);
-	image.fill(Qt::transparent);
+	result.fill(Qt::transparent);
+	auto p = QPainter(&result);
+	renderer.render(&p, QRectF(0, 0, size, size));
+	const auto text = QGuiApplication::palette().color(QPalette::WindowText);
+	if (text.lightness() < kLightPanelText) {
+		p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+		p.fillRect(result.rect(), text);
+	}
+	return result;
+}
+
+// The shape with a badge for the unread count, like Telegram's tray icon.
+[[nodiscard]] QPixmap TrayPixmap(int size, int count) {
+	auto image = Shape(size);
 	{
 		auto p = QPainter(&image);
 		auto hq = PainterHighQualityEnabler(p);
-		auto logo = Ui::Logo(size);
-		logo.setDevicePixelRatio(1.);
-		p.drawImage(QRect(0, 0, size, size), logo);
 		if (count > 0) {
 			const auto text = (count > 99)
 				? u"99+"_q
@@ -59,7 +80,9 @@ const auto kLauncherPath = u"/com/canonical/unity/launcherentry/shingo"_q;
 } // namespace
 
 Tray::Tray(not_null<QWidget*> window, Fn<void()> quit)
-: _window(window) {
+: _window(window)
+, _launcherRetry([=] { updateLauncherCount(); }) {
+	_launcherRetry.callOnce(kLauncherRetryDelay);
 	if (!QSystemTrayIcon::isSystemTrayAvailable()) {
 		return;
 	}
@@ -79,6 +102,13 @@ Tray::Tray(not_null<QWidget*> window, Fn<void()> quit)
 		});
 	refreshIcon();
 	_icon->show();
+
+	base::install_event_filter(_icon.get(), qApp, [=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::ApplicationPaletteChange) {
+			refreshIcon();
+		}
+		return base::EventFilterResult::Continue;
+	});
 }
 
 Tray::~Tray() = default;

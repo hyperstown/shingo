@@ -87,7 +87,10 @@ scripts/build.sh image      # rebuild the container image
 The first build compiles libsignal and BoringSSL and takes several minutes.
 
 Run it on the host with `build/Debug/shingo`. Data lives in
-`~/.local/share/Shingo`.
+`~/.local/share/Shingo`. Like Telegram Desktop, Shingo writes a
+`shingo.desktop` entry and icon to `~/.local/share` when there is none,
+pointing at wherever it runs from; the taskbar needs the entry for the
+unread count. An installed entry is left alone.
 
 To get Shingo into your application launcher with its icon:
 
