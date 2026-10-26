@@ -29,6 +29,10 @@ historyTopBarInfo: IconButton {
 }
 historyTopBarInfoActive: icon {{ "top_bar_profile", windowActiveTextFg }};
 historyTopBarInfoRight: 8px;
+historyTopBarSearch: IconButton(historyTopBarInfo) {
+	icon: icon {{ "top_bar_search", menuIconFg }};
+	iconOver: icon {{ "top_bar_search", menuIconFgOver }};
+}
 
 msgTextStyle: TextStyle(defaultTextStyle) {
 	font: font(fsize);

@@ -14,7 +14,8 @@ namespace Dialogs {
 
 // The chats, newest first, with the archived ones behind a row of their
 // own; or, while searching, the chats and contacts whose name matches
-// and the messages that have the text.
+// and the messages that have the text. Searching in one chat finds only
+// its messages, shown with who wrote them.
 class List final : public Ui::RpWidget {
 public:
 	List(QWidget *parent, not_null<Data::Session*> session);
@@ -22,13 +23,22 @@ public:
 	void setActive(const QString &id);
 	void setQuery(const QString &query);
 	void setArchive(bool shown);
+	void setSearchInChat(const QString &id);
+
+	// For the search field's arrow keys and Enter.
+	void selectSkip(int direction);
+	bool chooseSelected();
+	// The part of the list to scroll into view: top and bottom.
+	[[nodiscard]] rpl::producer<std::pair<int, int>> scrollToRequests() const;
 
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	// A message found by the search: its chat and id.
 	[[nodiscard]] auto messageChosen() const
 		-> rpl::producer<std::pair<QString, int64>>;
 	[[nodiscard]] rpl::producer<> archiveRequests() const;
+	// Nothing to show, and no search still running.
 	[[nodiscard]] bool empty() const;
+	[[nodiscard]] rpl::producer<bool> emptyValue() const;
 
 protected:
 	int resizeGetHeight(int newWidth) override;
@@ -48,6 +58,7 @@ private:
 	struct Row {
 		Kind kind = Kind::Chat;
 		QString id;
+		QString photo; // Whose userpic, the chat's when empty.
 		int64 messageId = 0;
 		bool group = false;
 		bool self = false;
@@ -69,6 +80,8 @@ private:
 	void paintRow(Painter &p, const Row &row, bool over, bool active);
 	void paintHeader(Painter &p, const Row &row);
 	void updateOver(QPoint position);
+	void setOver(int index);
+	void choose(int index);
 	[[nodiscard]] int rowAt(QPoint position) const;
 	void updateRow(int index);
 
@@ -76,14 +89,19 @@ private:
 	std::vector<Row> _rows;
 	QString _active;
 	QString _query;
+	QString _searchInChat;
+	int64 _activeMessage = 0;
 	bool _archive = false;
 	std::vector<Data::SearchResult> _found;
+	bool _searching = false;
 	base::Timer _searchTimer;
+	rpl::variable<bool> _empty = true;
 	int _over = -1;
 	int _pressed = -1;
 	rpl::event_stream<QString> _chosen;
 	rpl::event_stream<std::pair<QString, int64>> _messageChosen;
 	rpl::event_stream<> _archiveRequests;
+	rpl::event_stream<std::pair<int, int>> _scrollToRequests;
 
 };
 

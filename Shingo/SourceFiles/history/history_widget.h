@@ -39,6 +39,10 @@ public:
 
 	// The chat header and its info button toggle the info column.
 	[[nodiscard]] rpl::producer<> infoToggleRequests() const;
+	// The search button: search messages in this chat.
+	[[nodiscard]] rpl::producer<> searchRequests() const;
+	// The chat a search is limited to, which keeps our button pressed.
+	void setSearchInChat(const QString &id);
 	// A mention was clicked: the person's id.
 	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	void setInfoShown(bool shown);
@@ -85,7 +89,10 @@ private:
 	not_null<Ui::FlatLabel*> _title;
 	not_null<Ui::FlatLabel*> _status;
 	not_null<Ui::IconButton*> _infoToggle;
+	not_null<Ui::IconButton*> _searchButton;
 	rpl::event_stream<> _infoToggleRequests;
+	rpl::event_stream<> _searchRequests;
+	QString _searchInChat;
 	rpl::event_stream<QString> _profileRequests;
 	not_null<Ui::ScrollArea*> _scroll;
 	ListWidget *_list = nullptr;

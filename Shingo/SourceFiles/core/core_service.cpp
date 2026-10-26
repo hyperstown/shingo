@@ -430,6 +430,7 @@ void Service::handleEvent(const QCborMap &event) {
 		}
 		_searchResults.fire({
 			.query = event[u"query"_q].toString(),
+			.conversationId = event[u"conversation_id"_q].toString(),
 			.results = std::move(results),
 		});
 	} else if (type == u"safety_number"_q) {
@@ -633,11 +634,17 @@ void Service::setTimer(const QString &conversationId, int seconds) {
 	});
 }
 
-void Service::searchMessages(const QString &query) {
-	send(QCborMap{
+void Service::searchMessages(
+		const QString &query,
+		const QString &conversationId) {
+	auto command = QCborMap{
 		{ u"type"_q, u"search_messages"_q },
 		{ u"query"_q, query },
-	});
+	};
+	if (!conversationId.isEmpty()) {
+		command.insert(u"conversation_id"_q, conversationId);
+	}
+	send(command);
 }
 
 void Service::loadSafetyNumber(const QString &conversationId) {

@@ -55,7 +55,8 @@ Early. Implemented so far:
   apply too)
 - Search in the chat list for chats, contacts (to start a chat with
   anyone in your contacts) and messages, which open scrolled to the
-  message
+  message; or in one chat with the search button in its header (Ctrl+F),
+  stepping through what it found with the arrow keys
 - Chats archived on your phone sit behind an "Archived chats" row, like
   Telegram's archive, and come back on a new message the way Signal does
   it

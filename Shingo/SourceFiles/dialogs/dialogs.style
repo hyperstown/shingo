@@ -122,3 +122,22 @@ dialogsNotesUserpic: icon {{ "dialogs/avatar_notes", historyPeerUserpicFg }};
 dialogsArchiveUserpic: icon {{ "archive_userpic", historyPeerUserpicFg }};
 dialogsSearchHeaderHeight: 28px;
 dialogsSearchHeaderTop: 5px;
+
+// The chat a search is limited to, under the search field.
+dialogsSearchInHeight: 38px;
+dialogsSearchInPhotoSize: 28px;
+dialogsSearchInPhotoPadding: 10px;
+dialogsSearchInSkip: 10px;
+dialogsSearchInNameTop: 9px;
+dialogsCancelSearchInPeer: IconButton {
+	width: 40px;
+	height: 40px;
+
+	icon: icon {{ "dialogs/dialogs_cancel_search", dialogsMenuIconFg }};
+	iconOver: icon {{ "dialogs/dialogs_cancel_search", dialogsMenuIconFgOver }};
+	iconPosition: point(11px, 11px);
+
+	rippleAreaPosition: point(3px, 3px);
+	rippleAreaSize: 34px;
+	ripple: defaultRippleAnimationBgOver;
+}

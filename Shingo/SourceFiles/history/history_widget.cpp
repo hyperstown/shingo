@@ -75,6 +75,9 @@ Widget::Widget(
 , _infoToggle(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarInfo))
+, _searchButton(Ui::CreateChild<Ui::IconButton>(
+	_topBar.get(),
+	st::historyTopBarSearch))
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
 , _composer(Ui::CreateChild<Ui::RpWidget>(this))
 , _attach(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historyAttach))
@@ -138,6 +141,9 @@ Widget::Widget(
 void Widget::setupTopBar() {
 	_infoToggle->setClickedCallback([=] {
 		_infoToggleRequests.fire({});
+	});
+	_searchButton->setClickedCallback([=] {
+		_searchRequests.fire({});
 	});
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -539,6 +545,15 @@ rpl::producer<> Widget::infoToggleRequests() const {
 	return _infoToggleRequests.events();
 }
 
+rpl::producer<> Widget::searchRequests() const {
+	return _searchRequests.events();
+}
+
+void Widget::setSearchInChat(const QString &id) {
+	_searchInChat = id;
+	_searchButton->setForceRippled(!_id.isEmpty() && _searchInChat == _id);
+}
+
 rpl::producer<QString> Widget::profileRequests() const {
 	return _profileRequests.events();
 }
@@ -553,6 +568,7 @@ void Widget::showConversation(const QString &id) {
 	cancelEditing();
 	cancelReplying();
 	_id = id;
+	setSearchInChat(_searchInChat);
 	const auto shown = !_id.isEmpty();
 	_topBar->setVisible(shown);
 	_scroll->setVisible(shown);
@@ -714,8 +730,12 @@ void Widget::updateGeometry() {
 	const auto &padding = st::historyTopBarPadding;
 	_topBar->setGeometry(0, 0, width(), barHeight);
 	_infoToggle->moveToRight(st::historyTopBarInfoRight, 0);
+	_searchButton->moveToRight(
+		st::historyTopBarInfoRight + _infoToggle->width(),
+		0);
 	const auto titleRight = st::historyTopBarInfoRight
-		+ _infoToggle->width();
+		+ _infoToggle->width()
+		+ _searchButton->width();
 	_title->resizeToWidth(std::max(
 		std::min(
 			_title->textMaxWidth(),

@@ -86,7 +86,10 @@ public:
 	void setMutedUntil(const QString &conversationId, uint64 until);
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
-	void searchMessages(const QString &query);
+	// In every chat, or only in `conversationId`.
+	void searchMessages(
+		const QString &query,
+		const QString &conversationId = QString());
 	void loadSafetyNumber(const QString &conversationId);
 	void setVerified(const QString &conversationId, bool verified);
 	// Sends to people whose safety number changed anyway.

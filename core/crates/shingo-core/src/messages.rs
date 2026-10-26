@@ -171,8 +171,9 @@ pub struct SearchResult {
     pub text: String,
 }
 
-/// The most messages a search finds.
+/// The most messages a search finds, in all chats and in one.
 const SEARCH_LIMIT: usize = 50;
+const CHAT_SEARCH_LIMIT: usize = 500;
 
 /// One recipient's receipts for one of our messages.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -466,9 +467,14 @@ impl Store {
         Ok(())
     }
 
-    /// The newest messages whose text has `query` in it, ignoring case.
-    /// SQLite only folds ASCII case, so the matching happens here.
-    pub fn search_messages(&self, query: &str) -> Result<Vec<SearchResult>> {
+    /// The newest messages whose text has `query` in it, ignoring case,
+    /// in every chat or in one. SQLite only folds ASCII case, so the
+    /// matching happens here.
+    pub fn search_messages(
+        &self,
+        query: &str,
+        conversation_id: Option<&str>,
+    ) -> Result<Vec<SearchResult>> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return Ok(Vec::new());
@@ -478,9 +484,15 @@ impl Store {
             "SELECT id, conversation_id, author, outgoing, sent_at, body, body_ranges
              FROM messages
              WHERE kind = 0 AND deleted = 0 AND body IS NOT NULL AND body != ''
+                AND (?1 IS NULL OR conversation_id = ?1)
              ORDER BY sent_at DESC",
         )?;
-        let mut rows = statement.query([])?;
+        let limit = if conversation_id.is_some() {
+            CHAT_SEARCH_LIMIT
+        } else {
+            SEARCH_LIMIT
+        };
+        let mut rows = statement.query([conversation_id])?;
         let mut results = Vec::new();
         while let Some(row) = rows.next()? {
             let body: String = row.get(5)?;
@@ -497,7 +509,7 @@ impl Store {
                 sent_at: row.get::<_, i64>(4)? as u64,
                 text,
             });
-            if results.len() == SEARCH_LIMIT {
+            if results.len() == limit {
                 break;
             }
         }
@@ -1829,11 +1841,25 @@ mod tests {
         store.insert_message(&hidden).unwrap();
         store.insert_message(&message("them", 200, "ŻÓŁW again")).unwrap();
 
-        let found = store.search_messages("żółw").unwrap();
+        let found = store.search_messages("żółw", None).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].text, "ŻÓŁW again", "newest first");
-        assert!(store.search_messages("secret").unwrap().is_empty());
-        assert!(store.search_messages("  ").unwrap().is_empty());
+        assert!(store.search_messages("secret", None).unwrap().is_empty());
+        assert!(store.search_messages("  ", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_in_one_chat() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        store.ensure_conversation("other", ConversationKind::Direct).unwrap();
+        store.insert_message(&message("them", 100, "hello there")).unwrap();
+        store.insert_message(&message("other", 200, "hello again")).unwrap();
+
+        assert_eq!(store.search_messages("hello", None).unwrap().len(), 2);
+        let found = store.search_messages("hello", Some("them")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].conversation_id, "them");
     }
 
     #[test]

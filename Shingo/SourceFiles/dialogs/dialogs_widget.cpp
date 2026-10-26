@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "dialogs/dialogs_widget.h"
 
+#include "base/event_filter.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "dialogs/dialogs_list.h"
@@ -10,6 +11,8 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
+#include "ui/userpic.h"
+#include <QtWidgets/QTextEdit>
 #include "styles/palette.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
@@ -51,12 +54,14 @@ Widget::Widget(QWidget *parent, not_null<Data::Session*> session)
 , _empty(Ui::CreateChild<Ui::FlatLabel>(
 	this,
 	QString(),
-	st::dialogsEmpty)) {
+	st::dialogsEmpty))
+, _searchIn(Ui::CreateChild<Ui::RpWidget>(this)) {
 	paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		QPainter(this).fillRect(clip, st::dialogsBg);
 	}, lifetime());
 	setupHeader();
+	setupSearchIn();
 	setupList();
 	setupConnectionState();
 	showArchive(false);
@@ -71,19 +76,34 @@ void Widget::setupHeader() {
 	});
 	_cancelSearch->hide(anim::type::instant);
 	_cancelSearch->setClickedCallback([=] {
-		clearSearch();
+		cancelSearchStep();
 	});
 	_search->changes(
 	) | rpl::on_next([=] {
-		const auto query = _search->getLastText();
-		_cancelSearch->toggle(!query.isEmpty(), anim::type::normal);
-		_list->setQuery(query);
+		updateCancelSearch();
+		_list->setQuery(_search->getLastText());
 		updateEmpty();
 	}, _search->lifetime());
 	_search->cancelled(
 	) | rpl::on_next([=] {
-		clearSearch();
+		cancelSearchStep();
 	}, _search->lifetime());
+	_search->submits(
+	) | rpl::on_next([=] {
+		_list->chooseSelected();
+	}, _search->lifetime());
+	base::install_event_filter(_search->rawTextEdit(), [=](
+			not_null<QEvent*> e) {
+		if (e->type() != QEvent::KeyPress) {
+			return base::EventFilterResult::Continue;
+		}
+		const auto key = static_cast<QKeyEvent*>(e.get())->key();
+		if (key == Qt::Key_Down || key == Qt::Key_Up) {
+			_list->selectSkip((key == Qt::Key_Down) ? 1 : -1);
+			return base::EventFilterResult::Cancel;
+		}
+		return base::EventFilterResult::Continue;
+	});
 	widthValue(
 	) | rpl::on_next([=] {
 		updateHeaderGeometry();
@@ -110,10 +130,87 @@ void Widget::updateHeaderGeometry() {
 		(height - _archiveTitle->height()) / 2);
 }
 
+void Widget::setupSearchIn() {
+	const auto cancel = Ui::CreateChild<Ui::IconButton>(
+		_searchIn.get(),
+		st::dialogsCancelSearchInPeer);
+	cancel->setClickedCallback([=] {
+		cancelSearchInChat();
+	});
+	_searchIn->hide();
+	_searchIn->resize(
+		width(),
+		st::dialogsSearchHeaderHeight
+			+ st::dialogsSearchInHeight
+			+ st::lineWidth);
+	_searchIn->widthValue(
+	) | rpl::on_next([=](int width) {
+		cancel->moveToRight(
+			0,
+			st::dialogsSearchHeaderHeight
+				+ (st::dialogsSearchInHeight - cancel->height()) / 2);
+	}, cancel->lifetime());
+	_searchIn->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = Painter(_searchIn);
+		const auto width = _searchIn->width();
+		const auto header = st::dialogsSearchHeaderHeight;
+		p.fillRect(0, 0, width, header, st::searchedBarBg);
+		p.fillRect(
+			0,
+			header,
+			width,
+			_searchIn->height() - header,
+			st::dialogsBg);
+		p.setFont(st::normalFont);
+		p.setPen(st::searchedBarFg);
+		p.drawTextLeft(
+			st::dialogsPadding.left(),
+			st::dialogsSearchHeaderTop,
+			width,
+			u"Search in:"_q);
+
+		const auto &id = _searchInChat.current();
+		const auto size = st::dialogsSearchInPhotoSize;
+		const auto photo = QRect(
+			st::dialogsSearchInPhotoPadding,
+			header + (st::dialogsSearchInHeight - size) / 2,
+			size,
+			size);
+		const auto name = _session->name(id);
+		if (_session->isSelf(id)) {
+			Ui::PaintNotesUserpic(p, photo);
+		} else {
+			Ui::PaintUserpic(p, photo, _session->userpic(id, size), id, name);
+		}
+		const auto left = photo.x() + size + st::dialogsSearchInSkip;
+		const auto available = width - left - cancel->width();
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowBoldFg);
+		p.drawTextLeft(
+			left,
+			header + st::dialogsSearchInNameTop,
+			width,
+			st::semiboldFont->elided(name, std::max(available, 0)));
+		p.fillRect(
+			0,
+			_searchIn->height() - st::lineWidth,
+			width,
+			st::lineWidth,
+			st::shadowFg);
+	}, _searchIn->lifetime());
+	_session->conversationUpdated(
+	) | rpl::filter([=](const Data::Conversation &conversation) {
+		return (conversation.id == _searchInChat.current());
+	}) | rpl::on_next([=] {
+		_searchIn->update();
+	}, _searchIn->lifetime());
+}
+
 void Widget::setupList() {
-	const auto scroll = Ui::CreateChild<Ui::ScrollArea>(this);
-	_list = scroll->setOwnedWidget(
-		object_ptr<List>(scroll, _session)).data();
+	_scroll = Ui::CreateChild<Ui::ScrollArea>(this);
+	_list = _scroll->setOwnedWidget(
+		object_ptr<List>(_scroll, _session)).data();
 	_list->archiveRequests(
 	) | rpl::on_next([=] {
 		showArchive(true);
@@ -126,23 +223,35 @@ void Widget::setupList() {
 			clearSearch();
 		}
 	}, _list->lifetime());
+	_list->scrollToRequests(
+	) | rpl::on_next([=](std::pair<int, int> range) {
+		_scroll->scrollToY(range.first, range.second);
+	}, _list->lifetime());
 
-	_list->heightValue(
+	_list->emptyValue(
 	) | rpl::on_next([=] {
 		updateEmpty();
 	}, _empty->lifetime());
 
 	sizeValue(
-	) | rpl::on_next([=](QSize size) {
-		const auto top = st::dialogsHeaderHeight;
-		scroll->setGeometry(0, top, size.width(), size.height() - top);
-		_list->resizeToWidth(size.width());
-		_empty->resizeToWidth(
-			std::min(size.width(), st::dialogsEmpty.minWidth));
-		_empty->moveToLeft(
-			(size.width() - _empty->width()) / 2,
-			top + st::dialogsEmptyTop);
-	}, scroll->lifetime());
+	) | rpl::on_next([=] {
+		updateListGeometry();
+	}, _scroll->lifetime());
+}
+
+void Widget::updateListGeometry() {
+	const auto size = this->size();
+	auto top = st::dialogsHeaderHeight;
+	if (!_searchIn->isHidden()) {
+		_searchIn->setGeometry(0, top, size.width(), _searchIn->height());
+		top += _searchIn->height();
+	}
+	_scroll->setGeometry(0, top, size.width(), size.height() - top);
+	_list->resizeToWidth(size.width());
+	_empty->resizeToWidth(std::min(size.width(), st::dialogsEmpty.minWidth));
+	_empty->moveToLeft(
+		(size.width() - _empty->width()) / 2,
+		top + st::dialogsEmptyTop);
 }
 
 void Widget::setupConnectionState() {
@@ -191,25 +300,97 @@ void Widget::showArchive(bool shown) {
 	_back->setVisible(shown);
 	_archiveTitle->setVisible(shown);
 	_search->setVisible(!shown);
-	_cancelSearch->setVisible(!shown && !_search->getLastText().isEmpty());
 	_list->setArchive(shown);
+	updateCancelSearch();
 	updateHeaderGeometry();
+	updateEmpty();
+}
+
+void Widget::focusSearch() {
+	if (_archive) {
+		showArchive(false);
+	}
+	_search->setFocus();
+	_search->selectAll();
+}
+
+void Widget::searchInChat(const QString &id) {
+	if (id.isEmpty()) {
+		cancelSearchInChat();
+		return;
+	}
+	if (_archive) {
+		showArchive(false);
+	}
+	_searchInChat = id;
+	_searchIn->show();
+	_searchIn->update();
+	_list->setSearchInChat(id);
+	updateCancelSearch();
+	updateListGeometry();
+	updateEmpty();
+	_search->setFocus();
+	_search->selectAll();
+}
+
+void Widget::cancelSearchInChat() {
+	if (_searchInChat.current().isEmpty()) {
+		return;
+	}
+	_searchInChat = QString();
+	_searchIn->hide();
+	_list->setSearchInChat(QString());
+	updateCancelSearch();
+	updateListGeometry();
+	updateEmpty();
+}
+
+rpl::producer<QString> Widget::searchInChatValue() const {
+	return _searchInChat.value();
+}
+
+const QString &Widget::searchInChatId() const {
+	return _searchInChat.current();
+}
+
+void Widget::cancelSearchStep() {
+	if (_search->getLastText().isEmpty()) {
+		cancelSearchInChat();
+		return;
+	}
+	_search->clear();
+	_list->setQuery(QString());
+	updateCancelSearch();
 	updateEmpty();
 }
 
 void Widget::clearSearch() {
 	_search->clear();
-	_cancelSearch->hide(anim::type::normal);
+	cancelSearchInChat();
 	_list->setQuery(QString());
+	updateCancelSearch();
 	updateEmpty();
 }
 
+void Widget::updateCancelSearch() {
+	const auto shown = !_archive
+		&& (!_search->getLastText().isEmpty()
+			|| !_searchInChat.current().isEmpty());
+	_cancelSearch->toggle(shown, anim::type::normal);
+}
+
 void Widget::updateEmpty() {
+	const auto inChat = !_searchInChat.current().isEmpty();
 	const auto searching = !_search->getLastText().trimmed().isEmpty();
-	_empty->setText(searching
+	_empty->setText(inChat
+		? u"No messages found."_q
+		: searching
 		? u"No chats or messages found."_q
 		: u"No chats yet.\nMessages you send or receive show up here."_q);
-	_empty->setVisible(_list->empty() && !_archive);
+	_empty->setVisible(_list
+		&& _list->empty()
+		&& !_archive
+		&& (searching || !inChat));
 }
 
 void Widget::keyPressEvent(QKeyEvent *e) {

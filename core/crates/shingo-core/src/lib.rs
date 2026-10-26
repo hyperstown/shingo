@@ -140,9 +140,12 @@ pub enum Command {
         conversation_id: String,
         seconds: u32,
     },
-    /// Answered with `SearchResults`.
+    /// Answered with `SearchResults`. Searches every chat, or only
+    /// `conversation_id`.
     SearchMessages {
         query: String,
+        #[serde(default)]
+        conversation_id: Option<String>,
     },
     /// Answered with `SafetyNumber`.
     LoadSafetyNumber {
@@ -229,6 +232,7 @@ pub enum Event {
     Info { info: info::ConversationInfo },
     SearchResults {
         query: String,
+        conversation_id: Option<String>,
         results: Vec<messages::SearchResult>,
     },
     /// `None` until we have the contact's key.
@@ -1839,11 +1843,20 @@ impl Core {
                 self.runtime
                     .spawn(self.shared.clone().set_timer(conversation_id, seconds));
             }
-            Command::SearchMessages { query } => {
+            Command::SearchMessages {
+                query,
+                conversation_id,
+            } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
-                    let results = shared.store.search_messages(&query);
-                    shared.push_result(results, |results| Event::SearchResults { query, results });
+                    let results = shared
+                        .store
+                        .search_messages(&query, conversation_id.as_deref());
+                    shared.push_result(results, |results| Event::SearchResults {
+                        query,
+                        conversation_id,
+                        results,
+                    });
                 });
             }
             Command::LoadSafetyNumber { conversation_id } => {

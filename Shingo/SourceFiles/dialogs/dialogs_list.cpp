@@ -26,7 +26,9 @@ constexpr auto kSearchDelay = crl::time(300);
 List::List(QWidget *parent, not_null<Data::Session*> session)
 : RpWidget(parent)
 , _session(session)
-, _searchTimer([=] { _session->service()->searchMessages(_query); }) {
+, _searchTimer([=] {
+	_session->service()->searchMessages(_query, _searchInChat);
+}) {
 	setMouseTracking(true);
 	_session->conversationsChanged(
 	) | rpl::on_next([=] {
@@ -34,9 +36,11 @@ List::List(QWidget *parent, not_null<Data::Session*> session)
 	}, lifetime());
 	_session->service()->searchResults(
 	) | rpl::filter([=](const Data::SearchResults &results) {
-		return (results.query == _query);
+		return (results.query == _query)
+			&& (results.conversationId == _searchInChat);
 	}) | rpl::on_next([=](Data::SearchResults &&results) {
 		_found = std::move(results.results);
+		_searching = false;
 		rebuild();
 	}, lifetime());
 	rebuild();
@@ -57,9 +61,25 @@ void List::setQuery(const QString &query) {
 	}
 	_query = trimmed;
 	_found.clear();
+	_activeMessage = 0;
+	_searching = !_query.isEmpty();
 	if (_query.isEmpty()) {
 		_searchTimer.cancel();
 	} else {
+		_searchTimer.callOnce(kSearchDelay);
+	}
+	rebuild();
+}
+
+void List::setSearchInChat(const QString &id) {
+	if (_searchInChat == id) {
+		return;
+	}
+	_searchInChat = id;
+	_found.clear();
+	_activeMessage = 0;
+	_searching = !_query.isEmpty();
+	if (_searching) {
 		_searchTimer.callOnce(kSearchDelay);
 	}
 	rebuild();
@@ -85,8 +105,16 @@ rpl::producer<> List::archiveRequests() const {
 	return _archiveRequests.events();
 }
 
+auto List::scrollToRequests() const -> rpl::producer<std::pair<int, int>> {
+	return _scrollToRequests.events();
+}
+
 bool List::empty() const {
-	return _rows.empty();
+	return _empty.current();
+}
+
+rpl::producer<bool> List::emptyValue() const {
+	return _empty.value();
 }
 
 auto List::chatRow(const Data::Conversation &conversation) const -> Row {
@@ -119,7 +147,11 @@ auto List::chatRow(const Data::Conversation &conversation) const -> Row {
 
 void List::rebuild() {
 	_rows.clear();
-	if (_query.isEmpty()) {
+	if (!_searchInChat.isEmpty()) {
+		if (!_query.isEmpty()) {
+			addSearchResults();
+		}
+	} else if (_query.isEmpty()) {
 		addChats();
 	} else {
 		addSearchResults();
@@ -132,6 +164,7 @@ void List::rebuild() {
 	_over = _pressed = -1;
 	resizeToWidth(width());
 	update();
+	_empty = _rows.empty() && !_searching;
 }
 
 void List::addChats() {
@@ -167,7 +200,11 @@ void List::addSearchResults() {
 	const auto matches = [&](const QString &text) {
 		return text.contains(_query, Qt::CaseInsensitive);
 	};
+	const auto inChat = !_searchInChat.isEmpty();
 	for (const auto &conversation : _session->conversations()) {
+		if (inChat) {
+			break;
+		}
 		const auto contact = !conversation.group
 			&& !conversation.title.isEmpty();
 		if ((conversation.lastActivity || contact)
@@ -197,14 +234,31 @@ void List::addSearchResults() {
 			.self = _session->isSelf(found.conversationId),
 			.date = Ui::FormatDialogDate(found.sentAt),
 		};
-		if (found.outgoing) {
-			row.author = u"You:"_q;
-		} else if (row.group) {
-			row.author = FirstName(_session->name(found.author)) + ':';
+		if (inChat) {
+			// Like Telegram: who wrote it instead of the chat.
+			const auto self = found.outgoing
+				|| _session->isSelf(found.author);
+			const auto &profile = _session->service()->selfProfile();
+			row.photo = found.author;
+			row.group = false;
+			row.self = false;
+			row.name.setText(
+				st::semiboldTextStyle,
+				(self && !profile.name.isEmpty())
+					? profile.name
+					: self
+					? u"You"_q
+					: _session->name(found.author));
+		} else {
+			if (found.outgoing) {
+				row.author = u"You:"_q;
+			} else if (row.group) {
+				row.author = FirstName(_session->name(found.author)) + ':';
+			}
+			row.name.setText(
+				st::semiboldTextStyle,
+				_session->name(found.conversationId));
 		}
-		row.name.setText(
-			st::semiboldTextStyle,
-			_session->name(found.conversationId));
 		row.preview.setText(st::defaultTextStyle, found.text.simplified());
 		_rows.push_back(std::move(row));
 	}
@@ -234,11 +288,12 @@ void List::paintEvent(QPaintEvent *e) {
 		if (row.kind == Kind::Header) {
 			paintHeader(p, row);
 		} else {
-			paintRow(
-				p,
-				row,
-				(i == _over),
-				(row.kind == Kind::Chat && row.id == _active));
+			const auto active = (row.kind == Kind::Chat)
+				? (row.id == _active)
+				: (row.kind == Kind::Found)
+				? (row.messageId == _activeMessage)
+				: false;
+			paintRow(p, row, (i == _over), active);
 		}
 	}
 }
@@ -282,11 +337,12 @@ void List::paintRow(Painter &p, const Row &row, bool over, bool active) {
 	} else if (row.self) {
 		Ui::PaintNotesUserpic(p, photo);
 	} else {
+		const auto &id = row.photo.isEmpty() ? row.id : row.photo;
 		Ui::PaintUserpic(
 			p,
 			photo,
-			_session->userpic(row.id, st::dialogsPhotoSize),
-			row.id,
+			_session->userpic(id, st::dialogsPhotoSize),
+			id,
 			row.name.toString());
 	}
 
@@ -418,12 +474,64 @@ void List::updateRow(int index) {
 }
 
 void List::updateOver(QPoint position) {
-	const auto over = rowAt(position);
-	if (_over != over) {
+	setOver(rowAt(position));
+}
+
+void List::setOver(int index) {
+	if (_over != index) {
 		updateRow(_over);
-		_over = over;
+		_over = index;
 		updateRow(_over);
 		setCursor((_over >= 0) ? style::cur_pointer : style::cur_default);
+	}
+}
+
+void List::selectSkip(int direction) {
+	if (_over < 0 && direction < 0) {
+		return;
+	}
+	const auto count = int(_rows.size());
+	auto index = (_over < 0) ? 0 : (_over + direction);
+	while (index >= 0
+		&& index < count
+		&& _rows[index].kind == Kind::Header) {
+		index += direction;
+	}
+	if (index < 0 || index >= count) {
+		return;
+	}
+	setOver(index);
+	const auto &row = _rows[index];
+	_scrollToRequests.fire({ row.top, row.top + rowHeight(row) });
+}
+
+bool List::chooseSelected() {
+	auto index = _over;
+	if (index < 0) {
+		// Enter picks the first thing found.
+		const auto i = ranges::find_if(_rows, [](const Row &row) {
+			return (row.kind != Kind::Header);
+		});
+		if (_query.isEmpty() || i == end(_rows)) {
+			return false;
+		}
+		index = int(i - begin(_rows));
+	}
+	choose(index);
+	return true;
+}
+
+void List::choose(int index) {
+	const auto &row = _rows[index];
+	switch (row.kind) {
+	case Kind::Chat: _chosen.fire_copy(row.id); break;
+	case Kind::Archive: _archiveRequests.fire({}); break;
+	case Kind::Found:
+		_activeMessage = row.messageId;
+		update();
+		_messageChosen.fire({ row.id, row.messageId });
+		break;
+	case Kind::Header: break;
 	}
 }
 
@@ -444,13 +552,7 @@ void List::mouseReleaseEvent(QMouseEvent *e) {
 	if (pressed < 0 || pressed != _over || e->button() != Qt::LeftButton) {
 		return;
 	}
-	const auto &row = _rows[pressed];
-	switch (row.kind) {
-	case Kind::Chat: _chosen.fire_copy(row.id); break;
-	case Kind::Archive: _archiveRequests.fire({}); break;
-	case Kind::Found: _messageChosen.fire({ row.id, row.messageId }); break;
-	case Kind::Header: break;
-	}
+	choose(pressed);
 }
 
 void List::leaveEventHook(QEvent *e) {

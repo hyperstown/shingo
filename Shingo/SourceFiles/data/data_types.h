@@ -244,6 +244,7 @@ struct SearchResult {
 
 struct SearchResults {
 	QString query;
+	QString conversationId; // Empty for a search in every chat.
 	std::vector<SearchResult> results;
 };
 

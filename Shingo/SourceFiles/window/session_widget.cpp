@@ -10,6 +10,7 @@
 #include "window/window_tray.h"
 #include "ui/layers/box_content.h"
 #include "ui/qt_object_factory.h"
+#include <QtGui/QShortcut>
 #include "styles/palette.h"
 #include "styles/style_basic.h"
 #include "styles/style_dialogs.h"
@@ -66,13 +67,34 @@ SessionWidget::SessionWidget(
 	_dialogs->mainMenuRequests(
 	) | rpl::start_to_stream(_mainMenuRequests, _dialogs->lifetime());
 
+	_history->searchRequests(
+	) | rpl::on_next([=] {
+		_dialogs->searchInChat(_history->conversationId());
+	}, lifetime());
+	_dialogs->searchInChatValue(
+	) | rpl::on_next([=](const QString &id) {
+		_history->setSearchInChat(id);
+	}, lifetime());
+	const auto find = new QShortcut(QKeySequence::Find, this);
+	QObject::connect(find, &QShortcut::activated, [=] {
+		const auto &id = _history->conversationId();
+		if (id.isEmpty()) {
+			_dialogs->focusSearch();
+		} else {
+			_dialogs->searchInChat(id);
+		}
+	});
+
 	_dialogs->chosen(
 	) | rpl::on_next([=](const QString &id) {
 		showConversation(id);
 	}, _dialogs->lifetime());
 	_dialogs->messageChosen(
 	) | rpl::on_next([=](const std::pair<QString, int64> &found) {
-		showConversation(found.first);
+		// The next result of a search in this chat just scrolls to it.
+		if (found.first != _history->conversationId()) {
+			showConversation(found.first);
+		}
 		_history->showMessage(found.second);
 	}, _dialogs->lifetime());
 
@@ -147,6 +169,9 @@ void SessionWidget::showConversation(const QString &id) {
 	if (_infoShown && !infoFits() && id != _history->conversationId()) {
 		_infoShown = false;
 		_history->setInfoShown(false);
+	}
+	if (id != _dialogs->searchInChatId()) {
+		_dialogs->cancelSearchInChat();
 	}
 	_dialogs->setActive(id);
 	_history->showConversation(id);
