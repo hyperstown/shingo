@@ -19,6 +19,7 @@ include(cmake/shingo_core.cmake)
 
 set(style_files
     dialogs/dialogs.style
+    export/export.style
     history/history.style
     info/info.style
     media/media.style
@@ -53,6 +54,8 @@ PRIVATE
     dialogs/dialogs_list.h
     dialogs/dialogs_widget.cpp
     dialogs/dialogs_widget.h
+    export/export_box.cpp
+    export/export_box.h
     history/history_forward_box.cpp
     history/history_forward_box.h
     history/history_list.cpp

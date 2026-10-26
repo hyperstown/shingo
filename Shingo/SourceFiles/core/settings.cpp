@@ -76,6 +76,53 @@ void SetInfoPanelSetting(bool shown) {
 	Set(u"info_panel"_q, shown);
 }
 
+Data::ExportOptions ExportOptionsSetting() {
+	auto settings = Settings();
+	settings.beginGroup(u"export"_q);
+	const auto defaults = Data::ExportOptions();
+	const auto get = [&](const QString &key, bool fallback) {
+		return settings.value(key, fallback).toBool();
+	};
+	return {
+		.photos = get(u"photos"_q, defaults.photos),
+		.videos = get(u"videos"_q, defaults.videos),
+		.voiceMessages = get(u"voice_messages"_q, defaults.voiceMessages),
+		.stickers = get(u"stickers"_q, defaults.stickers),
+		.gifs = get(u"gifs"_q, defaults.gifs),
+		.files = get(u"files"_q, defaults.files),
+		.sizeLimit = settings.value(
+			u"size_limit"_q,
+			defaults.sizeLimit).toLongLong(),
+		.html = get(u"html"_q, defaults.html),
+		.json = get(u"json"_q, defaults.json),
+	};
+}
+
+void SetExportOptionsSetting(const Data::ExportOptions &options) {
+	auto settings = Settings();
+	settings.beginGroup(u"export"_q);
+	settings.setValue(u"photos"_q, options.photos);
+	settings.setValue(u"videos"_q, options.videos);
+	settings.setValue(u"voice_messages"_q, options.voiceMessages);
+	settings.setValue(u"stickers"_q, options.stickers);
+	settings.setValue(u"gifs"_q, options.gifs);
+	settings.setValue(u"files"_q, options.files);
+	settings.setValue(u"size_limit"_q, qlonglong(options.sizeLimit));
+	settings.setValue(u"html"_q, options.html);
+	settings.setValue(u"json"_q, options.json);
+	settings.endGroup();
+	Changes().fire({});
+}
+
+QString ExportPathSetting() {
+	return Settings().value(u"export/path"_q).toString();
+}
+
+void SetExportPathSetting(const QString &path) {
+	Settings().setValue(u"export/path"_q, path);
+	Changes().fire({});
+}
+
 rpl::producer<> SettingsChanges() {
 	return Changes().events();
 }

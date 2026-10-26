@@ -11,6 +11,7 @@ pub mod dev;
 mod crypto;
 mod disappearing;
 mod encoding;
+mod export;
 mod groups;
 mod https;
 mod info;
@@ -167,6 +168,17 @@ pub enum Command {
         conversation_id: String,
         keep_in_list: bool,
     },
+    /// Writes a chat's history into a new folder in `directory`, like
+    /// Telegram's "Export chat history", downloading the files it should
+    /// have first. Answered with `ExportProgress`, then `ExportFinished`
+    /// or `ExportFailed`.
+    ExportChat {
+        conversation_id: String,
+        directory: String,
+        options: export::Options,
+    },
+    /// Stops the export, which leaves nothing behind.
+    CancelExport,
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -254,9 +266,32 @@ pub enum Event {
         kind: info::MediaKind,
         items: Vec<info::MediaItem>,
     },
+    ExportProgress {
+        conversation_id: String,
+        step: ExportStep,
+        done: u32,
+        total: u32,
+    },
+    ExportFinished {
+        conversation_id: String,
+        /// The page or file to open.
+        path: String,
+        folder: String,
+        files: u32,
+        size: u64,
+    },
+    ExportFailed { conversation_id: String, reason: String },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStep {
+    Downloading,
+    Copying,
+    Writing,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -320,6 +355,8 @@ struct Shared {
     outgoing: Mutex<Option<Arc<Outgoing>>>,
     /// Sends go out one at a time, in the order the user wrote them.
     send_queue: tokio::sync::Mutex<()>,
+    /// The running export's stop flag.
+    export: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     wanted: Arc<Wanted>,
 }
 
@@ -1122,6 +1159,179 @@ impl Shared {
         }
     }
 
+    /// Exports a chat; one export runs at a time. Mirrors what tdesktop's
+    /// export/export_controller.cpp does for a single chat.
+    async fn export_chat(
+        self: Arc<Self>,
+        conversation_id: String,
+        directory: PathBuf,
+        options: export::Options,
+    ) {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let mut running = self.export.lock().expect("not poisoned");
+            if running.is_some() {
+                self.queue.push(Event::ExportFailed {
+                    conversation_id,
+                    reason: "Another export is still running.".into(),
+                });
+                return;
+            }
+            *running = Some(cancelled.clone());
+        }
+        let result = self
+            .clone()
+            .run_export(&conversation_id, directory, options, cancelled)
+            .await;
+        *self.export.lock().expect("not poisoned") = None;
+        match result {
+            Ok(exported) => self.queue.push(Event::ExportFinished {
+                conversation_id,
+                path: exported.main.to_string_lossy().into_owned(),
+                folder: exported.folder.to_string_lossy().into_owned(),
+                files: exported.files,
+                size: exported.size,
+            }),
+            Err(export::ExportError::Cancelled) => {}
+            Err(error) => {
+                log::error!("failed to export a chat: {error}");
+                self.queue.push(Event::ExportFailed {
+                    conversation_id,
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+
+    async fn run_export(
+        self: Arc<Self>,
+        conversation_id: &str,
+        directory: PathBuf,
+        options: export::Options,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<export::Exported, export::ExportError> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const PARALLEL: usize = 3;
+        let database = |error: store::StoreError| std::io::Error::other(error.to_string());
+        let conversation = self
+            .store
+            .conversation(conversation_id)
+            .map_err(database)?
+            .ok_or_else(|| std::io::Error::other("the chat is gone"))?;
+        let mut messages = self
+            .store
+            .messages(conversation_id, None, u32::MAX)
+            .map_err(database)?;
+
+        // Files we never downloaded come first, like Telegram's export
+        // downloads what it includes.
+        let missing: Vec<i64> = messages
+            .iter()
+            .flat_map(|message| &message.attachments)
+            .filter(|attachment| attachment.path.is_none() && options.skip(attachment).is_none())
+            .map(|attachment| attachment.id)
+            .collect();
+        let progress = |step, done: usize, total: usize| Event::ExportProgress {
+            conversation_id: conversation_id.to_owned(),
+            step,
+            done: done as u32,
+            total: total as u32,
+        };
+        if !missing.is_empty() {
+            let total = missing.len();
+            let done = &AtomicUsize::new(0);
+            let (shared, stop, progress) = (&self, &*cancelled, &progress);
+            shared.queue.push(progress(ExportStep::Downloading, 0, total));
+            futures::stream::iter(missing)
+                .for_each_concurrent(PARALLEL, |id| async move {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    shared.download_attachment(id).await;
+                    let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    shared.queue.push(progress(ExportStep::Downloading, done, total));
+                })
+                .await;
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(export::ExportError::Cancelled);
+            }
+            messages = self
+                .store
+                .messages(conversation_id, None, u32::MAX)
+                .map_err(database)?;
+        }
+
+        let account = self.linked_account();
+        let our_aci = account.map(|account| account.aci).unwrap_or_default();
+        let chat = export::Chat {
+            id: conversation_id.to_owned(),
+            title: conversation.title.clone(),
+            kind: if conversation_id == our_aci {
+                export::ChatKind::NoteToSelf
+            } else if conversation.kind == messages::ConversationKind::Group {
+                export::ChatKind::Group
+            } else {
+                export::ChatKind::Direct
+            },
+        };
+        let our_name = self
+            .store
+            .item::<SelfProfile>(SELF_PROFILE_ITEM)
+            .ok()
+            .flatten()
+            .and_then(|profile| profile.name)
+            .unwrap_or_else(|| "You".to_owned());
+        let shared = self.clone();
+        let conversation_id = conversation_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let names = std::cell::RefCell::new(std::collections::HashMap::new());
+            let name = |id: &str| -> String {
+                if id == our_aci {
+                    return our_name.clone();
+                }
+                names
+                    .borrow_mut()
+                    .entry(id.to_owned())
+                    .or_insert_with(|| shared.store.display_name(id))
+                    .clone()
+            };
+            let mut report = |progress: export::Progress| {
+                let (step, done, total) = match progress {
+                    export::Progress::Files { done, total } => (ExportStep::Copying, done, total),
+                    export::Progress::Messages { done, total } => {
+                        (ExportStep::Writing, done, total)
+                    }
+                };
+                // Every file would be too many events for big chats.
+                if done == total || done % 20 == 0 || step == ExportStep::Writing {
+                    shared.queue.push(Event::ExportProgress {
+                        conversation_id: conversation_id.clone(),
+                        step,
+                        done: done as u32,
+                        total: total as u32,
+                    });
+                }
+            };
+            export::write(
+                &directory,
+                &chat,
+                &messages,
+                &options,
+                &name,
+                &mut report,
+                &|| cancelled.load(Ordering::Relaxed),
+            )
+        })
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+    }
+
+    fn cancel_export(&self) {
+        if let Some(cancelled) = self.export.lock().expect("not poisoned").as_ref() {
+            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Reacts to a message, replacing our earlier reaction, or takes it
     /// back. It shows right away and is undone if it can't be sent.
     /// Mirrors Signal-Desktop's `ts/reactions/enqueueReactionForSend.preload.ts`.
@@ -1763,6 +1973,7 @@ impl Core {
             session: Mutex::new(None),
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
+            export: Mutex::new(None),
             wanted: Arc::default(),
         });
         let core = Self {
@@ -1949,6 +2160,18 @@ impl Core {
                         .delete_conversation(conversation_id, keep_in_list),
                 );
             }
+            Command::ExportChat {
+                conversation_id,
+                directory,
+                options,
+            } => {
+                self.runtime.spawn(self.shared.clone().export_chat(
+                    conversation_id,
+                    PathBuf::from(directory),
+                    options,
+                ));
+            }
+            Command::CancelExport => self.shared.cancel_export(),
             Command::LoadSafetyNumber { conversation_id } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {

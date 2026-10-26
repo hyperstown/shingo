@@ -98,6 +98,14 @@ public:
 	// chat stays in the list if `keepInList`, like Telegram's "Clear
 	// history"; otherwise it leaves it, like Signal's "Delete chat".
 	void deleteConversation(const QString &conversationId, bool keepInList);
+	// Writes a chat's history into a new folder in `directory`, with the
+	// files it should have downloaded first. One export runs at a time.
+	void exportChat(
+		const QString &conversationId,
+		const QString &directory,
+		const Data::ExportOptions &options);
+	// Stops the export, which then leaves nothing behind.
+	void cancelExport();
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -116,6 +124,9 @@ public:
 	[[nodiscard]] auto safetyNumberLoaded() const
 		-> rpl::producer<Data::SafetyNumber>;
 	[[nodiscard]] rpl::producer<Data::SearchResults> searchResults() const;
+	[[nodiscard]] auto exportProgress() const
+		-> rpl::producer<Data::ExportProgress>;
+	[[nodiscard]] rpl::producer<Data::ExportResult> exportResults() const;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -147,6 +158,8 @@ private:
 	rpl::event_stream<Data::SharedMedia> _mediaLoaded;
 	rpl::event_stream<Data::SafetyNumber> _safetyNumberLoaded;
 	rpl::event_stream<Data::SearchResults> _searchResults;
+	rpl::event_stream<Data::ExportProgress> _exportProgress;
+	rpl::event_stream<Data::ExportResult> _exportResults;
 	rpl::event_stream<QString> _errors;
 
 };

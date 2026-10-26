@@ -1,0 +1,36 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's export/view/export.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+using "ui/layers/layers.style";
+
+exportSettingPadding: margins(22px, 8px, 22px, 8px);
+exportHeaderLabel: FlatLabel(boxTitle) {
+	style: TextStyle(defaultTextStyle) {
+		font: font(15px semibold);
+	}
+}
+exportHeaderPadding: margins(22px, 20px, 22px, 9px);
+exportFileSizeSlider: MediaSlider(defaultContinuousSlider) {
+	seekSize: size(15px, 15px);
+}
+exportFileSizeLabelPadding: margins(22px, 8px, 22px, 0px);
+exportFileSizePadding: margins(22px, 10px, 22px, 8px);
+exportLocationLabel: FlatLabel(boxLabel) {
+	maxHeight: 21px;
+}
+exportLocationPadding: margins(22px, 8px, 22px, 8px);
+
+exportProgressLabel: FlatLabel(boxLabel) {
+	style: TextStyle(boxLabelStyle) {
+		font: font(boxFontSize semibold);
+	}
+}
+exportProgressInfoLabel: FlatLabel(boxLabel) {
+	textFg: windowSubTextFg;
+}
+exportProgressHeight: 3px;
+exportProgressPadding: margins(22px, 14px, 22px, 14px);
+exportProgressFg: mediaPlayerActiveFg;
+exportProgressBg: mediaPlayerInactiveFg;

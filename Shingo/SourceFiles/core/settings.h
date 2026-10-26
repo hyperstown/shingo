@@ -1,6 +1,8 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "data/data_types.h"
+
 namespace Core {
 
 // UI preferences, kept next to the database in settings.ini.
@@ -25,6 +27,13 @@ void SetCloseToTraySetting(bool enabled);
 // The chat info column is open next to the chat.
 [[nodiscard]] bool InfoPanelSetting();
 void SetInfoPanelSetting(bool shown);
+
+// What the last chat export included, and where it went.
+[[nodiscard]] Data::ExportOptions ExportOptionsSetting();
+void SetExportOptionsSetting(const Data::ExportOptions &options);
+// Empty for Downloads/Shingo.
+[[nodiscard]] QString ExportPathSetting();
+void SetExportPathSetting(const QString &path);
 
 // Fires whenever one of the settings above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();

@@ -415,6 +415,31 @@ void Service::handleEvent(const QCborMap &event) {
 			.kind = ParseMediaKind(event[u"kind"_q].toString()),
 			.items = std::move(items),
 		});
+	} else if (type == u"export_progress"_q) {
+		const auto step = event[u"step"_q].toString();
+		_exportProgress.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.step = ((step == u"writing"_q)
+				? Data::ExportStep::Writing
+				: (step == u"copying"_q)
+				? Data::ExportStep::Copying
+				: Data::ExportStep::Downloading),
+			.done = int(event[u"done"_q].toInteger()),
+			.total = int(event[u"total"_q].toInteger()),
+		});
+	} else if (type == u"export_finished"_q) {
+		_exportResults.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.path = event[u"path"_q].toString(),
+			.folder = event[u"folder"_q].toString(),
+			.files = int(event[u"files"_q].toInteger()),
+			.size = event[u"size"_q].toInteger(),
+		});
+	} else if (type == u"export_failed"_q) {
+		_exportResults.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.error = event[u"reason"_q].toString(),
+		});
 	} else if (type == u"conversation_cleared"_q) {
 		_conversationCleared.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"search_results"_q) {
@@ -659,6 +684,32 @@ void Service::deleteConversation(
 	});
 }
 
+void Service::exportChat(
+		const QString &conversationId,
+		const QString &directory,
+		const Data::ExportOptions &options) {
+	send(QCborMap{
+		{ u"type"_q, u"export_chat"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"directory"_q, directory },
+		{ u"options"_q, QCborMap{
+			{ u"photos"_q, options.photos },
+			{ u"videos"_q, options.videos },
+			{ u"voice_messages"_q, options.voiceMessages },
+			{ u"stickers"_q, options.stickers },
+			{ u"gifs"_q, options.gifs },
+			{ u"files"_q, options.files },
+			{ u"size_limit"_q, options.sizeLimit },
+			{ u"html"_q, options.html },
+			{ u"json"_q, options.json },
+		} },
+	});
+}
+
+void Service::cancelExport() {
+	send(QCborMap{ { u"type"_q, u"cancel_export"_q } });
+}
+
 void Service::loadSafetyNumber(const QString &conversationId) {
 	send(QCborMap{
 		{ u"type"_q, u"load_safety_number"_q },
@@ -746,6 +797,14 @@ rpl::producer<Data::SharedMedia> Service::mediaLoaded() const {
 
 rpl::producer<Data::SafetyNumber> Service::safetyNumberLoaded() const {
 	return _safetyNumberLoaded.events();
+}
+
+auto Service::exportProgress() const -> rpl::producer<Data::ExportProgress> {
+	return _exportProgress.events();
+}
+
+rpl::producer<Data::ExportResult> Service::exportResults() const {
+	return _exportResults.events();
 }
 
 rpl::producer<QString> Service::conversationCleared() const {

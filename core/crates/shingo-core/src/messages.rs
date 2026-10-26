@@ -524,6 +524,11 @@ impl Store {
         Ok(results)
     }
 
+    /// What the app calls someone or a chat.
+    pub fn display_name(&self, id: &str) -> String {
+        display_name(&self.connection(), id)
+    }
+
     /// Muted until `until` (milliseconds), 0 for not muted.
     pub fn set_muted_until(&self, id: &str, until: u64) -> Result<()> {
         self.connection().execute(

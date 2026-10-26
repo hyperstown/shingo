@@ -5,6 +5,7 @@
 #include "data/data_session.h"
 #include "data/data_text.h"
 #include "base/event_filter.h"
+#include "export/export_box.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
 #include "info/info_safety_box.h"
@@ -222,6 +223,13 @@ void Widget::showMenu() {
 		});
 		addAction({ .isSeparator = true });
 	}
+	const auto session = _session;
+	const auto showBox = _showBox;
+	addAction(u"Export chat history"_q, [=] {
+		showBox(Box(Export::SettingsBox, session, id, [=] {
+			showBox(Box(Export::ProgressBox, session, id));
+		}));
+	}, &st::historyMenuIconExport);
 	addAction(u"Clear history"_q, [=] {
 		confirmClearHistory();
 	}, &st::historyMenuIconClear);

@@ -248,6 +248,42 @@ struct SearchResults {
 	std::vector<SearchResult> results;
 };
 
+// What "Export chat history" writes, like Telegram's export settings.
+struct ExportOptions {
+	bool photos = true;
+	bool videos = false;
+	bool voiceMessages = false;
+	bool stickers = false;
+	bool gifs = false;
+	bool files = false;
+	int64 sizeLimit = 8 * 1024 * 1024; // Not for photos and stickers.
+	bool html = true;
+	bool json = false;
+};
+
+enum class ExportStep {
+	Downloading,
+	Copying,
+	Writing,
+};
+
+struct ExportProgress {
+	QString conversationId;
+	ExportStep step = ExportStep::Downloading;
+	int done = 0;
+	int total = 0;
+};
+
+// A finished export, or why it failed.
+struct ExportResult {
+	QString conversationId;
+	QString path; // The page or file to open.
+	QString folder;
+	int files = 0;
+	int64 size = 0;
+	QString error;
+};
+
 struct MessagesSlice {
 	QString conversationId;
 	std::optional<int64> beforeId;
