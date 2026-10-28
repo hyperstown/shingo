@@ -23,8 +23,9 @@ Early. Implemented so far:
   your phone's address book (read only, Shingo never changes it)
 - Profile names and avatars of the people you talk to
 - Photos, stickers and files: photos and stickers download as they
-  arrive, files when clicked; sending files and photos with the attach
-  button, by pasting or by dropping them on the chat; a photo viewer
+  arrive, files when clicked; sending them from the attach button's menu
+  (Photo or video, Document, Music, like Telegram's), by pasting or by
+  dropping them on the chat; a photo viewer
 - Formatting and mentions: bold, italic, strikethrough, monospace and
   spoilers (click to reveal), @mentions that open the person's profile,
   and clickable links; your own messages take formatting through the

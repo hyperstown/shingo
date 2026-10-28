@@ -52,6 +52,18 @@ constexpr auto kBackgroundRefreshDelay = crl::time(150);
 // Signal-Desktop's ts/util/getDeleteMaxAgeMs.dom.ts.
 constexpr auto kDeleteForEveryoneMaxAge = int64(24 * 60 * 60 * 1000);
 
+// What Signal-Desktop's media picker accepts, from
+// ts/util/GoogleChrome.std.ts.
+[[nodiscard]] QString MediaFilter() {
+	return u"Photos and videos "
+		"(*.jpg *.jpeg *.png *.apng *.gif *.webp *.avif *.bmp *.ico "
+		"*.mp4 *.webm *.ogv)"_q;
+}
+
+[[nodiscard]] QString MusicFilter() {
+	return u"Music (*.mp3 *.m4a *.aac *.ogg *.oga *.opus *.flac *.wav)"_q;
+}
+
 [[nodiscard]] QString Status(const Data::Conversation &conversation) {
 	if (conversation.group) {
 		if (conversation.left) {
@@ -454,7 +466,7 @@ void Widget::setupComposer() {
 		send();
 	});
 	_attach->setClickedCallback([=] {
-		chooseFiles();
+		showAttachMenu();
 	});
 	_timer->setClickedCallback([=] {
 		showTimerMenu();
@@ -684,13 +696,40 @@ void Widget::showTimerMenu() {
 	_menu->popup(QCursor::pos());
 }
 
-void Widget::chooseFiles() {
+void Widget::showAttachMenu() {
+	if (!canSend() || _id.isEmpty()) {
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::historyChatMenu);
+	_attach->setForceRippled(true);
+	_menu->setDestroyedCallback(crl::guard(this, [=] {
+		_attach->setForceRippled(false);
+	}));
+	_menu->addAction(u"Photo or video"_q, [=] {
+		chooseFiles(MediaFilter());
+	}, &st::historyMenuIconPhoto);
+	_menu->addAction(u"Document"_q, [=] {
+		chooseFiles();
+	}, &st::historyMenuIconFile);
+	_menu->addAction(u"Music"_q, [=] {
+		chooseFiles(MusicFilter());
+	}, &st::historyMenuIconMusic);
+	_menu->setForcedOrigin(Ui::PanelAnimation::Origin::BottomLeft);
+	const auto &position = st::historyAttachMenuPosition;
+	_menu->popup(_attach->mapToGlobal(QPoint(
+		position.x() - Ui::BoxShadow::ExtendFor(_menu->st().shadow).left(),
+		position.y())));
+}
+
+void Widget::chooseFiles(const QString &filter) {
 	if (!canSend() || _id.isEmpty()) {
 		return;
 	}
 	const auto paths = QFileDialog::getOpenFileNames(
 		window(),
-		u"Choose Files"_q);
+		u"Choose Files"_q,
+		QString(),
+		filter);
 	if (!paths.isEmpty()) {
 		sendFiles([=] { return Media::PrepareFiles(paths); });
 	}

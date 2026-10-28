@@ -250,6 +250,10 @@ historyAttach: IconButton(defaultIconButton) {
 		color: lightButtonBgOver;
 	}
 }
+// Where the attach menu's bottom left corner is, from the attach button's
+// top left one.
+historyAttachMenuPosition: point(10px, -10px);
+historyMenuIconMusic: icon {{ "menu/sound_enable", menuIconColor }};
 historyTextInPalette: TextPalette(defaultTextPalette) {
 	linkFg: historyLinkInFg;
 	monoFg: msgInMonoFg;

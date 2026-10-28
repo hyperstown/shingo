@@ -84,7 +84,9 @@ private:
 	// verified them; returns whether it asked.
 	[[nodiscard]] bool confirmSafety(Fn<void()> send);
 	void send();
-	void chooseFiles();
+	void showAttachMenu();
+	// Lets the user pick files to send; `filter` as in QFileDialog.
+	void chooseFiles(const QString &filter = QString());
 	void showTimerMenu();
 	void sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare);
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
