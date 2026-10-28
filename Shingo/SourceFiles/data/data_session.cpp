@@ -2,33 +2,26 @@
 #include "data/data_session.h"
 
 #include "core/core_service.h"
-#include "ui/painter.h"
-
-#include <QtGui/QPainterPath>
+#include "ui/image/image_prepare.h"
 
 namespace Data {
 namespace {
 
 [[nodiscard]] QImage PrepareCircle(const QImage &original, int size) {
 	const auto ratio = style::DevicePixelRatio();
-	auto result = QImage(
-		QSize(size, size) * ratio,
-		QImage::Format_ARGB32_Premultiplied);
-	result.setDevicePixelRatio(ratio);
-	result.fill(Qt::transparent);
-
-	auto p = QPainter(&result);
-	auto hq = PainterHighQualityEnabler(p);
-	auto clip = QPainterPath();
-	clip.addEllipse(QRectF(0, 0, size, size));
-	p.setClipPath(clip);
 	const auto side = std::min(original.width(), original.height());
-	const auto source = QRect(
+	const auto square = original.copy(
 		(original.width() - side) / 2,
 		(original.height() - side) / 2,
 		side,
 		side);
-	p.drawImage(QRect(0, 0, size, size), original, source);
+	// Scaling the image averages all of its pixels, unlike painting it
+	// smaller; the circle's mask has smooth edges, unlike a clip.
+	auto result = Images::Circle(square.scaled(
+		QSize(size, size) * ratio,
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation));
+	result.setDevicePixelRatio(ratio);
 	return result;
 }
 

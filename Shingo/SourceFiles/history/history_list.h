@@ -128,6 +128,10 @@ private:
 	void paintReactions(QPainter &p, const Element &element) const;
 	void toggleReaction(const Data::Message &message, const QString &emoji);
 	void paintHighlight(QPainter &p, const Element &element) const;
+	[[nodiscard]] const QImage &preparedVisual(
+		const Element &element,
+		const Media &media,
+		const QImage &source) const;
 	void paintVisual(
 		QPainter &p,
 		const Element &element,
@@ -157,7 +161,18 @@ private:
 	bool _loadedAll = false;
 	int _visibleTop = 0;
 
+	// A photo or sticker as shown, and what it was made for.
+	struct Prepared {
+		QImage image;
+		qint64 source = 0;
+		QSize size;
+		QRect bubble; // Relative to the photo.
+		bool attachedTop = false;
+		bool attachedBottom = false;
+	};
+
 	base::flat_map<int64, QImage> _images;
+	mutable base::flat_map<int64, Prepared> _prepared;
 	mutable base::flat_map<int64, QImage> _blurs;
 	base::flat_set<int64> _decoding;
 	base::flat_map<QString, QImage> _thumbnails;

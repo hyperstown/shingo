@@ -177,6 +177,13 @@ int main(int argc, char *argv[]) {
 	QCoreApplication::setApplicationVersion(u"" SHINGO_VERSION ""_q);
 	QGuiApplication::setDesktopFileName(u"shingo"_q);
 
+	// Like Telegram Desktop by default: whole device pixel ratios, which
+	// our images and icons are made for. On a 125% Wayland screen Qt
+	// then draws at 2x and the compositor scales the window down;
+	// following the fraction would shrink every image, jagged.
+	QApplication::setHighDpiScaleFactorRoundingPolicy(
+		Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
+
 	auto sandbox = Core::Sandbox(argc, argv);
 	QApplication::setWindowIcon(Ui::LogoIcon());
 	Window::InstallLauncher();

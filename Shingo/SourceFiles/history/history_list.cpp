@@ -194,20 +194,50 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 		: BubblePath(bubble, nearTop, large, large, nearBottom);
 }
 
-// Draws `image` to fill `target`, cropping what doesn't fit.
-void DrawCovered(QPainter &p, QRect target, const QImage &image) {
-	const auto source = QSizeF(image.size()).scaled(
-		QSizeF(target.size()),
-		Qt::KeepAspectRatioByExpanding);
-	const auto scale = image.width() / source.width();
-	const auto visible = QSizeF(target.size()) * scale;
-	const auto from = QRectF(
-		(image.width() - visible.width()) / 2.,
-		(image.height() - visible.height()) / 2.,
-		visible.width(),
-		visible.height());
-	auto hq = PainterHighQualityEnabler(p);
-	p.drawImage(QRectF(target), image, from);
+// Cuts `image` to `shape` with smooth edges, which a clip path doesn't
+// give.
+[[nodiscard]] QImage Masked(QImage image, const QPainterPath &shape) {
+	auto mask = QImage(image.size(), QImage::Format_ARGB32_Premultiplied);
+	mask.setDevicePixelRatio(image.devicePixelRatio());
+	mask.fill(Qt::transparent);
+	{
+		auto p = QPainter(&mask);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(Qt::white);
+		p.drawPath(shape);
+	}
+	auto p = QPainter(&image);
+	p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+	p.drawImage(0, 0, mask);
+	p.end();
+	return image;
+}
+
+// A photo or sticker the size it's shown, made once: scaling the image
+// averages all of its pixels, unlike painting it smaller. Photos fill
+// `size` and take `shape`, stickers fit inside it.
+[[nodiscard]] QImage PrepareVisual(
+		const QImage &source,
+		QSize size,
+		const QPainterPath *shape) {
+	const auto ratio = style::DevicePixelRatio();
+	const auto pixels = size * ratio;
+	auto result = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	{
+		const auto scaled = source.scaled(
+			pixels,
+			shape ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,
+			Qt::SmoothTransformation);
+		auto p = QPainter(&result);
+		p.drawImage(
+			(pixels.width() - scaled.width()) / 2,
+			(pixels.height() - scaled.height()) / 2,
+			scaled);
+	}
+	result.setDevicePixelRatio(ratio);
+	return shape ? Masked(std::move(result), *shape) : result;
 }
 
 void PaintSendingClock(QPainter &p, QRect rect, QColor color) {
@@ -834,7 +864,13 @@ void ListWidget::requestThumbnail(const QString &path) {
 		return;
 	}
 	_thumbnails.emplace(path, QImage());
-	const auto size = st::historyQuoteThumbSize * style::DevicePixelRatio();
+	const auto side = st::historyQuoteThumbSize;
+	const auto size = side * style::DevicePixelRatio();
+	auto rounded = QPainterPath();
+	rounded.addRoundedRect(
+		QRectF(0, 0, side, side),
+		st::historyQuoteThumbRadius,
+		st::historyQuoteThumbRadius);
 	crl::async([=, weak = base::make_weak(this)] {
 		auto reader = QImageReader(path);
 		reader.setAutoTransform(true);
@@ -846,6 +882,9 @@ void ListWidget::requestThumbnail(const QString &path) {
 				Qt::KeepAspectRatioByExpanding));
 		}
 		auto image = reader.read();
+		if (!image.isNull()) {
+			image = PrepareVisual(image, QSize(side, side), &rounded);
+		}
 		crl::on_main(weak, [=, image = std::move(image)]() mutable {
 			_thumbnails[path] = std::move(image);
 			update();
@@ -860,6 +899,7 @@ void ListWidget::imageReady(int64 attachmentId, QImage image) {
 		image.fill(Qt::transparent);
 	}
 	_images[attachmentId] = std::move(image);
+	_prepared.remove(attachmentId);
 	update();
 }
 
@@ -1264,12 +1304,14 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 	auto path = QPainterPath();
 	path.addRoundedRect(QRectF(rect), radius, radius);
 	{
+		auto bar = QPainterPath();
+		bar.addRect(rect.x(), rect.y(), st::historyQuoteBarWidth, rect.height());
 		auto hq = PainterHighQualityEnabler(p);
-		p.save();
-		p.setClipPath(path);
-		p.fillRect(rect, background);
-		p.fillRect(rect.x(), rect.y(), st::historyQuoteBarWidth, rect.height(), color);
-		p.restore();
+		p.setPen(Qt::NoPen);
+		p.setBrush(background);
+		p.drawPath(path);
+		p.setBrush(color);
+		p.drawPath(path.intersected(bar));
 	}
 
 	const auto &padding = st::historyQuotePadding;
@@ -1283,15 +1325,7 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 			size);
 		const auto i = _thumbnails.find(quote.thumbnail);
 		if (i != end(_thumbnails) && !i->second.isNull()) {
-			auto clip = QPainterPath();
-			clip.addRoundedRect(
-				QRectF(thumb),
-				st::historyQuoteThumbRadius,
-				st::historyQuoteThumbRadius);
-			p.save();
-			p.setClipPath(clip);
-			DrawCovered(p, thumb, i->second);
-			p.restore();
+			p.drawImage(thumb.topLeft(), i->second);
 		}
 		left += size + st::historyQuoteThumbSkip;
 	}
@@ -1439,6 +1473,39 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	paintDate(p, element);
 }
 
+const QImage &ListWidget::preparedVisual(
+		const Element &element,
+		const Media &media,
+		const QImage &source) const {
+	const auto rect = media.rect.translated(element.bubble.topLeft());
+	const auto bubble = element.bubble.translated(-rect.topLeft());
+	auto &prepared = _prepared[media.data.id];
+	const auto valid = (prepared.source == source.cacheKey())
+		&& (prepared.size == rect.size())
+		&& (prepared.bubble == bubble)
+		&& (prepared.attachedTop == element.attachedTop)
+		&& (prepared.attachedBottom == element.attachedBottom);
+	if (!valid) {
+		const auto shape = ElementBubblePath(
+			bubble,
+			element.data.outgoing,
+			element.attachedTop,
+			element.attachedBottom);
+		prepared = {
+			.image = PrepareVisual(
+				source,
+				rect.size(),
+				element.sticker ? nullptr : &shape),
+			.source = source.cacheKey(),
+			.size = rect.size(),
+			.bubble = bubble,
+			.attachedTop = element.attachedTop,
+			.attachedBottom = element.attachedBottom,
+		};
+	}
+	return prepared.image;
+}
+
 void ListWidget::paintVisual(
 		QPainter &p,
 		const Element &element,
@@ -1448,45 +1515,30 @@ void ListWidget::paintVisual(
 	const auto i = _images.find(id);
 	const auto image = (i != end(_images)) ? &i->second : nullptr;
 
-	p.save();
-	if (!element.sticker) {
-		p.setClipPath(ElementBubblePath(
-			element.bubble,
-			element.data.outgoing,
-			element.attachedTop,
-			element.attachedBottom));
-	}
-	if (image) {
-		if (element.sticker) {
-			auto hq = PainterHighQualityEnabler(p);
-			const auto size = image->size().scaled(
-				rect.size(),
-				Qt::KeepAspectRatio);
-			p.drawImage(
-				QRect(
-					rect.x() + (rect.width() - size.width()) / 2,
-					rect.y() + (rect.height() - size.height()) / 2,
-					size.width(),
-					size.height()),
-				*image);
-		} else {
-			DrawCovered(p, rect, *image);
-		}
-	} else if (!element.sticker) {
+	auto source = image;
+	if (!source && !element.sticker) {
 		auto &blur = _blurs[id];
 		if (blur.isNull() && !media.data.blurHash.isEmpty()) {
 			blur = Ui::DecodeBlurHash(
 				media.data.blurHash,
 				QSize(kBlurSize, kBlurSize));
 		}
-		if (!blur.isNull()) {
-			auto hq = PainterHighQualityEnabler(p);
-			p.drawImage(rect, blur);
-		} else {
-			p.fillRect(rect, st::msgDateImgBg);
-		}
+		source = blur.isNull() ? nullptr : &blur;
 	}
-	p.restore();
+	if (source) {
+		p.drawImage(rect.topLeft(), preparedVisual(element, media, *source));
+	} else if (!element.sticker) {
+		auto shape = QPainterPath();
+		shape.addRect(rect);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgDateImgBg);
+		p.drawPath(ElementBubblePath(
+			element.bubble,
+			element.data.outgoing,
+			element.attachedTop,
+			element.attachedBottom).intersected(shape));
+	}
 
 	if (media.data.state != Data::AttachmentState::Ready) {
 		const auto size = st::msgFileLayout.thumbSize;
