@@ -93,6 +93,10 @@ pub struct Conversation {
     pub untrusted: Vec<String>,
     /// Archived on the phone, until a new message brings it back.
     pub archived: bool,
+    /// Someone in our contacts: in the phone's address book or sharing our
+    /// profile, and not blocked or hidden. Mirrors Signal-Desktop's
+    /// `isSignalConnection`.
+    pub contact: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -454,6 +458,23 @@ impl Store {
 
     /// Archived on the phone. The storage service is read only for us, so
     /// this only follows the phone.
+    /// Whether we share our profile with someone, blocked or hid them,
+    /// as the phone keeps it.
+    pub fn set_contact_state(
+        &self,
+        id: &str,
+        profile_sharing: bool,
+        blocked: bool,
+        hidden: bool,
+    ) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET profile_sharing = ?2, blocked = ?3, hidden = ?4
+             WHERE id = ?1",
+            params![id, profile_sharing, blocked, hidden],
+        )?;
+        Ok(())
+    }
+
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
         self.connection().execute(
             "UPDATE conversations SET archived = ?2 WHERE id = ?1",
@@ -1514,7 +1535,9 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT group_concat(gm.member) FROM group_members gm
             JOIN identities i ON i.address = gm.member
             WHERE gm.group_id = c.id AND i.verified = 2),
-        c.archived
+        c.archived,
+        c.kind = 0 AND (c.profile_sharing OR c.contact_name IS NOT NULL)
+            AND NOT c.blocked AND NOT c.hidden
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1615,6 +1638,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
                 Vec::new()
             },
             archived: row.get(21)?,
+            contact: row.get(22)?,
             id,
         },
         avatar: row.get(5)?,
@@ -1993,6 +2017,25 @@ mod tests {
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.last_activity, 0, "a deleted chat leaves the list");
         assert!(!conversation.archived);
+    }
+
+    #[test]
+    fn contacts_are_signal_connections() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["friend", "named", "blocked", "stranger"] {
+            store.ensure_conversation(id, ConversationKind::Direct).unwrap();
+        }
+        store.ensure_conversation("group", ConversationKind::Group).unwrap();
+        store.set_contact_state("friend", true, false, false).unwrap();
+        store.set_contact_name("named", Some("From the phone")).unwrap();
+        store.set_contact_state("blocked", true, true, false).unwrap();
+        store.set_contact_state("group", true, false, false).unwrap();
+        let contact = |id: &str| store.conversation(id).unwrap().unwrap().contact;
+        assert!(contact("friend"));
+        assert!(contact("named"));
+        assert!(!contact("blocked"));
+        assert!(!contact("stranger"));
+        assert!(!contact("group"));
     }
 
     #[test]

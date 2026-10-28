@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/main_window.h"
 
+#include "contacts/contacts_box.h"
 #include "core/core_service.h"
 #include "intro/intro_link.h"
 #include "window/session_widget.h"
@@ -119,10 +120,27 @@ void MainWindow::showMainMenu() {
 	ensureLayerCreated();
 	_layer->showMainMenu(
 		object_ptr<MainMenu>(body(), _service, MainMenuActions{
+			.contacts = [=] { showContacts(); },
 			.savedMessages = [=] { openSavedMessages(); },
 			.settings = [=] { showSettings(); },
 		}),
 		anim::type::normal);
+}
+
+void MainWindow::showContacts() {
+	const auto session = _session.data();
+	if (!session) {
+		return;
+	}
+	const auto weak = _session;
+	showBox(Box(
+		Contacts::ContactsBox,
+		session->session(),
+		[=](const QString &id) {
+			if (const auto strong = weak.data()) {
+				strong->showConversation(id);
+			}
+		}));
 }
 
 void MainWindow::openSavedMessages() {

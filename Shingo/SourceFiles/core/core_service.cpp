@@ -115,6 +115,7 @@ namespace {
 		.verified = ParseVerified(map[u"verified"_q].toString()),
 		.untrusted = std::move(untrusted),
 		.archived = map[u"archived"_q].toBool(),
+		.contact = map[u"contact"_q].toBool(),
 	};
 }
 

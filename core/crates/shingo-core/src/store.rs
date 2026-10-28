@@ -230,6 +230,12 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN body_ranges TEXT;",
     // 16: chats archived on the phone.
     "ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
+    // 17: what makes someone a contact, from the storage service:
+    // sharing our profile with them, and not having blocked or hidden
+    // them.
+    "ALTER TABLE conversations ADD COLUMN profile_sharing INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE conversations ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

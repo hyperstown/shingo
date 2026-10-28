@@ -18,6 +18,7 @@ include(cmake/generate_emoji_sprites.cmake)
 include(cmake/shingo_core.cmake)
 
 set(style_files
+    contacts/contacts.style
     dialogs/dialogs.style
     export/export.style
     history/history.style
@@ -36,6 +37,10 @@ nice_target_sources(Shingo ${src_loc}
 PRIVATE
     ${style_files}
 
+    contacts/contacts_box.cpp
+    contacts/contacts_box.h
+    contacts/contacts_list.cpp
+    contacts/contacts_list.h
     core/core_api.h
     core/core_service.cpp
     core/core_service.h
@@ -102,6 +107,8 @@ PRIVATE
     window/main_window.h
     window/session_widget.cpp
     window/session_widget.h
+    window/window_chat_theme.cpp
+    window/window_chat_theme.h
     window/window_launcher.cpp
     window/window_launcher.h
     window/window_main_menu.cpp
@@ -110,8 +117,6 @@ PRIVATE
     window/window_notifications.h
     window/window_settings_box.cpp
     window/window_settings_box.h
-    window/window_chat_theme.cpp
-    window/window_chat_theme.h
     window/window_theme.cpp
     window/window_theme.h
     window/window_tray.cpp

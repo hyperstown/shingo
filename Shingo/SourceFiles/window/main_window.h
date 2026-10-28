@@ -33,6 +33,7 @@ protected:
 private:
 	void showSettings();
 	void openSavedMessages();
+	void showContacts();
 	void setUnreadCount(int count);
 	void quit();
 

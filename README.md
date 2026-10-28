@@ -70,8 +70,10 @@ Early. Implemented so far:
 - Chats archived on your phone sit behind an "Archived chats" row, like
   Telegram's archive, and come back on a new message the way Signal does
   it
-- A Telegram-style chat list and conversation view, the side menu with
-  your profile, and Night mode (Telegram's Night theme)
+- A Telegram-style chat list and conversation view, and Telegram's side
+  menu: Contacts (your Signal contacts, to open a chat with anyone in
+  them), Saved Messages (Note to Self), Settings and Night mode
+  (Telegram's Night theme)
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, reacting with any emoji

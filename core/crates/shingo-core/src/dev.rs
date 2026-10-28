@@ -95,6 +95,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
             store.set_conversation_e164(id, "+15550000123")?;
         } else {
             store.set_conversation_title(id, title)?;
+            store.set_contact_state(id, true, false, false)?;
         }
         for &(outgoing, ago, body, status) in messages {
             store.insert_message(&NewMessage {
@@ -161,6 +162,15 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         "00000000-0000-4000-8000-0000000000b2",
         Some(("dev/bob", &gradient_ppm([0x4a, 0x90, 0xe2], [0x9b, 0x59, 0xb6]))),
     )?;
+    // Contacts we haven't written to yet.
+    for (id, name, number) in [
+        ("00000000-0000-4000-8000-0000000000f6", "Ellen Ripley", "+15550000166"),
+        ("00000000-0000-4000-8000-0000000000a7", "Fox Mulder", "+15550000177"),
+    ] {
+        store.ensure_conversation(id, ConversationKind::Direct)?;
+        store.set_contact_name(id, Some(name))?;
+        store.set_conversation_e164(id, number)?;
+    }
     seed_group(&store, us, now)?;
     seed_media(&store, us, now)?;
     seed_replies(&store, us, now)?;
@@ -374,6 +384,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     let carol = "00000000-0000-4000-8000-0000000000e5";
     store.ensure_conversation(carol, ConversationKind::Direct)?;
     store.set_profile_name_if_unknown(carol, "Carol Danvers")?;
+    store.set_contact_state(carol, true, false, false)?;
 
     let master_key = [1u8; 32];
     let secret = groups::secret_params(&master_key).expect("valid master key");

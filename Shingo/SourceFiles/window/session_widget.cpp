@@ -160,6 +160,10 @@ void SessionWidget::updateGeometry() {
 
 SessionWidget::~SessionWidget() = default;
 
+not_null<Data::Session*> SessionWidget::session() const {
+	return _session.get();
+}
+
 rpl::producer<> SessionWidget::mainMenuRequests() const {
 	return _mainMenuRequests.events();
 }

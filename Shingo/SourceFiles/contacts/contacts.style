@@ -1,0 +1,25 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's boxes.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+// People and chats to pick from, with a search field over them.
+peerListSearchHeight: 46px;
+peerListSearchIcon: icon {{ "box_search", menuIconFg }};
+peerListSearchIconPosition: point(16px, 13px);
+peerListSearchFieldLeft: 50px;
+peerListRowHeight: 56px;
+peerListPhotoSize: 42px;
+peerListPhotoPosition: point(16px, 7px);
+peerListNamePosition: point(74px, 9px);
+peerListStatusPosition: point(74px, 30px);
+peerListNameRight: 16px;
+peerListEmptyHeight: 120px;
+peerListPadding: margins(0px, 6px, 0px, 6px);
+// A chosen person's picture shrinks inside a ring, with a check on it.
+peerListCheckedPhotoSize: 36px;
+peerListCheckRingWidth: 2px;
+peerListCheckSize: 20px;
+peerListCheckBorder: 2px;
+peerListCheckIcon: icon {{ "default_checkbox_check", overviewCheckFgActive, point(3px, 6px) }};

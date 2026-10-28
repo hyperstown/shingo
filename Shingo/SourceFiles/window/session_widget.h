@@ -42,6 +42,7 @@ public:
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 	~SessionWidget();
 
+	[[nodiscard]] not_null<Data::Session*> session() const;
 	[[nodiscard]] rpl::producer<> mainMenuRequests() const;
 	[[nodiscard]] rpl::producer<int> unreadCountValue() const;
 	void showConversation(const QString &id);

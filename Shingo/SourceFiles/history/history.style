@@ -192,15 +192,6 @@ historyReplyCancel: IconButton(defaultIconButton) {
 }
 historyDeleteCheckboxPadding: margins(22px, 14px, 22px, 4px);
 
-historyForwardSearchHeight: 46px;
-historyForwardSearchIcon: icon {{ "box_search", menuIconFg }};
-historyForwardSearchIconPosition: point(16px, 13px);
-historyForwardSearchFieldLeft: 50px;
-historyForwardRowHeight: 54px;
-historyForwardPhotoSize: 42px;
-historyForwardPhotoLeft: 16px;
-historyForwardNameLeft: 72px;
-historyForwardEmptyHeight: 120px;
 
 historyMenuIconReply: icon {{ "menu/reply", menuIconColor }};
 historyMenuIconForward: icon {{ "menu/forward", menuIconColor }};
