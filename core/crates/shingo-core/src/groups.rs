@@ -17,11 +17,14 @@ use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use zkgroup::auth::{AuthCredentialWithPni, AuthCredentialWithPniResponse};
 use zkgroup::groups::{GroupMasterKey, GroupSecretParams, ProfileKeyCiphertext, UuidCiphertext};
+use zkgroup::profiles::{
+    ExpiringProfileKeyCredential, ExpiringProfileKeyCredentialResponse, ProfileKey,
+};
 use zkgroup::ServerPublicParams;
 
 use crate::account::Account;
 use crate::https;
-use crate::proto::{self, group_attribute_blob, member};
+use crate::proto::{self, access_control, group_attribute_blob, member};
 use crate::store::{Store, StoreError};
 
 /// zkgroup parameters of Signal's production servers, from
@@ -308,6 +311,160 @@ pub async fn fetch(
     Ok(decrypt_state(secret, group))
 }
 
+#[derive(Deserialize)]
+struct CredentialResponse {
+    credential: Option<String>,
+}
+
+/// The server's word that someone's profile key is theirs, which adding
+/// them to a group as a member takes. Mirrors the credential request of
+/// `doGetProfile` in Signal-Desktop's `ts/services/profiles.preload.ts`.
+pub async fn profile_key_credential(
+    chat: &AuthenticatedChatConnection,
+    aci: Aci,
+    profile_key: &[u8],
+) -> Result<ExpiringProfileKeyCredential> {
+    let bytes: [u8; 32] = profile_key
+        .try_into()
+        .map_err(|_| GroupError::Malformed("profile key"))?;
+    let key = ProfileKey::create(bytes);
+    let params = server_public_params();
+    let context = params.create_profile_key_credential_request_context(random(), aci, key);
+    let path = format!(
+        "/v1/profile/{}/{}/{}?credentialType=expiringProfileKey",
+        aci.service_id_string(),
+        key.get_profile_key_version(aci).as_ref(),
+        hex::encode(zkgroup::serialize(&context.get_request())),
+    );
+    let response = chat
+        .send(
+            Request {
+                method: Method::GET,
+                path: path.parse().expect("valid path"),
+                headers: HeaderMap::new(),
+                body: None,
+            },
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|error| GroupError::Server(error.to_string()))?;
+    if !response.status.is_success() {
+        return Err(GroupError::Server(format!("profile: {}", response.status)));
+    }
+    let parsed: CredentialResponse =
+        serde_json::from_slice(response.body.as_deref().unwrap_or_default())
+            .map_err(|error| GroupError::Server(error.to_string()))?;
+    let bytes = parsed
+        .credential
+        .as_deref()
+        .and_then(crate::encoding::decode_base64)
+        .ok_or(GroupError::Malformed("no credential"))?;
+    let response: ExpiringProfileKeyCredentialResponse =
+        zkgroup::deserialize(&bytes).map_err(|_| GroupError::Malformed("credential response"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    params
+        .receive_expiring_profile_key_credential(
+            &context,
+            &response,
+            zkgroup::Timestamp::from_epoch_seconds(now),
+        )
+        .map_err(|_| GroupError::Malformed("credential"))
+}
+
+/// Who a new group starts with besides us: members, with their
+/// credentials, and people invited because we can't add them yet.
+pub struct NewGroup<'a> {
+    pub title: &'a str,
+    pub members: Vec<ExpiringProfileKeyCredential>,
+    pub invited: Vec<ServiceId>,
+}
+
+/// Creates a group with us as its admin and returns its master key.
+/// Mirrors `createGroupV2` and `buildGroupProto` in Signal-Desktop's
+/// `ts/groups.preload.ts`.
+pub async fn create(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    ours: ExpiringProfileKeyCredential,
+    group: &NewGroup<'_>,
+) -> Result<[u8; 32]> {
+    let our_aci =
+        Aci::parse_from_service_id_string(&account.aci).ok_or(GroupError::Malformed("ACI"))?;
+    let master_key: [u8; 32] = random();
+    let secret = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(master_key));
+    let member = |credential: ExpiringProfileKeyCredential, role: member::Role| {
+        let presentation = server_public_params()
+            .create_expiring_profile_key_credential_presentation(random(), secret, credential);
+        proto::Member {
+            role: role.into(),
+            presentation: zkgroup::serialize(&presentation),
+            ..Default::default()
+        }
+    };
+    let mut members = vec![member(ours, member::Role::Administrator)];
+    for credential in &group.members {
+        members.push(member(*credential, member::Role::Default));
+    }
+    let added_by = zkgroup::serialize(&secret.encrypt_service_id(our_aci.into()));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default();
+    let invited = group
+        .invited
+        .iter()
+        .map(|invited| proto::MemberPendingProfileKey {
+            member: Some(proto::Member {
+                user_id: zkgroup::serialize(&secret.encrypt_service_id(*invited)),
+                role: member::Role::Default.into(),
+                ..Default::default()
+            }),
+            added_by_user_id: added_by.clone(),
+            timestamp: now,
+        })
+        .collect();
+    let title = proto::GroupAttributeBlob {
+        content: Some(group_attribute_blob::Content::Title(group.title.to_owned())),
+    }
+    .encode_to_vec();
+    use access_control::AccessRequired;
+    let body = proto::Group {
+        public_key: zkgroup::serialize(&secret.get_public_params()),
+        title: secret.encrypt_blob_with_padding(random(), &title, 0),
+        access_control: Some(proto::AccessControl {
+            attributes: AccessRequired::Member.into(),
+            members: AccessRequired::Member.into(),
+            add_from_invite_link: AccessRequired::Unsatisfiable.into(),
+            member_label: AccessRequired::Member.into(),
+        }),
+        version: 0,
+        members,
+        members_pending_profile_key: invited,
+        ..Default::default()
+    };
+
+    let credential = auth_credential(chat, store, account).await?;
+    let mut request = https::Request::get(https::STORAGE_HOST, "/v2/groups/", MAX_GROUP_SIZE);
+    request.method = Method::PUT;
+    request.body = body.encode_to_vec().into();
+    request
+        .headers
+        .insert(http::header::AUTHORIZATION, group_auth(&secret, &credential));
+    request.headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    let response = https::send(request).await?;
+    if !response.status.is_success() {
+        return Err(GroupError::Server(format!("create group: {}", response.status)));
+    }
+    Ok(master_key)
+}
+
 /// Downloads and decrypts a group avatar, returning the image file's bytes.
 pub async fn download_avatar(secret: &GroupSecretParams, key: &str) -> Result<Vec<u8>> {
     let encrypted = https::download(https::CDN0_HOST, &format!("/{key}"), MAX_AVATAR_SIZE).await?;
@@ -338,6 +495,8 @@ pub enum GroupUpdate {
     Timer { seconds: u32 },
     AnnouncementsOnly { enabled: bool },
     Terminated,
+    /// We made the group, here.
+    Created,
     /// Not group changes, but notices shown the same way.
     SafetyNumberChanged { member: String },
     Verified {
@@ -511,6 +670,7 @@ pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<Strin
         .updates
         .iter()
         .map(|update| match update {
+            GroupUpdate::Created => format!("{} created the group.", by()),
             GroupUpdate::Title { title } if title.is_empty() => {
                 format!("{} removed the group name.", by())
             }

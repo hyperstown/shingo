@@ -41,6 +41,8 @@ PRIVATE
     contacts/contacts_box.h
     contacts/contacts_list.cpp
     contacts/contacts_list.h
+    contacts/new_group_box.cpp
+    contacts/new_group_box.h
     core/core_api.h
     core/core_service.cpp
     core/core_service.h

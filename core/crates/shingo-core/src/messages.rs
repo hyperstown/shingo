@@ -579,6 +579,20 @@ impl Store {
 
     /// Returns whether the key is new, in which case the profile needs
     /// fetching again.
+    /// Someone's profile key, if they shared it with us.
+    pub fn profile_key(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT profile_key FROM conversations WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten()
+            .filter(|key| key.len() == 32))
+    }
+
     pub fn set_conversation_profile_key(&self, id: &str, profile_key: &[u8]) -> Result<bool> {
         let changed = self.connection().execute(
             "UPDATE conversations SET profile_key = ?2

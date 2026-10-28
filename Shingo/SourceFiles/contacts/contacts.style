@@ -23,3 +23,5 @@ peerListCheckRingWidth: 2px;
 peerListCheckSize: 20px;
 peerListCheckBorder: 2px;
 peerListCheckIcon: icon {{ "default_checkbox_check", overviewCheckFgActive, point(3px, 6px) }};
+
+newGroupNamePadding: margins(22px, 8px, 22px, 8px);

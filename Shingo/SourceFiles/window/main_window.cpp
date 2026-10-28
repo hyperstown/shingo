@@ -2,6 +2,7 @@
 #include "window/main_window.h"
 
 #include "contacts/contacts_box.h"
+#include "contacts/new_group_box.h"
 #include "core/core_service.h"
 #include "info/info_my_profile.h"
 #include "intro/intro_link.h"
@@ -122,6 +123,7 @@ void MainWindow::showMainMenu() {
 	_layer->showMainMenu(
 		object_ptr<MainMenu>(body(), _service, MainMenuActions{
 			.profile = [=] { showMyProfile(); },
+			.newGroup = [=] { showNewGroup(); },
 			.contacts = [=] { showContacts(); },
 			.savedMessages = [=] { openSavedMessages(); },
 			.settings = [=] { showSettings(); },
@@ -134,6 +136,15 @@ void MainWindow::showMyProfile() {
 			object_ptr<Ui::BoxContent> box) {
 		showBox(std::move(box));
 	}));
+}
+
+void MainWindow::showNewGroup() {
+	if (const auto session = _session.data()) {
+		showBox(Box(Contacts::NewGroupBox, session->session(), [=](
+				object_ptr<Ui::BoxContent> box) {
+			showBox(std::move(box));
+		}));
+	}
 }
 
 void MainWindow::showContacts() {

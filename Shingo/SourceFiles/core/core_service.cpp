@@ -446,6 +446,8 @@ void Service::handleEvent(const QCborMap &event) {
 			.conversationId = event[u"conversation_id"_q].toString(),
 			.error = event[u"reason"_q].toString(),
 		});
+	} else if (type == u"group_created"_q) {
+		_groupCreated.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"conversation_cleared"_q) {
 		_conversationCleared.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"search_results"_q) {
@@ -712,6 +714,20 @@ void Service::exportChat(
 	});
 }
 
+void Service::createGroup(
+		const QString &title,
+		const std::vector<QString> &members) {
+	auto list = QCborArray();
+	for (const auto &member : members) {
+		list.append(member);
+	}
+	send(QCborMap{
+		{ u"type"_q, u"create_group"_q },
+		{ u"title"_q, title },
+		{ u"members"_q, list },
+	});
+}
+
 void Service::setProfile(
 		const QString &givenName,
 		const QString &familyName,
@@ -823,6 +839,10 @@ auto Service::exportProgress() const -> rpl::producer<Data::ExportProgress> {
 
 rpl::producer<Data::ExportResult> Service::exportResults() const {
 	return _exportResults.events();
+}
+
+rpl::producer<QString> Service::groupCreated() const {
+	return _groupCreated.events();
 }
 
 rpl::producer<QString> Service::conversationCleared() const {

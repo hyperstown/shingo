@@ -179,6 +179,12 @@ pub enum Command {
     },
     /// Stops the export, which leaves nothing behind.
     CancelExport,
+    /// Creates a group with us as its admin and `members` (ACIs), and
+    /// tells them; answered with `GroupCreated`.
+    CreateGroup {
+        title: String,
+        members: Vec<String>,
+    },
     /// Changes our name and About line, on every device: the profile on
     /// the server, then a nudge to our other devices to fetch it.
     SetProfile {
@@ -296,6 +302,8 @@ pub enum Event {
         size: u64,
     },
     ExportFailed { conversation_id: String, reason: String },
+    /// A group we created, to open.
+    GroupCreated { conversation_id: String },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
@@ -533,6 +541,117 @@ impl Shared {
         }
         self.queue.push(self.self_profile_event(account));
         true
+    }
+
+    /// Creates a group like Signal-Desktop's `createGroupV2`: members
+    /// whose profile key we have join right away, the others are invited.
+    /// Then the group is fetched like any other, and an empty message to
+    /// it brings it to the members and, as its transcript, to our phone.
+    async fn create_group(self: Arc<Self>, title: String, members: Vec<String>) {
+        let Some(account) = self.account() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't create a group while offline.");
+            return;
+        };
+        let created = async {
+            let our_aci = libsignal_core::Aci::parse_from_service_id_string(&account.aci)
+                .ok_or(groups::GroupError::Malformed("ACI"))?;
+            let ours =
+                groups::profile_key_credential(&chat, our_aci, &account.profile_key).await?;
+            let mut group = groups::NewGroup {
+                title: &title,
+                members: Vec::new(),
+                invited: Vec::new(),
+            };
+            for id in &members {
+                let Some(service_id) = ServiceId::parse_from_service_id_string(id) else {
+                    continue;
+                };
+                let credential = match (service_id, self.store.profile_key(id)?) {
+                    (ServiceId::Aci(aci), Some(key)) => {
+                        match groups::profile_key_credential(&chat, aci, &key).await {
+                            Ok(credential) => Some(credential),
+                            Err(error) => {
+                                log::warn!("inviting a member without a credential: {error}");
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                match credential {
+                    Some(credential) => group.members.push(credential),
+                    None => group.invited.push(service_id),
+                }
+            }
+            let master_key = groups::create(&chat, &self.store, &account, ours, &group).await?;
+            Ok::<_, groups::GroupError>((master_key, group.invited))
+        }
+        .await;
+        let (master_key, invited) = match created {
+            Ok(created) => created,
+            Err(error) => {
+                log::error!("failed to create a group: {error}");
+                self.push_error("Couldn't create the group.");
+                return;
+            }
+        };
+        let Some(secret) = groups::secret_params(&master_key) else {
+            return;
+        };
+        let id = groups::conversation_id(&secret);
+        let stored = (|| {
+            self.store.ensure_group(&id, &master_key, 0)?;
+            let now = now_millis();
+            self.store.insert_group_change(
+                &id,
+                &account.aci,
+                account.device_id,
+                now,
+                now,
+                &groups::GroupChange {
+                    actor: Some(account.aci.clone()),
+                    revision: 0,
+                    updates: vec![groups::GroupUpdate::Created],
+                },
+            )
+        })();
+        if let Err(error) = stored {
+            log::error!("database error: {error}");
+        }
+        if let Err(error) = self.refresh_group(&chat, &account, &id, &master_key).await {
+            log::warn!("failed to fetch the new group: {error}");
+        }
+        self.queue.push(Event::GroupCreated {
+            conversation_id: id.clone(),
+        });
+
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let result = match self.destination(&chat, &id).await {
+            Ok(mut destination) => {
+                // Invited people learn about the group from it too.
+                if let Destination::Group { members, .. } = &mut destination {
+                    members.extend(invited);
+                }
+                outgoing
+                    .send(
+                        &chat,
+                        &destination,
+                        now_millis(),
+                        Outbound::Data(proto::DataMessage::default()),
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            log::warn!("failed to tell the new group's members: {error}");
+        }
     }
 
     /// Writes our profile, keeping what we don't change as the server has
@@ -2271,6 +2390,10 @@ impl Core {
                 ));
             }
             Command::CancelExport => self.shared.cancel_export(),
+            Command::CreateGroup { title, members } => {
+                self.runtime
+                    .spawn(self.shared.clone().create_group(title, members));
+            }
             Command::SetProfile {
                 given_name,
                 family_name,

@@ -111,6 +111,11 @@ public:
 		const Data::ExportOptions &options);
 	// Stops the export, which then leaves nothing behind.
 	void cancelExport();
+	// Creates a group with us as its admin; members whose profile key we
+	// don't have are invited. The new group comes as groupCreated.
+	void createGroup(
+		const QString &title,
+		const std::vector<QString> &members);
 	// Changes our name and About line on every device; the new profile
 	// arrives as selfProfileChanges.
 	void setProfile(
@@ -138,6 +143,7 @@ public:
 	[[nodiscard]] auto exportProgress() const
 		-> rpl::producer<Data::ExportProgress>;
 	[[nodiscard]] rpl::producer<Data::ExportResult> exportResults() const;
+	[[nodiscard]] rpl::producer<QString> groupCreated() const;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -171,6 +177,7 @@ private:
 	rpl::event_stream<Data::SearchResults> _searchResults;
 	rpl::event_stream<Data::ExportProgress> _exportProgress;
 	rpl::event_stream<Data::ExportResult> _exportResults;
+	rpl::event_stream<QString> _groupCreated;
 	rpl::event_stream<QString> _errors;
 
 };

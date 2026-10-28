@@ -16,7 +16,9 @@ Early. Implemented so far:
 - 1:1 and group conversations: receiving (including sealed sender),
   sending, and messages you send from your phone
 - Groups: names, avatars and members from Signal's group servers, and
-  notices for group changes ("Alice added Bob")
+  notices for group changes ("Alice added Bob"); creating groups with New
+  Group in the side menu (people whose profile you can't see yet are
+  invited, like Signal does)
 - Contacts and groups from Signal's storage service, with the names from
   your phone's address book (read only, Shingo never changes it)
 - Profile names and avatars of the people you talk to
@@ -79,7 +81,7 @@ Early. Implemented so far:
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, reacting with any emoji
 (only Signal's six quick reactions so far), mentioning people from the
-composer, thumbnails in the replies we send, edit history, creating or managing groups, accepting
+composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
 group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
 rest yet.
 

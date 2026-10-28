@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/session_widget.h"
 
+#include "core/core_service.h"
 #include "data/data_session.h"
 #include "dialogs/dialogs_widget.h"
 #include "history/history_widget.h"
@@ -67,6 +68,10 @@ SessionWidget::SessionWidget(
 	_dialogs->mainMenuRequests(
 	) | rpl::start_to_stream(_mainMenuRequests, _dialogs->lifetime());
 
+	service->groupCreated(
+	) | rpl::on_next([=](const QString &id) {
+		showConversation(id);
+	}, lifetime());
 	_history->closeRequests(
 	) | rpl::on_next([=] {
 		showConversation(QString());
