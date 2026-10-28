@@ -31,8 +31,11 @@ Early. Implemented so far:
   and clickable links; your own messages take formatting through the
   usual shortcuts (Ctrl+B, Ctrl+I...), the field's menu or `**markdown**`
 - Replies (click a quote to jump to the original) and forwarding
-- Reactions: Signal's quick reactions in the message menu, reaction
-  pills under messages, and who reacted in groups
+- Reactions: the quick reactions you picked on your phone in the message
+  menu and any other emoji from its "…" button, reaction pills under
+  messages, and who reacted in groups
+- Telegram's emoji panel by the composer: recent emoji, every emoji by
+  category, search and skin tones (held or right-clicked)
 - Editing your messages and deleting messages, for everyone or just for
   you (on all your devices); messages that failed to send just disappear
 - Disappearing messages: timers set on either side apply here, messages
@@ -80,8 +83,7 @@ Early. Implemented so far:
   (Note to Self), Settings and Night mode (Telegram's Night theme)
 
 Not yet: playing video and voice messages (they open in another app),
-animated GIFs, photo albums laid out as a grid, reacting with any emoji
-(only Signal's six quick reactions so far), mentioning people from the
+animated GIFs, photo albums laid out as a grid, mentioning people from the
 composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
 group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
 rest yet.

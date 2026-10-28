@@ -52,6 +52,9 @@ public:
 	[[nodiscard]] const AccountInfo &account() const;
 	[[nodiscard]] const SelfProfile &selfProfile() const;
 	[[nodiscard]] rpl::producer<> selfProfileChanges() const;
+	// The quick reactions picked on the phone, as stored there: slots that
+	// aren't an emoji take Signal's defaults.
+	[[nodiscard]] const std::vector<QString> &preferredReactions() const;
 
 	void startLinking(const QString &deviceName);
 	void cancelLinking();
@@ -159,6 +162,7 @@ private:
 	AccountInfo _account;
 	SelfProfile _selfProfile;
 	rpl::event_stream<> _selfProfileChanges;
+	std::vector<QString> _preferredReactions;
 	rpl::event_stream<QString> _linkUrls;
 	rpl::event_stream<LinkFailure> _linkFailures;
 	rpl::variable<Data::ConnectionState> _connectionState

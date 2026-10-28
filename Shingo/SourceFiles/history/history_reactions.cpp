@@ -19,8 +19,10 @@ class Strip final : public Ui::Menu::ItemBase {
 public:
 	Strip(
 		not_null<Ui::PopupMenu*> menu,
+		std::vector<QString> reactions,
 		const QString &chosen,
-		Fn<void(QString emoji)> picked);
+		Fn<void(QString emoji)> picked,
+		Fn<void(QPoint globalPosition)> more);
 
 	bool isEnabled() const override;
 	not_null<QAction*> action() const override;
@@ -28,14 +30,21 @@ public:
 protected:
 	int contentHeight() const override;
 	void mouseMoveEvent(QMouseEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
+	[[nodiscard]] int count() const;
+	void updateOver(QPoint position);
 	[[nodiscard]] QRect cell(int index) const;
+	// Our reaction when it isn't a quick one, shown last.
+	[[nodiscard]] bool otherChosen() const;
 	void paint(QPainter &p);
+	void paintMore(QPainter &p, QRect rect, bool over);
 
 	const not_null<QAction*> _dummyAction;
 	const style::Menu &_st;
+	const std::vector<QString> _reactions;
 	const QString _chosen;
 	int _over = -1;
 
@@ -43,15 +52,17 @@ private:
 
 Strip::Strip(
 	not_null<Ui::PopupMenu*> menu,
+	std::vector<QString> reactions,
 	const QString &chosen,
-	Fn<void(QString emoji)> picked)
+	Fn<void(QString emoji)> picked,
+	Fn<void(QPoint globalPosition)> more)
 : ItemBase(menu->menu(), menu->menu()->st())
 , _dummyAction(Ui::CreateChild<QAction>(menu->menu().get()))
 , _st(menu->menu()->st())
+, _reactions(std::move(reactions))
 , _chosen(chosen) {
-	const auto count = int(DefaultReactions().size());
 	setMinWidth(2 * st::historyReactionsStripPadding
-		+ count * st::historyReactionsStripCell);
+		+ count() * st::historyReactionsStripCell);
 	fitToMenuWidth();
 	setMouseTracking(true);
 	paintRequest(
@@ -61,8 +72,14 @@ Strip::Strip(
 	}, lifetime());
 	clicks(
 	) | rpl::on_next([=] {
-		if (_over >= 0) {
-			picked(DefaultReactions()[_over]);
+		if (_over < 0) {
+			return;
+		} else if (_over < int(_reactions.size())) {
+			picked(_reactions[_over]);
+		} else if (otherChosen()) {
+			picked(_chosen);
+		} else {
+			more(mapToGlobal(QPoint()));
 		}
 	}, lifetime());
 }
@@ -79,10 +96,17 @@ int Strip::contentHeight() const {
 	return st::historyReactionsStripHeight;
 }
 
+int Strip::count() const {
+	return int(_reactions.size()) + 1;
+}
+
+bool Strip::otherChosen() const {
+	return !_chosen.isEmpty() && !ranges::contains(_reactions, _chosen);
+}
+
 QRect Strip::cell(int index) const {
 	const auto size = st::historyReactionsStripCell;
-	const auto count = int(DefaultReactions().size());
-	const auto left = (width() - count * size) / 2;
+	const auto left = (width() - count() * size) / 2;
 	return QRect(
 		left + index * size,
 		(height() - size) / 2,
@@ -92,9 +116,18 @@ QRect Strip::cell(int index) const {
 
 void Strip::mouseMoveEvent(QMouseEvent *e) {
 	ItemBase::mouseMoveEvent(e);
+	updateOver(e->pos());
+}
+
+void Strip::mousePressEvent(QMouseEvent *e) {
+	updateOver(e->pos());
+	ItemBase::mousePressEvent(e);
+}
+
+void Strip::updateOver(QPoint position) {
 	auto over = -1;
-	for (auto i = 0, count = int(DefaultReactions().size()); i != count; ++i) {
-		if (cell(i).contains(e->pos())) {
+	for (auto i = 0; i != count(); ++i) {
+		if (cell(i).contains(position)) {
 			over = i;
 		}
 	}
@@ -114,10 +147,16 @@ void Strip::paint(QPainter &p) {
 	p.fillRect(rect(), _st.itemBg);
 	const auto ratio = style::DevicePixelRatio();
 	const auto size = Ui::Emoji::GetSizeLarge();
-	const auto &list = DefaultReactions();
-	for (auto i = 0, count = int(list.size()); i != count; ++i) {
+	const auto other = otherChosen();
+	for (auto i = 0; i != count(); ++i) {
 		const auto rect = cell(i);
-		const auto chosen = (list[i] == _chosen);
+		const auto last = (i == int(_reactions.size()));
+		if (last && !other) {
+			paintMore(p, rect, i == _over);
+			continue;
+		}
+		const auto &emoji = last ? _chosen : _reactions[i];
+		const auto chosen = (emoji == _chosen);
 		if (chosen || i == _over) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
@@ -128,14 +167,30 @@ void Strip::paint(QPainter &p) {
 			p.drawEllipse(rect);
 			p.setOpacity(1.);
 		}
-		if (const auto emoji = Ui::Emoji::Find(list[i])) {
+		if (const auto found = Ui::Emoji::Find(emoji)) {
 			Ui::Emoji::Draw(
 				p,
-				emoji,
+				found,
 				size,
 				rect.x() + (rect.width() - size / ratio) / 2,
 				rect.y() + (rect.height() - size / ratio) / 2);
 		}
+	}
+}
+
+void Strip::paintMore(QPainter &p, QRect rect, bool over) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto inset = st::historyReactionsMoreInset;
+	p.setPen(Qt::NoPen);
+	p.setBrush(over ? _st.itemBgOver : st::windowBgOver);
+	p.drawEllipse(rect.marginsRemoved({ inset, inset, inset, inset }));
+	const auto dot = st::historyReactionsMoreDot;
+	const auto skip = st::historyReactionsMoreDotSkip;
+	const auto left = rect.x() + (rect.width() - 3 * dot - 2 * skip) / 2.;
+	const auto top = rect.y() + (rect.height() - dot) / 2.;
+	p.setBrush(st::menuIconFg);
+	for (auto i = 0; i != 3; ++i) {
+		p.drawEllipse(QRectF(left + i * (dot + skip), top, dot, dot));
 	}
 }
 
@@ -153,11 +208,33 @@ const std::vector<QString> &DefaultReactions() {
 	return result;
 }
 
+std::vector<QString> QuickReactions(const std::vector<QString> &preferred) {
+	auto result = DefaultReactions();
+	for (auto i = 0, count = int(result.size()); i != count; ++i) {
+		if (i >= int(preferred.size())) {
+			break;
+		}
+		auto length = 0;
+		const auto &emoji = preferred[i];
+		if (Ui::Emoji::Find(emoji, &length) && length == emoji.size()) {
+			result[i] = emoji;
+		}
+	}
+	return result;
+}
+
 base::unique_qptr<Ui::Menu::ItemBase> CreateReactionsStrip(
 		not_null<Ui::PopupMenu*> menu,
+		std::vector<QString> reactions,
 		const QString &chosen,
-		Fn<void(QString emoji)> picked) {
-	return base::make_unique_q<Strip>(menu, chosen, std::move(picked));
+		Fn<void(QString emoji)> picked,
+		Fn<void(QPoint globalPosition)> more) {
+	return base::make_unique_q<Strip>(
+		menu,
+		std::move(reactions),
+		chosen,
+		std::move(picked),
+		std::move(more));
 }
 
 } // namespace History

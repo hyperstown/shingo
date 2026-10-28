@@ -47,6 +47,16 @@ public:
 	// A mention was clicked: the person's id.
 	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> forwardRequests() const;
+	// The button for any emoji in a message's reactions was clicked.
+	struct ReactionPickerRequest {
+		int64 messageId = 0;
+		QPoint globalPosition;
+	};
+	[[nodiscard]] auto reactionPickerRequests() const
+		-> rpl::producer<ReactionPickerRequest>;
+	// Reacts to a message with `emoji`, or takes our reaction back if it
+	// was that.
+	void react(int64 messageId, const QString &emoji);
 
 	// Where the list wants to scroll to show a message: its top.
 	[[nodiscard]] rpl::producer<int> scrollToRequests() const;
@@ -212,6 +222,7 @@ private:
 	rpl::event_stream<Data::Message> _replyRequests;
 	rpl::event_stream<QString> _profileRequests;
 	rpl::event_stream<Data::Message> _forwardRequests;
+	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;
 
 };

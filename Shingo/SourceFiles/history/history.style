@@ -161,6 +161,11 @@ historyReactionsStripHeight: 46px;
 historyReactionsStripCell: 38px;
 historyReactionsStripPadding: 8px;
 historyReactionsStripChosenOpacity: 0.25;
+// The button for any emoji after the quick reactions: three dots in a
+// circle, like Signal's.
+historyReactionsMoreInset: 5px;
+historyReactionsMoreDot: 4px;
+historyReactionsMoreDotSkip: 3px;
 
 // The block in a reply's bubble showing what it replies to.
 historyQuotePadding: margins(10px, 4px, 8px, 5px);

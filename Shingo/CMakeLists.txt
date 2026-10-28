@@ -18,6 +18,7 @@ include(cmake/generate_emoji_sprites.cmake)
 include(cmake/shingo_core.cmake)
 
 set(style_files
+    chat_helpers/chat_helpers.style
     contacts/contacts.style
     dialogs/dialogs.style
     export/export.style
@@ -37,6 +38,10 @@ nice_target_sources(Shingo ${src_loc}
 PRIVATE
     ${style_files}
 
+    chat_helpers/emoji_list.cpp
+    chat_helpers/emoji_list.h
+    chat_helpers/emoji_panel.cpp
+    chat_helpers/emoji_panel.h
     contacts/contacts_box.cpp
     contacts/contacts_box.h
     contacts/contacts_list.cpp

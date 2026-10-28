@@ -256,6 +256,9 @@ pub enum Event {
         #[serde(with = "serde_bytes")]
         avatar: Option<Vec<u8>>,
     },
+    /// The quick reactions as picked on the phone, as stored there: the UI
+    /// fills slots that aren't an emoji with Signal's defaults.
+    PreferredReactions { emoji: Vec<String> },
     ConnectionState { state: ConnectionState },
     Conversations { conversations: Vec<Conversation> },
     ConversationUpdated { conversation: Conversation },
@@ -454,6 +457,17 @@ impl Shared {
             username: self.store.item(storage::USERNAME_ITEM).ok().flatten(),
             number: account.number.clone(),
             avatar: self.store.avatar_image(&account.aci),
+        }
+    }
+
+    fn preferred_reactions_event(&self) -> Event {
+        Event::PreferredReactions {
+            emoji: self
+                .store
+                .item(storage::PREFERRED_REACTIONS_ITEM)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
         }
     }
 
@@ -834,6 +848,10 @@ impl Shared {
                     self.push_result(self.store.conversations(), |conversations| {
                         Event::Conversations { conversations }
                     });
+                    if synced.read_receipts.is_some() {
+                        self.queue.push(self.self_profile_event(&account));
+                        self.queue.push(self.preferred_reactions_event());
+                    }
                     self.wanted.groups.notify_one();
                     self.wanted.profiles.notify_one();
                 }
@@ -2208,6 +2226,9 @@ impl Core {
                 core.shared
                     .queue
                     .push(core.shared.self_profile_event(&account));
+                core.shared
+                    .queue
+                    .push(core.shared.preferred_reactions_event());
                 if std::env::var_os("SHINGO_OFFLINE").is_some() {
                     log::warn!("SHINGO_OFFLINE is set, not connecting");
                 } else {
@@ -2520,6 +2541,7 @@ impl Core {
                         account: (&account).into(),
                     });
                     queue.push(shared.self_profile_event(&account));
+                    queue.push(shared.preferred_reactions_event());
                     shared.start_session(account);
                 }
                 Err((expired, reason)) => {

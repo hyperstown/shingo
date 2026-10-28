@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "history/history_widget.h"
 
+#include "chat_helpers/emoji_panel.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "data/data_text.h"
@@ -38,6 +39,7 @@
 #include <QtWidgets/QTextEdit>
 #include "styles/palette.h"
 #include "styles/style_basic.h"
+#include "styles/style_chat_helpers.h"
 #include "styles/style_history.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
@@ -116,6 +118,9 @@ Widget::Widget(
 , _timer(Ui::CreateChild<Ui::IconButtonWithText>(
 	_composer.get(),
 	st::historyMessagesTTL))
+, _emoji(Ui::CreateChild<ChatHelpers::EmojiButton>(
+	_composer.get(),
+	st::historyAttachEmoji))
 , _send(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historySend))
 , _editBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
@@ -471,6 +476,19 @@ void Widget::setupComposer() {
 	_timer->setClickedCallback([=] {
 		showTimerMenu();
 	});
+
+	using EmojiPanel = ChatHelpers::EmojiPanel;
+	_emojiPanel = base::make_unique_q<EmojiPanel>(
+		this,
+		EmojiPanel::Mode::Hover);
+	_emojiPanel->attachTo(_emoji);
+	_emojiPanel->chosen(
+	) | rpl::on_next([=](EmojiPtr emoji) {
+		Ui::InsertEmojiAtCursor(_field->textCursor(), emoji);
+	}, _emojiPanel->lifetime());
+	_emoji->setClickedCallback([=] {
+		_emojiPanel->showAnimated();
+	});
 	_field->setMimeDataHook([=](
 			not_null<const QMimeData*> data,
 			Ui::InputField::MimeAction action) {
@@ -721,6 +739,22 @@ void Widget::showAttachMenu() {
 		position.y())));
 }
 
+void Widget::showReactionPicker(int64 messageId, QPoint globalPosition) {
+	using EmojiPanel = ChatHelpers::EmojiPanel;
+	_reactionPanel = base::make_unique_q<EmojiPanel>(
+		this,
+		EmojiPanel::Mode::Popup);
+	const auto panel = _reactionPanel.get();
+	panel->chosen(
+	) | rpl::on_next([=](EmojiPtr emoji) {
+		if (_list) {
+			_list->react(messageId, emoji->text());
+		}
+	}, panel->lifetime());
+	panel->moveNear(mapFromGlobal(globalPosition));
+	panel->showAnimated();
+}
+
 void Widget::chooseFiles(const QString &filter) {
 	if (!canSend() || _id.isEmpty()) {
 		return;
@@ -850,6 +884,8 @@ void Widget::showConversation(const QString &id) {
 	cancelEditing();
 	cancelReplying();
 	hideChooseTheme();
+	_emojiPanel->hideFast();
+	_reactionPanel = nullptr;
 	_id = id;
 	setSearchInChat(_searchInChat);
 	const auto shown = !_id.isEmpty();
@@ -904,6 +940,10 @@ void Widget::createList() {
 	) | rpl::on_next([=](const Data::Message &message) {
 		chooseForwardTarget(message);
 	}, _list->lifetime());
+	_list->reactionPickerRequests(
+	) | rpl::on_next([=](const ListWidget::ReactionPickerRequest &request) {
+		showReactionPicker(request.messageId, request.globalPosition);
+	}, _list->lifetime());
 	_list->scrollToRequests(
 	) | rpl::on_next([=](int top) {
 		// Some of the messages before it stay in view, like in Telegram.
@@ -934,6 +974,10 @@ void Widget::updateTitle() {
 	_field->setVisible(sending);
 	_send->setVisible(sending);
 	_attach->setVisible(sending);
+	_emoji->setVisible(sending);
+	if (!sending) {
+		_emojiPanel->hideFast();
+	}
 	_timer->setVisible(sending && timer > 0);
 	_timer->setText(timer ? Ui::FormatDurationShort(timer) : QString());
 	_composer->update();
@@ -1046,15 +1090,27 @@ void Widget::updateGeometry() {
 
 	const auto &margins = st::historyComposeFieldMargins;
 	const auto timer = _timer->isHidden() ? 0 : _timer->width();
+	const auto emoji = _emoji->isHidden() ? 0 : _emoji->width();
 	_field->resizeToWidth(std::max(
-		width() - _attach->width() - margins.right() - timer - _send->width(),
+		width()
+			- _attach->width()
+			- margins.right()
+			- timer
+			- emoji
+			- _send->width(),
 		1));
 	const auto composer = composerHeight();
 	_composer->setGeometry(0, height() - composer, width(), composer);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());
-	_timer->moveToRight(_send->width(), composer - _timer->height());
+	_emoji->moveToRight(_send->width(), composer - _emoji->height());
+	_timer->moveToRight(
+		_send->width() + emoji,
+		composer - _timer->height());
+	if (_emojiPanel) {
+		_emojiPanel->moveBottomRight(height() - _send->height(), width());
+	}
 
 	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;
 	_editBar->setGeometry(0, height() - composer - edit, width(), edit);

@@ -22,6 +22,11 @@ class PopupMenu;
 class ScrollArea;
 } // namespace Ui
 
+namespace ChatHelpers {
+class EmojiButton;
+class EmojiPanel;
+} // namespace ChatHelpers
+
 namespace History {
 
 class ChooseTheme;
@@ -85,6 +90,7 @@ private:
 	[[nodiscard]] bool confirmSafety(Fn<void()> send);
 	void send();
 	void showAttachMenu();
+	void showReactionPicker(int64 messageId, QPoint globalPosition);
 	// Lets the user pick files to send; `filter` as in QFileDialog.
 	void chooseFiles(const QString &filter = QString());
 	void showTimerMenu();
@@ -118,6 +124,7 @@ private:
 	not_null<Ui::IconButton*> _attach;
 	not_null<Ui::InputField*> _field;
 	not_null<Ui::IconButtonWithText*> _timer;
+	not_null<ChatHelpers::EmojiButton*> _emoji;
 	not_null<Ui::IconButton*> _send;
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
@@ -126,6 +133,8 @@ private:
 	std::vector<QString> _approvedSafety;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::unique_qptr<ChatHelpers::EmojiPanel> _emojiPanel;
+	base::unique_qptr<ChatHelpers::EmojiPanel> _reactionPanel;
 	base::unique_qptr<ChooseTheme> _chooseTheme;
 	std::optional<QString> _themePreview;
 	Window::Theme::Wallpaper _wallpaper;

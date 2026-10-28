@@ -46,6 +46,14 @@ void SetChatWallpaperSetting(
 [[nodiscard]] QString ChatThemeSetting(const QString &conversationId);
 void SetChatThemeSetting(const QString &conversationId, const QString &emoji);
 
+// The emoji picked lately, newest first.
+[[nodiscard]] QStringList RecentEmojiSetting();
+void SetRecentEmojiSetting(const QStringList &list);
+
+// The skin tones picked for emoji that have them, as the colored emoji.
+[[nodiscard]] QStringList EmojiVariantsSetting();
+void SetEmojiVariantsSetting(const QStringList &list);
+
 // Fires whenever one of the settings above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 

@@ -361,6 +361,11 @@ void Service::handleEvent(const QCborMap &event) {
 			.avatar = QImage::fromData(event[u"avatar"_q].toByteArray()),
 		};
 		_selfProfileChanges.fire({});
+	} else if (type == u"preferred_reactions"_q) {
+		_preferredReactions.clear();
+		for (const auto &emoji : event[u"emoji"_q].toArray()) {
+			_preferredReactions.push_back(emoji.toString());
+		}
 	} else if (type == u"connection_state"_q) {
 		_connectionState = ParseConnectionState(event[u"state"_q].toString());
 	} else if (type == u"conversations"_q) {
@@ -513,6 +518,10 @@ const SelfProfile &Service::selfProfile() const {
 
 rpl::producer<> Service::selfProfileChanges() const {
 	return _selfProfileChanges.events();
+}
+
+const std::vector<QString> &Service::preferredReactions() const {
+	return _preferredReactions;
 }
 
 void Service::startLinking(const QString &deviceName) {

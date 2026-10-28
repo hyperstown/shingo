@@ -1,0 +1,114 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's chat_helpers.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+// The emoji panel: a list over the categories, in a rounded box with a
+// shadow around it.
+emojiPanWidth: 345px;
+emojiPanMinHeight: 278px;
+emojiPanMaxHeight: 640px;
+emojiPanHeightRatio: 0.75;
+// Picking a reaction from every emoji, where the message was.
+emojiPanPopupHeight: 400px;
+emojiPanMargins: margins(10px, 10px, 10px, 10px);
+emojiPanRadius: 8px;
+emojiPanAnimation: PanelAnimation(defaultPanelAnimation) {
+	fadeBg: emojiPanBg;
+}
+emojiPanShowDuration: 200;
+emojiPanDuration: 200;
+emojiPanHover: windowBgOver;
+// The cell around an emoji that lights up under the mouse.
+emojiPanArea: size(34px, 32px);
+emojiPanDesiredSize: 37px;
+emojiPanVerticalSizeSub: 1px;
+emojiPanPadding: margins(7px, 0px, 4px, 7px);
+emojiPanHeader: 33px;
+emojiPanHeaderLeft: 14px;
+emojiPanHeaderTop: 10px;
+emojiPanHeaderFont: semiboldFont;
+emojiPanEmptyFont: font(14px);
+emojiPanEmptyHeight: 140px;
+
+emojiScroll: ScrollArea(defaultSolidScroll) {
+	deltat: 3px;
+	deltab: 3px;
+	round: -1px;
+	width: 7px;
+	deltax: 2px;
+	hiding: 0;
+}
+
+// The search field over the list.
+emojiSearchMargin: margins(8px, 11px, 9px, 5px);
+emojiSearchHeight: 33px;
+emojiSearchIcon: icon {{ "emoji/emoji_search_input", emojiIconFg }};
+emojiSearchIconPosition: point(7px, -1px);
+emojiSearchFieldLeft: 33px;
+emojiSearchField: InputField(defaultMultiSelectSearchField) {
+	textMargins: margins(2px, 7px, 2px, 0px);
+}
+emojiSearchCancel: CrossButton {
+	width: 33px;
+	height: 33px;
+
+	cross: CrossAnimation {
+		size: 27px;
+		skip: 8px;
+		stroke: 1.;
+		minScale: 0.3;
+	}
+	crossFg: menuIconFg;
+	crossFgOver: menuIconFg;
+	crossPosition: point(1px, 3px);
+
+	duration: 150;
+	loadingPeriod: 1000;
+	ripple: emptyRippleAnimation;
+}
+
+// The categories under the list.
+emojiFooterHeight: 36px;
+emojiFooterIconArea: 28px;
+emojiFooterIconSkip: 3px;
+emojiCategoryRecent: icon {{ "emoji/emoji_recent", emojiIconFg }};
+emojiCategoryRecentActive: icon {{ "emoji/emoji_recent", emojiSubIconFgActive }};
+emojiCategoryPeople: icon {{ "emoji/emoji_smile", emojiIconFg }};
+emojiCategoryPeopleActive: icon {{ "emoji/emoji_smile", emojiSubIconFgActive }};
+emojiCategoryNature: icon {{ "emoji/emoji_nature", emojiIconFg }};
+emojiCategoryNatureActive: icon {{ "emoji/emoji_nature", emojiSubIconFgActive }};
+emojiCategoryFood: icon {{ "emoji/emoji_food", emojiIconFg }};
+emojiCategoryFoodActive: icon {{ "emoji/emoji_food", emojiSubIconFgActive }};
+emojiCategoryActivity: icon {{ "emoji/emoji_activities", emojiIconFg }};
+emojiCategoryActivityActive: icon {{ "emoji/emoji_activities", emojiSubIconFgActive }};
+emojiCategoryTravel: icon {{ "emoji/emoji_travel", emojiIconFg }};
+emojiCategoryTravelActive: icon {{ "emoji/emoji_travel", emojiSubIconFgActive }};
+emojiCategoryObjects: icon {{ "emoji/emoji_objects", emojiIconFg }};
+emojiCategoryObjectsActive: icon {{ "emoji/emoji_objects", emojiSubIconFgActive }};
+emojiCategorySymbols: icon {{ "emoji/emoji_love", emojiIconFg }};
+emojiCategorySymbolsActive: icon {{ "emoji/emoji_love", emojiSubIconFgActive }};
+
+// The skin tones of an emoji, over it.
+emojiColorsPadding: 8px;
+emojiColorsSep: 1px;
+emojiColorsSepColor: shadowFg;
+emojiColorsRadius: 8px;
+emojiColorsShadow: defaultBoxShadow;
+
+// The composer's button that shows the panel: a face drawn in a circle.
+historyAttachEmoji: IconButton(defaultIconButton) {
+	width: 44px;
+	height: 46px;
+	icon: icon {{ "chat/input_smile_face", historyComposeIconFg }};
+	iconOver: icon {{ "chat/input_smile_face", historyComposeIconFgOver }};
+	rippleAreaPosition: point(2px, 3px);
+	rippleAreaSize: 40px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: lightButtonBgOver;
+	}
+}
+historyEmojiCircleLine: 1.5;
+historyEmojiCircleFg: historyComposeIconFg;
+historyEmojiCircleFgOver: historyComposeIconFgOver;

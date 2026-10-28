@@ -1106,8 +1106,15 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 			&Data::Reaction::chosen);
 		_menu->addAction(CreateReactionsStrip(
 			_menu.get(),
+			QuickReactions(_session->service()->preferredReactions()),
 			(chosen != end(message.reactions)) ? chosen->emoji : QString(),
-			[=](const QString &emoji) { toggleReaction(message, emoji); }));
+			[=](const QString &emoji) { toggleReaction(message, emoji); },
+			[=](QPoint globalPosition) {
+				_reactionPickerRequests.fire({
+					.messageId = message.id,
+					.globalPosition = globalPosition,
+				});
+			}));
 		_menu->addSeparator(&st::historyMenuSeparator);
 		_menu->addAction(u"Reply"_q, [=] {
 			_replyRequests.fire_copy(message);
@@ -1449,6 +1456,21 @@ void ListWidget::paintReactions(QPainter &p, const Element &element) const {
 			QRect(left, rect.y(), rect.x() + rect.width() - left, rect.height()),
 			Qt::AlignLeft | Qt::AlignVCenter,
 			QString::number(reaction.reactors.size()));
+	}
+}
+
+auto ListWidget::reactionPickerRequests() const
+-> rpl::producer<ReactionPickerRequest> {
+	return _reactionPickerRequests.events();
+}
+
+void ListWidget::react(int64 messageId, const QString &emoji) {
+	const auto i = ranges::find(
+		_elements,
+		messageId,
+		[](const Element &element) { return element.data.id; });
+	if (i != end(_elements)) {
+		toggleReaction(i->data, emoji);
 	}
 }
 

@@ -34,11 +34,17 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// What we take from records: when this grows, everything is read again
 /// once. 1: contacts, groups and the read receipt setting. 2: mutes.
 /// 3: verified safety numbers. 4: archived chats. 5: who is a contact.
-/// 6: our username and who sees our phone number.
+/// 6: our username and who sees our phone number. 7: preferred reactions.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 6;
+const RECORDS_VERSION: u32 = 7;
 /// Our username, from the account record.
 pub const USERNAME_ITEM: &str = "username";
+/// The reactions picked on the phone for the quick reactions, as stored.
+pub const PREFERRED_REACTIONS_ITEM: &str = "preferred_reactions";
+/// Limits for what is taken from the account record, from Signal-Desktop's
+/// ts/reactions/preferredReactionEmoji.std.ts.
+const MAX_PREFERRED_REACTIONS: usize = 20;
+const MAX_PREFERRED_REACTION_LENGTH: usize = 20;
 /// Whether everybody may see our phone number, which our profile says.
 pub const SHARE_PHONE_NUMBER_ITEM: &str = "share_phone_number";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -240,6 +246,9 @@ pub async fn sync(
                     store.put_item(SHARE_PHONE_NUMBER_ITEM, &everybody)?;
                     synced.read_receipts = Some(record.read_receipts);
                     store.put_item(KEEP_MUTED_ARCHIVED_ITEM, &record.keep_muted_chats_archived)?;
+                    if can_sync_reactions(&record.preferred_reaction_emoji) {
+                        store.put_item(PREFERRED_REACTIONS_ITEM, &record.preferred_reaction_emoji)?;
+                    }
                 }
                 _ => {}
             }
@@ -249,6 +258,15 @@ pub async fn sync(
     store.put_item(RECORDS_ITEM, &RECORDS_VERSION)?;
     store.remove_item(OLD_VERSION_ITEM)?;
     Ok(synced)
+}
+
+/// Like Signal-Desktop's `canBeSynced`: lengths count UTF-16 units as in
+/// JavaScript.
+fn can_sync_reactions(list: &[String]) -> bool {
+    list.len() <= MAX_PREFERRED_REACTIONS
+        && list
+            .iter()
+            .all(|emoji| emoji.encode_utf16().count() <= MAX_PREFERRED_REACTION_LENGTH)
 }
 
 fn join_name(given: &str, family: &str) -> Option<String> {

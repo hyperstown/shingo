@@ -139,6 +139,24 @@ void SetExportPathSetting(const QString &path) {
 	Changes().fire({});
 }
 
+QStringList RecentEmojiSetting() {
+	return Settings().value(u"emoji/recent"_q).toStringList();
+}
+
+void SetRecentEmojiSetting(const QStringList &list) {
+	Settings().setValue(u"emoji/recent"_q, list);
+	Changes().fire({});
+}
+
+QStringList EmojiVariantsSetting() {
+	return Settings().value(u"emoji/variants"_q).toStringList();
+}
+
+void SetEmojiVariantsSetting(const QStringList &list) {
+	Settings().setValue(u"emoji/variants"_q, list);
+	Changes().fire({});
+}
+
 QString ChatWallpaperSetting(const QString &conversationId) {
 	return Settings().value(WallpaperKey(conversationId)).toString();
 }
