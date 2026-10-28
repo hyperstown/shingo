@@ -259,6 +259,50 @@ historyAttach: IconButton(defaultIconButton) {
 // top left one.
 historyAttachMenuPosition: point(10px, -10px);
 historyMenuIconMusic: icon {{ "menu/sound_enable", menuIconColor }};
+// The composer's last button: Telegram's send arrow, or a microphone while
+// the field is empty.
+historySendIcon: icon {{ "chat/input_send", historySendIconFg }};
+historySendIconOver: icon {{ "chat/input_send", historySendIconFgOver }};
+historySendIconPosition: point(10px, 11px);
+historyRecordVoice: icon {{ "chat/input_record", historyComposeIconFg }};
+historyRecordVoiceOver: icon {{ "chat/input_record", historyComposeIconFgOver }};
+
+// Recording a voice message, metrics from Telegram's chat_helpers.style.
+historyRecordVoiceFgInactive: attentionButtonFg;
+historyRecordVoiceFgActive: windowBgActive;
+historyRecordVoiceFgActiveIcon: windowFgActive;
+historyRecordCancel: windowSubTextFg;
+historyRecordCancelActive: historySendIconFg;
+historyRecordDurationFg: historyComposeAreaFg;
+historyRecordFont: font(14px);
+historyRecordDotRadius: 5px;
+historyRecordDotLeft: 18px;
+historyRecordDurationLeft: 34px;
+historyRecordVoiceActive: icon {{ "chat/input_record", historyRecordVoiceFgActiveIcon }};
+historyRecordSendActive: icon {{ "chat/input_send", historyRecordVoiceFgActiveIcon }};
+historyRecordMainBlobMinRadius: 23px;
+historyRecordMainBlobMaxRadius: 37px;
+historyRecordMinorBlobMinRadius: 40px;
+historyRecordMinorBlobMaxRadius: 47px;
+historyRecordMajorBlobMinRadius: 43px;
+historyRecordMajorBlobMaxRadius: 50px;
+historyRecordMinorBlobOpacity: 0.3;
+historyRecordMajorBlobOpacity: 0.15;
+// The lock above the button: dragging up to it keeps recording.
+historyRecordLockSize: size(40px, 72px);
+historyRecordLockSkip: 12px;
+historyRecordLockDistance: 60px;
+historyRecordLockShadow: defaultBoxShadow;
+historyRecordLockBg: historyToDownBg;
+historyRecordLockFg: historyToDownFg;
+historyRecordLockArrow: icon {{ "voice_lock/voice_arrow", historyToDownFg }};
+historyRecordLockArrowTop: 38px;
+historyRecordLockIconTop: 13px;
+historyRecordLockBodySize: size(14px, 11px);
+historyRecordLockShackleWidth: 8px;
+historyRecordLockShackleHeight: 7px;
+historyRecordLockLine: 2px;
+
 historyTextInPalette: TextPalette(defaultTextPalette) {
 	linkFg: historyLinkInFg;
 	monoFg: msgInMonoFg;

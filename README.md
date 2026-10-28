@@ -36,6 +36,10 @@ Early. Implemented so far:
   messages, and who reacted in groups
 - Telegram's emoji panel by the composer: recent emoji, every emoji by
   category, search and skin tones (held or right-clicked)
+- Voice messages like Telegram's: hold the microphone to record, release
+  to send or away from the field to cancel, or drag up to the lock to
+  keep recording hands free; sent as Signal-Desktop sends them (MP3 with
+  the waveform)
 - Editing your messages and deleting messages, for everyone or just for
   you (on all your devices); messages that failed to send just disappear
 - Disappearing messages: timers set on either side apply here, messages

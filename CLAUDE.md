@@ -15,7 +15,10 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
   optionally `SHINGO_SCREENSHOT_CLICK="x,y;r:x,y;menu:Delete;key:Up"` to
   click, open a context menu, pick a menu item or press a key first
-  (a single character like `key:a` also types it)
+  (a single character like `key:a` also types it); `m:x,y` clicks inside
+  the open menu, `d:x,y`, `v:x,y` and `u:x,y` press, move and release a
+  held mouse button. `SHINGO_FAKE_MICROPHONE=1` records a tone instead
+  of the microphone
   (window coordinates, the title bar is about 32px). UI settings live in
   `<data dir>/Shingo/settings.ini`.
 - Reference sources for reading only live in `ref/` (gitignored):

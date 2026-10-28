@@ -608,6 +608,20 @@ void Service::sendFiles(
 	});
 }
 
+void Service::sendVoice(
+		const QString &conversationId,
+		const QString &path,
+		int sampleRate,
+		int64 quoteId) {
+	send(QCborMap{
+		{ u"type"_q, u"send_voice"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"path"_q, path },
+		{ u"sample_rate"_q, sampleRate },
+		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
+	});
+}
+
 void Service::forwardMessages(
 		const std::vector<int64> &messageIds,
 		const std::vector<QString> &conversationIds) {

@@ -10,7 +10,8 @@ RUN pacman-key --init \
  && pacman-key --populate archlinux manjaro \
  && pacman -Syu --noconfirm --needed \
     base-devel git cmake ninja clang lld python pkgconf \
-    qt6-base qt6-svg qt6-wayland qt6-imageformats noto-fonts-emoji \
+    qt6-base qt6-svg qt6-wayland qt6-imageformats qt6-multimedia \
+    noto-fonts-emoji \
     glib2 glib2-devel gobject-introspection boost \
     kcoreaddons microsoft-gsl range-v3 tl-expected \
     xxhash lz4 zlib libjpeg-turbo openssl \

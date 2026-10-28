@@ -10,6 +10,7 @@
 #include "history/history_choose_theme.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
+#include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
@@ -34,7 +35,10 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
+#include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QMimeData>
+#include <QtCore/QUuid>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QTextEdit>
 #include "styles/palette.h"
@@ -121,7 +125,7 @@ Widget::Widget(
 , _emoji(Ui::CreateChild<ChatHelpers::EmojiButton>(
 	_composer.get(),
 	st::historyAttachEmoji))
-, _send(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historySend))
+, _send(Ui::CreateChild<SendButton>(_composer.get()))
 , _editBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
 	_editBar.get(),
@@ -463,6 +467,27 @@ void Widget::setupComposer() {
 	) | rpl::on_next([=] {
 		send();
 	}, _field->lifetime());
+	_field->changes(
+	) | rpl::on_next([=] {
+		updateSendType();
+	}, _field->lifetime());
+	updateSendType();
+	_send->recordStarts(
+	) | rpl::on_next([=](QPoint pressPosition) {
+		startRecording(pressPosition);
+	}, _send->lifetime());
+	_send->recordMoves(
+	) | rpl::on_next([=](QPoint global) {
+		if (_recordBar) {
+			_recordBar->moveCursor(global);
+		}
+	}, _send->lifetime());
+	_send->recordStops(
+	) | rpl::on_next([=](QPoint global) {
+		if (_recordBar) {
+			_recordBar->releaseCursor(global);
+		}
+	}, _send->lifetime());
 	_field->heightChanges(
 	) | rpl::on_next([=] {
 		updateGeometry();
@@ -589,6 +614,7 @@ void Widget::startEditing(const Data::Message &message) {
 	}
 	_replyTo = std::nullopt;
 	_editing = message;
+	updateSendType();
 	const auto text = Data::ComposeText(_session, Data::MessageText(message));
 	_field->setTextWithTags(text);
 	_field->setCursorPosition(text.text.size());
@@ -605,6 +631,7 @@ void Widget::cancelEditing() {
 	}
 	_editing = std::nullopt;
 	_field->clear();
+	updateSendType();
 	_editBar->hide();
 	_composer->update();
 	updateGeometry();
@@ -737,6 +764,74 @@ void Widget::showAttachMenu() {
 	_menu->popup(_attach->mapToGlobal(QPoint(
 		position.x() - Ui::BoxShadow::ExtendFor(_menu->st().shadow).left(),
 		position.y())));
+}
+
+void Widget::updateSendType() {
+	const auto empty = _field->getLastText().trimmed().isEmpty();
+	_send->setType((_editing || !empty)
+		? SendButton::Type::Send
+		: SendButton::Type::Record);
+}
+
+void Widget::startRecording(QPoint pressPosition) {
+	if (!canSend() || _id.isEmpty() || _recordBar) {
+		return;
+	}
+	_emojiPanel->hideAnimated();
+	auto bar = base::make_unique_q<VoiceRecordBar>(this, _composer, _send);
+	if (!bar->start(pressPosition)) {
+		Ui::Toast::Show(
+			window(),
+			u"Could not start audio recording. "
+				"Please check your microphone."_q);
+		return;
+	}
+	_recordBar = std::move(bar);
+	const auto raw = _recordBar.get();
+	const auto close = [=] {
+		crl::on_main(this, [=] {
+			if (_recordBar.get() == raw) {
+				_recordBar = nullptr;
+			}
+		});
+	};
+	raw->recorded(
+	) | rpl::on_next([=](Media::VoiceRecording recording) {
+		sendVoice(std::move(recording));
+		close();
+	}, raw->lifetime());
+	raw->cancelled(
+	) | rpl::on_next(close, raw->lifetime());
+}
+
+void Widget::sendVoice(Media::VoiceRecording recording) {
+	if (!canSend() || _id.isEmpty()) {
+		return;
+	} else if (confirmSafety([=] { sendVoice(recording); })) {
+		return;
+	}
+	const auto id = _id;
+	const auto quote = _replyTo ? _replyTo->id : int64();
+	cancelReplying();
+	_scroll->scrollToY(_scroll->scrollTopMax());
+
+	const auto service = _session->service();
+	const auto rate = recording.sampleRate;
+	crl::async([=, samples = std::move(recording.samples)] {
+		QDir().mkpath(Media::TemporaryDir());
+		const auto path = Media::TemporaryDir()
+			+ QUuid::createUuid().toString(QUuid::WithoutBraces)
+			+ u".pcm"_q;
+		auto file = QFile(path);
+		if (!file.open(QIODevice::WriteOnly)
+			|| file.write(samples) != samples.size()) {
+			return;
+		}
+		file.close();
+		crl::on_main(service, [=] {
+			service->sendVoice(id, path, rate, quote);
+		});
+	});
 }
 
 void Widget::showReactionPicker(int64 messageId, QPoint globalPosition) {
@@ -886,6 +981,7 @@ void Widget::showConversation(const QString &id) {
 	hideChooseTheme();
 	_emojiPanel->hideFast();
 	_reactionPanel = nullptr;
+	_recordBar = nullptr;
 	_id = id;
 	setSearchInChat(_searchInChat);
 	const auto shown = !_id.isEmpty();
@@ -1110,6 +1206,9 @@ void Widget::updateGeometry() {
 		composer - _timer->height());
 	if (_emojiPanel) {
 		_emojiPanel->moveBottomRight(height() - _send->height(), width());
+	}
+	if (_recordBar) {
+		_recordBar->updateGeometry();
 	}
 
 	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;

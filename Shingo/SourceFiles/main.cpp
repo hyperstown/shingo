@@ -33,6 +33,8 @@ constexpr auto kScreenshotDelay = crl::time(1500);
 // delay, separated by ';': "x,y" clicks there, "r:x,y" asks for the context
 // menu there, "menu:Text" picks that item of the open menu, "m:x,y" clicks
 // there in the open menu, "key:Up" presses a key in the focused widget.
+// "d:x,y" presses the mouse there and holds it, "v:x,y" moves it while
+// held and "u:x,y" releases it.
 // Menus take clicks only once the mouse moved over them a few times.
 void Click(not_null<QWidget*> window, QPoint point, int moves = 1) {
 	const auto target = window->childAt(point);
@@ -61,6 +63,34 @@ void Click(not_null<QWidget*> window, QPoint point, int moves = 1) {
 			(type == QEvent::MouseButtonPress) ? Qt::LeftButton : Qt::NoButton,
 			Qt::NoModifier);
 		QCoreApplication::sendEvent(target, &event);
+	}
+}
+
+// The widget a held mouse button went down on gets what follows.
+QPointer<QWidget> Held;
+
+void SendHeld(
+		not_null<QWidget*> window,
+		QPoint point,
+		QEvent::Type type) {
+	if (type == QEvent::MouseButtonPress) {
+		Held = window->childAt(point);
+	}
+	const auto target = Held.data();
+	if (!target) {
+		return;
+	}
+	const auto local = target->mapFrom(window, point);
+	auto event = QMouseEvent(
+		type,
+		local,
+		target->mapToGlobal(local),
+		(type == QEvent::MouseMove) ? Qt::NoButton : Qt::LeftButton,
+		(type == QEvent::MouseButtonRelease) ? Qt::NoButton : Qt::LeftButton,
+		Qt::NoModifier);
+	QCoreApplication::sendEvent(target, &event);
+	if (type == QEvent::MouseButtonRelease) {
+		Held = nullptr;
 	}
 }
 
@@ -134,6 +164,22 @@ void Step(not_null<QWidget*> window, const QString &step) {
 		}
 	} else if (step.startsWith(u"key:"_q)) {
 		PressKey(step.mid(4));
+	} else if (step.startsWith(u"d:"_q)
+		|| step.startsWith(u"v:"_q)
+		|| step.startsWith(u"u:"_q)) {
+		const auto coordinates = step.mid(2).split(',');
+		if (coordinates.size() != 2) {
+			return;
+		}
+		const auto type = step.startsWith(u"d:"_q)
+			? QEvent::MouseButtonPress
+			: step.startsWith(u"v:"_q)
+			? QEvent::MouseMove
+			: QEvent::MouseButtonRelease;
+		SendHeld(
+			window,
+			QPoint(coordinates[0].toInt(), coordinates[1].toInt()),
+			type);
 	} else {
 		const auto context = step.startsWith(u"r:"_q);
 		const auto coordinates = step.mid(context ? 2 : 0).split(',');

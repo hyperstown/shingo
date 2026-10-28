@@ -78,6 +78,8 @@ PRIVATE
     history/history_reactions.h
     history/history_seen_action.cpp
     history/history_seen_action.h
+    history/history_voice_record.cpp
+    history/history_voice_record.h
     history/history_widget.cpp
     history/history_widget.h
     info/info_media.cpp
@@ -96,6 +98,8 @@ PRIVATE
     media/media_prepare.h
     media/media_viewer.cpp
     media/media_viewer.h
+    media/media_voice_recorder.cpp
+    media/media_voice_recorder.h
     ui/blurhash.cpp
     ui/blurhash.h
     ui/button_icon.cpp
@@ -146,8 +150,12 @@ PRIVATE
 target_include_directories(Shingo PRIVATE ${src_loc})
 target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}")
 
+# Recording voice messages.
+find_package(Qt6 COMPONENTS Multimedia REQUIRED)
+
 target_link_libraries(Shingo
 PRIVATE
+    Qt6::Multimedia
     desktop-app::lib_base
     desktop-app::lib_crl
     desktop-app::lib_ui

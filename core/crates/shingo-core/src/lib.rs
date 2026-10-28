@@ -28,6 +28,7 @@ mod safety;
 mod storage;
 mod store;
 mod text;
+mod voice;
 
 use text::BodyRange;
 
@@ -89,6 +90,15 @@ pub enum Command {
         #[serde(default)]
         ranges: Vec<BodyRange>,
         files: Vec<OutgoingFile>,
+        #[serde(default)]
+        quote: Option<i64>,
+    },
+    /// A voice message: what the microphone recorded as 16-bit mono
+    /// samples in a file under tmp/, which is taken away.
+    SendVoice {
+        conversation_id: String,
+        path: String,
+        sample_rate: u32,
         #[serde(default)]
         quote: Option<i64>,
     },
@@ -201,6 +211,8 @@ pub enum Command {
 struct Upload {
     attachment: NewAttachment,
     data: Option<Vec<u8>>,
+    /// A voice message's loudness, bar by bar.
+    waveform: Option<Vec<u8>>,
 }
 
 /// A file the user picked, described by the UI, which can look inside
@@ -933,6 +945,7 @@ impl Shared {
         Ok(Upload {
             attachment,
             data: Some(data),
+            waveform: None,
         })
     }
 
@@ -947,6 +960,7 @@ impl Shared {
                     ..source
                 },
                 data: None,
+                waveform: None,
             });
         };
         let data = std::fs::read(self.store.file_path(file)).map_err(|error| error.to_string())?;
@@ -967,6 +981,7 @@ impl Shared {
                 ..source
             },
             data: Some(data),
+            waveform: None,
         })
     }
 
@@ -1005,7 +1020,12 @@ impl Shared {
                 size: Some(size),
                 digest: Some(encrypted.digest.to_vec()),
                 file_name: attachment.file_name.clone(),
-                flags: (attachment.kind == AttachmentKind::Gif).then_some(8),
+                flags: match attachment.kind {
+                    AttachmentKind::Voice => Some(1),
+                    AttachmentKind::Gif => Some(8),
+                    _ => None,
+                },
+                audio_waveform: upload.waveform,
                 width: Some(attachment.width).filter(|width| *width > 0),
                 height: Some(attachment.height).filter(|height| *height > 0),
                 upload_timestamp: Some(now_millis()),
@@ -1038,6 +1058,71 @@ impl Shared {
             }
         }
         self.send_message(conversation_id, body, ranges, uploads, quote)
+            .await;
+    }
+
+    /// Encodes and sends a voice message like Signal-Desktop's
+    /// completeRecording: MP3 with the waveform, flagged as a voice message.
+    async fn send_voice(
+        self: Arc<Self>,
+        conversation_id: String,
+        path: String,
+        sample_rate: u32,
+        quote: Option<i64>,
+    ) {
+        let encoded = tokio::task::spawn_blocking(move || {
+            let data = std::fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
+            let _ = std::fs::remove_file(&path);
+            let samples: Vec<i16> = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|bytes| i16::from_le_bytes(*bytes))
+                .collect();
+            voice::encode(&samples, sample_rate).map_err(|error| error.to_string())
+        })
+        .await;
+        let note = match encoded {
+            Ok(Ok(note)) => note,
+            Ok(Err(error)) => {
+                log::error!("can't encode a voice message: {error}");
+                self.push_error("Couldn't send the voice message.");
+                return;
+            }
+            Err(error) => {
+                log::error!("voice message encoding panicked: {error}");
+                return;
+            }
+        };
+        let name = format!("{}.mp3", hex::encode(rand::random::<[u8; 16]>()));
+        let stored = match self
+            .store
+            .write_file(store::ATTACHMENTS_DIR, &name, &note.mp3)
+        {
+            Ok(stored) => stored,
+            Err(error) => {
+                log::error!("can't store a voice message: {error}");
+                self.push_error("Couldn't send the voice message.");
+                return;
+            }
+        };
+        let upload = Upload {
+            attachment: NewAttachment {
+                kind: AttachmentKind::Voice,
+                content_type: "audio/mpeg".to_owned(),
+                file_name: None,
+                size: note.mp3.len() as u64,
+                width: 0,
+                height: 0,
+                blur_hash: None,
+                pointer: None,
+                file: Some(stored),
+                state: AttachmentState::Uploading,
+            },
+            data: Some(note.mp3),
+            waveform: Some(note.waveform),
+        };
+        self.send_message(conversation_id, String::new(), Vec::new(), vec![upload], quote)
             .await;
     }
 
@@ -2299,6 +2384,19 @@ impl Core {
                         .clone()
                         .send_files(conversation_id, body, ranges, files, quote),
                 );
+            }
+            Command::SendVoice {
+                conversation_id,
+                path,
+                sample_rate,
+                quote,
+            } => {
+                self.runtime.spawn(self.shared.clone().send_voice(
+                    conversation_id,
+                    path,
+                    sample_rate,
+                    quote,
+                ));
             }
             Command::ForwardMessages {
                 message_ids,

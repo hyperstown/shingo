@@ -27,10 +27,16 @@ class EmojiButton;
 class EmojiPanel;
 } // namespace ChatHelpers
 
+namespace Media {
+struct VoiceRecording;
+} // namespace Media
+
 namespace History {
 
 class ChooseTheme;
 class ListWidget;
+class SendButton;
+class VoiceRecordBar;
 
 // The right column: one conversation with its composer.
 class Widget final : public Ui::RpWidget {
@@ -91,6 +97,9 @@ private:
 	void send();
 	void showAttachMenu();
 	void showReactionPicker(int64 messageId, QPoint globalPosition);
+	void updateSendType();
+	void startRecording(QPoint pressPosition);
+	void sendVoice(Media::VoiceRecording recording);
 	// Lets the user pick files to send; `filter` as in QFileDialog.
 	void chooseFiles(const QString &filter = QString());
 	void showTimerMenu();
@@ -125,7 +134,7 @@ private:
 	not_null<Ui::InputField*> _field;
 	not_null<Ui::IconButtonWithText*> _timer;
 	not_null<ChatHelpers::EmojiButton*> _emoji;
-	not_null<Ui::IconButton*> _send;
+	not_null<SendButton*> _send;
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
 	std::optional<Data::Message> _editing;
@@ -135,6 +144,7 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	base::unique_qptr<ChatHelpers::EmojiPanel> _emojiPanel;
 	base::unique_qptr<ChatHelpers::EmojiPanel> _reactionPanel;
+	base::unique_qptr<VoiceRecordBar> _recordBar;
 	base::unique_qptr<ChooseTheme> _chooseTheme;
 	std::optional<QString> _themePreview;
 	Window::Theme::Wallpaper _wallpaper;
