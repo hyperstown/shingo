@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "ui/userpic.h"
 
+#include "ui/image/image_prepare.h"
 #include "ui/painter.h"
 
 #include "styles/palette.h"
@@ -99,6 +100,24 @@ void PaintNotesUserpic(QPainter &p, QRect rect) {
 		st::historyPeerSavedMessagesBg,
 		st::historyPeerSavedMessagesBg2);
 	st::dialogsNotesUserpic.paintInCenter(p, rect);
+}
+
+QImage PrepareUserpic(const QImage &original, int size) {
+	const auto ratio = style::DevicePixelRatio();
+	const auto side = std::min(original.width(), original.height());
+	const auto square = original.copy(
+		(original.width() - side) / 2,
+		(original.height() - side) / 2,
+		side,
+		side);
+	// Scaling the image averages all of its pixels, unlike painting it
+	// smaller; the circle's mask has smooth edges, unlike a clip.
+	auto result = Images::Circle(square.scaled(
+		QSize(size, size) * ratio,
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation));
+	result.setDevicePixelRatio(ratio);
+	return result;
 }
 
 void PaintUserpic(

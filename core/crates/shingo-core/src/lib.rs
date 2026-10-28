@@ -419,6 +419,16 @@ impl Shared {
         }
     }
 
+    /// Note to Self is always there to open, like Signal's.
+    fn ensure_note_to_self(&self, account: &Account) {
+        if let Err(error) = self
+            .store
+            .ensure_conversation(&account.aci, messages::ConversationKind::Direct)
+        {
+            log::error!("database error: {error}");
+        }
+    }
+
     fn account(&self) -> Option<Account> {
         self.account.lock().expect("not poisoned").clone()
     }
@@ -1889,12 +1899,6 @@ impl Shared {
             aci_store,
             pni_store,
         ));
-        if let Err(error) = self
-            .store
-            .ensure_conversation(&account.aci, messages::ConversationKind::Direct)
-        {
-            log::error!("database error: {error}");
-        }
         *self.account.lock().expect("not poisoned") = Some(account.clone());
         let shared = self.clone();
         let task = self.runtime.spawn(async move {
@@ -1984,6 +1988,7 @@ impl Core {
         match account {
             Some(account) => {
                 core.shared.store.set_local_aci(&account.aci);
+                core.shared.ensure_note_to_self(&account);
                 core.shared.queue.push(Event::Linked {
                     account: (&account).into(),
                 });
@@ -2281,6 +2286,7 @@ impl Core {
             match result {
                 Ok(account) => {
                     shared.store.set_local_aci(&account.aci);
+                    shared.ensure_note_to_self(&account);
                     queue.push(Event::Linked {
                         account: (&account).into(),
                     });

@@ -298,6 +298,7 @@ void SettingsBox(
 			state->path.isEmpty() ? DefaultPath() : state->path,
 			options);
 		started();
+		box->closeBox();
 	});
 	box->addButton(rpl::single(u"Cancel"_q), [=] {
 		box->closeBox();

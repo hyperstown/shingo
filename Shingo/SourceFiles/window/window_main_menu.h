@@ -10,17 +10,28 @@ class Service;
 
 namespace Ui {
 class SettingsButton;
+class VerticalLayout;
 } // namespace Ui
 
 namespace Window {
 
-// The panel that slides in from the left, like Telegram's main menu.
+// What the main menu's items open.
+struct MainMenuActions {
+	Fn<void()> profile;
+	Fn<void()> newGroup;
+	Fn<void()> contacts;
+	Fn<void()> savedMessages;
+	Fn<void()> settings;
+};
+
+// The panel that slides in from the left, like Telegram's main menu,
+// without what Signal doesn't have: channels and emoji statuses.
 class MainMenu final : public Ui::LayerWidget {
 public:
 	MainMenu(
 		QWidget *parent,
 		not_null<Core::Service*> service,
-		Fn<void()> showSettings);
+		MainMenuActions actions);
 
 	void parentResized() override;
 
@@ -28,17 +39,21 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 
 private:
-	void setupSettings();
+	void setupMenu();
 	void setupNightMode();
 	void setupFooter();
 	void refreshName();
 	[[nodiscard]] QRect userpicRect() const;
+	[[nodiscard]] not_null<Ui::SettingsButton*> addButton(
+		const QString &text,
+		const style::icon &icon,
+		Fn<void()> callback);
 
 	const not_null<Core::Service*> _service;
-	const Fn<void()> _showSettings;
+	const MainMenuActions _actions;
 	Ui::Text::String _name;
-	Ui::SettingsButton *_settings = nullptr;
-	Ui::SettingsButton *_nightMode = nullptr;
+	QImage _userpic;
+	not_null<Ui::VerticalLayout*> _menu;
 
 };
 

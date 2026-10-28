@@ -35,6 +35,11 @@ mainMenuButton: SettingsButton(defaultSettingsButton) {
 	toggleSkip: 19px;
 	iconLeft: 21px;
 }
+mainMenuProfileIcon: icon {{ "menu/profile", menuIconFg }};
+mainMenuGroupsIcon: icon {{ "menu/groups", menuIconFg }};
+mainMenuContactsIcon: icon {{ "menu/name_show", menuIconFg }};
+mainMenuCallsIcon: icon {{ "menu/phone", menuIconFg }};
+mainMenuSavedIcon: icon {{ "menu/saved_messages", menuIconFg }};
 mainMenuNightIcon: icon {{ "menu/night_mode", menuIconFg }};
 mainMenuSettingsIcon: icon {{ "menu/settings", menuIconFg }};
 

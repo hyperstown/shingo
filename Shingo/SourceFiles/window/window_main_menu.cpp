@@ -7,6 +7,8 @@
 #include "ui/button_icon.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/shadow.h"
+#include "ui/wrap/vertical_layout.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
@@ -20,10 +22,11 @@ namespace Window {
 MainMenu::MainMenu(
 	QWidget *parent,
 	not_null<Core::Service*> service,
-	Fn<void()> showSettings)
+	MainMenuActions actions)
 : LayerWidget(parent)
 , _service(service)
-, _showSettings(std::move(showSettings)) {
+, _actions(std::move(actions))
+, _menu(Ui::CreateChild<Ui::VerticalLayout>(this)) {
 	refreshName();
 	_service->selfProfileChanges(
 	) | rpl::on_next([=] {
@@ -36,25 +39,47 @@ MainMenu::MainMenu(
 		update();
 	}, lifetime());
 
-	setupSettings();
-	setupNightMode();
+	setupMenu();
 	setupFooter();
 }
 
-void MainMenu::setupSettings() {
-	_settings = Ui::CreateChild<Ui::SettingsButton>(
-		this,
-		rpl::single(u"Settings"_q),
-		st::mainMenuButton);
-	Ui::AddButtonIcon(_settings, st::mainMenuSettingsIcon);
-	_settings->setClickedCallback([=] {
-		_showSettings();
-	});
+not_null<Ui::SettingsButton*> MainMenu::addButton(
+		const QString &text,
+		const style::icon &icon,
+		Fn<void()> callback) {
+	const auto button = _menu->add(object_ptr<Ui::SettingsButton>(
+		_menu,
+		rpl::single(text),
+		st::mainMenuButton));
+	Ui::AddButtonIcon(button, icon);
+	if (callback) {
+		button->setClickedCallback(std::move(callback));
+	}
+	return button;
+}
+
+void MainMenu::setupMenu() {
+	_menu->add(object_ptr<Ui::PlainShadow>(_menu));
+	addButton(u"My Profile"_q, st::mainMenuProfileIcon, _actions.profile);
+	_menu->add(
+		object_ptr<Ui::PlainShadow>(_menu),
+		style::margins(0, st::mainMenuSkip, 0, st::mainMenuSkip));
+	addButton(u"New Group"_q, st::mainMenuGroupsIcon, _actions.newGroup);
+	addButton(u"Contacts"_q, st::mainMenuContactsIcon, _actions.contacts);
+	// Nothing to open until Shingo has calls.
+	addButton(u"Calls"_q, st::mainMenuCallsIcon, nullptr);
+	addButton(
+		u"Saved Messages"_q,
+		st::mainMenuSavedIcon,
+		_actions.savedMessages);
+	addButton(u"Settings"_q, st::mainMenuSettingsIcon, _actions.settings);
+	setupNightMode();
+
 	widthValue(
 	) | rpl::on_next([=](int width) {
-		_settings->resizeToWidth(width);
-		_settings->moveToLeft(0, st::mainMenuCoverHeight + st::mainMenuSkip);
-	}, _settings->lifetime());
+		_menu->resizeToWidth(width);
+		_menu->moveToLeft(0, st::mainMenuCoverHeight);
+	}, _menu->lifetime());
 }
 
 void MainMenu::refreshName() {
@@ -64,6 +89,9 @@ void MainMenu::refreshName() {
 		profile.name.isEmpty()
 			? _service->account().number
 			: profile.name);
+	_userpic = profile.avatar.isNull()
+		? QImage()
+		: Ui::PrepareUserpic(profile.avatar, st::mainMenuUserpicSize);
 }
 
 QRect MainMenu::userpicRect() const {
@@ -75,16 +103,15 @@ QRect MainMenu::userpicRect() const {
 }
 
 void MainMenu::setupNightMode() {
-	_nightMode = Ui::CreateChild<Ui::SettingsButton>(
-		this,
-		rpl::single(u"Night Mode"_q),
-		st::mainMenuButton);
-	Ui::AddButtonIcon(_nightMode, st::mainMenuNightIcon);
-	_nightMode->toggleOn(Theme::IsNightModeValue());
+	const auto button = addButton(
+		u"Night Mode"_q,
+		st::mainMenuNightIcon,
+		nullptr);
+	button->toggleOn(Theme::IsNightModeValue());
 
 	// Switching the palette mid-animation would make the toggle jump, so
 	// the theme follows once the toggle has finished moving.
-	_nightMode->toggledChanges(
+	button->toggledChanges(
 	) | rpl::filter([=](bool night) {
 		return (night != Theme::IsNightMode());
 	}) | rpl::on_next([=](bool night) {
@@ -92,15 +119,7 @@ void MainMenu::setupNightMode() {
 			st::mainMenuButton.toggle.duration,
 			this,
 			[=] { Theme::SetNightMode(night); });
-	}, _nightMode->lifetime());
-
-	widthValue(
-	) | rpl::on_next([=](int width) {
-		_nightMode->resizeToWidth(width);
-		_nightMode->moveToLeft(
-			0,
-			st::mainMenuCoverHeight + st::mainMenuSkip + _settings->height());
-	}, _nightMode->lifetime());
+	}, button->lifetime());
 }
 
 void MainMenu::setupFooter() {
@@ -132,11 +151,10 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto clip = e->rect();
 	p.fillRect(clip, st::mainMenuBg);
 
-	const auto &profile = _service->selfProfile();
 	Ui::PaintUserpic(
 		p,
 		userpicRect(),
-		profile.avatar,
+		_userpic,
 		_service->account().aci,
 		_name.toString());
 
@@ -151,21 +169,16 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 		available,
 		width());
 
-	if (!profile.name.isEmpty()) {
+	// Where Telegram has the emoji status: Signal has none.
+	if (!_service->selfProfile().name.isEmpty()) {
 		p.setFont(st::normalFont);
 		p.setPen(st::windowSubTextFg);
 		p.drawTextLeft(
 			st::mainMenuCoverNameLeft,
 			st::mainMenuCoverStatusTop,
 			width(),
-			st::normalFont->elided(profile.number, available));
+			st::normalFont->elided(_service->account().number, available));
 	}
-	p.fillRect(
-		0,
-		st::mainMenuCoverHeight - st::lineWidth,
-		width(),
-		st::lineWidth,
-		st::shadowFg);
 }
 
 } // namespace Window

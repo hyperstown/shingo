@@ -20,6 +20,10 @@ void PaintInitialsUserpic(
 // Note to Self: a note on the saved messages color.
 void PaintNotesUserpic(QPainter &p, QRect rect);
 
+// A photo cut to a circle `size` across, scaled with all its pixels
+// averaged and with smooth edges.
+[[nodiscard]] QImage PrepareUserpic(const QImage &original, int size);
+
 // A photo already cut to a circle of the rect's size, or initials if
 // there is none.
 void PaintUserpic(

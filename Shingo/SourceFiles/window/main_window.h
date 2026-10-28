@@ -16,6 +16,7 @@ class LayerStackWidget;
 
 namespace Window {
 
+class SessionWidget;
 class Tray;
 
 class MainWindow final : public Ui::RpWindow {
@@ -31,6 +32,7 @@ protected:
 
 private:
 	void showSettings();
+	void openSavedMessages();
 	void setUnreadCount(int count);
 	void quit();
 
@@ -40,6 +42,7 @@ private:
 
 	const not_null<Core::Service*> _service;
 	object_ptr<Ui::RpWidget> _content = { nullptr };
+	QPointer<SessionWidget> _session;
 	base::unique_qptr<Ui::LayerStackWidget> _layer;
 	std::unique_ptr<Tray> _tray;
 	bool _quitting = false;

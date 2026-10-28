@@ -2,30 +2,9 @@
 #include "data/data_session.h"
 
 #include "core/core_service.h"
-#include "ui/image/image_prepare.h"
+#include "ui/userpic.h"
 
 namespace Data {
-namespace {
-
-[[nodiscard]] QImage PrepareCircle(const QImage &original, int size) {
-	const auto ratio = style::DevicePixelRatio();
-	const auto side = std::min(original.width(), original.height());
-	const auto square = original.copy(
-		(original.width() - side) / 2,
-		(original.height() - side) / 2,
-		side,
-		side);
-	// Scaling the image averages all of its pixels, unlike painting it
-	// smaller; the circle's mask has smooth edges, unlike a clip.
-	auto result = Images::Circle(square.scaled(
-		QSize(size, size) * ratio,
-		Qt::IgnoreAspectRatio,
-		Qt::SmoothTransformation));
-	result.setDevicePixelRatio(ratio);
-	return result;
-}
-
-} // namespace
 
 Session::Session(not_null<Core::Service*> service)
 : _service(service) {
@@ -89,7 +68,7 @@ QImage Session::userpic(const QString &id, int size) const {
 	auto &circle = photo.circles[size];
 	if (circle.isNull()
 		|| circle.devicePixelRatio() != style::DevicePixelRatio()) {
-		circle = PrepareCircle(photo.original, size);
+		circle = Ui::PrepareUserpic(photo.original, size);
 	}
 	return circle;
 }

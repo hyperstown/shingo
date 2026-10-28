@@ -64,6 +64,7 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 			) | rpl::on_next([=](int count) {
 				setUnreadCount(count);
 			}, session->lifetime());
+			_session = session.data();
 			showContent(std::move(session));
 		} break;
 		}
@@ -117,8 +118,20 @@ void MainWindow::showBox(object_ptr<Ui::BoxContent> box) {
 void MainWindow::showMainMenu() {
 	ensureLayerCreated();
 	_layer->showMainMenu(
-		object_ptr<MainMenu>(body(), _service, [=] { showSettings(); }),
+		object_ptr<MainMenu>(body(), _service, MainMenuActions{
+			.savedMessages = [=] { openSavedMessages(); },
+			.settings = [=] { showSettings(); },
+		}),
 		anim::type::normal);
+}
+
+void MainWindow::openSavedMessages() {
+	if (_layer) {
+		_layer->hideAll(anim::type::normal);
+	}
+	if (const auto session = _session.data()) {
+		session->showConversation(_service->account().aci);
+	}
 }
 
 void MainWindow::ensureLayerCreated() {
