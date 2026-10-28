@@ -31,19 +31,28 @@ constexpr auto kScreenshotDelay = crl::time(1500);
 // Development aid: SHINGO_SCREENSHOT=file renders the window (and any
 // open menus) to images and quits. SHINGO_SCREENSHOT_CLICK lists steps to do first, one per
 // delay, separated by ';': "x,y" clicks there, "r:x,y" asks for the context
-// menu there, "menu:Text" picks that item of the open menu, "key:Up"
-// presses a key in the focused widget.
-void Click(not_null<QWidget*> window, QPoint point) {
+// menu there, "menu:Text" picks that item of the open menu, "m:x,y" clicks
+// there in the open menu, "key:Up" presses a key in the focused widget.
+// Menus take clicks only once the mouse moved over them a few times.
+void Click(not_null<QWidget*> window, QPoint point, int moves = 1) {
 	const auto target = window->childAt(point);
 	if (!target) {
 		return;
 	}
 	const auto local = target->mapFrom(window, point);
-	for (const auto type : {
-		QEvent::MouseMove,
-		QEvent::MouseButtonPress,
-		QEvent::MouseButtonRelease,
-	}) {
+	// Sent events skip the focus a real click gives.
+	for (auto widget = target; widget; widget = widget->parentWidget()) {
+		if (widget->focusPolicy() & Qt::ClickFocus) {
+			widget->setFocus(Qt::MouseFocusReason);
+			break;
+		} else if (widget->isWindow()) {
+			break;
+		}
+	}
+	auto types = std::vector<QEvent::Type>(moves, QEvent::MouseMove);
+	types.push_back(QEvent::MouseButtonPress);
+	types.push_back(QEvent::MouseButtonRelease);
+	for (const auto type : types) {
 		auto event = QMouseEvent(
 			type,
 			local,
@@ -104,9 +113,25 @@ void PressKey(const QString &name) {
 	}
 }
 
+[[nodiscard]] QWidget *OpenMenu() {
+	for (const auto widget : QApplication::topLevelWidgets()) {
+		if (dynamic_cast<Ui::PopupMenu*>(widget) && widget->isVisible()) {
+			return widget;
+		}
+	}
+	return nullptr;
+}
+
 void Step(not_null<QWidget*> window, const QString &step) {
 	if (step.startsWith(u"menu:"_q)) {
 		PickMenuItem(step.mid(5));
+	} else if (step.startsWith(u"m:"_q)) {
+		const auto coordinates = step.mid(2).split(',');
+		if (const auto menu = OpenMenu(); menu && coordinates.size() == 2) {
+			const auto x = coordinates[0].toInt();
+			const auto y = coordinates[1].toInt();
+			Click(menu, QPoint(x, y), 8);
+		}
 	} else if (step.startsWith(u"key:"_q)) {
 		PressKey(step.mid(4));
 	} else {
