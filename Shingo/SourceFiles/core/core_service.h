@@ -24,6 +24,11 @@ struct AccountInfo {
 
 struct SelfProfile {
 	QString name;
+	QString givenName;
+	QString familyName;
+	QString about;
+	QString aboutEmoji;
+	QString username;
 	QString number;
 	QImage avatar;
 };
@@ -106,6 +111,12 @@ public:
 		const Data::ExportOptions &options);
 	// Stops the export, which then leaves nothing behind.
 	void cancelExport();
+	// Changes our name and About line on every device; the new profile
+	// arrives as selfProfileChanges.
+	void setProfile(
+		const QString &givenName,
+		const QString &familyName,
+		const QString &about);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;

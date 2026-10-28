@@ -3,6 +3,7 @@
 
 #include "contacts/contacts_box.h"
 #include "core/core_service.h"
+#include "info/info_my_profile.h"
 #include "intro/intro_link.h"
 #include "window/session_widget.h"
 #include "core/settings.h"
@@ -120,11 +121,19 @@ void MainWindow::showMainMenu() {
 	ensureLayerCreated();
 	_layer->showMainMenu(
 		object_ptr<MainMenu>(body(), _service, MainMenuActions{
+			.profile = [=] { showMyProfile(); },
 			.contacts = [=] { showContacts(); },
 			.savedMessages = [=] { openSavedMessages(); },
 			.settings = [=] { showSettings(); },
 		}),
 		anim::type::normal);
+}
+
+void MainWindow::showMyProfile() {
+	showBox(Box(Info::MyProfileBox, _service, [=](
+			object_ptr<Ui::BoxContent> box) {
+		showBox(std::move(box));
+	}));
 }
 
 void MainWindow::showContacts() {

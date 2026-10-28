@@ -158,6 +158,17 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     }
     store.set_local_aci(us);
     store.ensure_conversation(us, ConversationKind::Direct)?;
+    store.put_item(
+        crate::SELF_PROFILE_ITEM,
+        &crate::SelfProfile {
+            name: Some("Jamie Rivera".into()),
+            given_name: Some("Jamie".into()),
+            family_name: Some("Rivera".into()),
+            about: Some("Climbing on weekends".into()),
+            about_emoji: Some("\u{1F9D7}".into()),
+        },
+    )?;
+    store.put_item(crate::storage::USERNAME_ITEM, &Some("jamie.42"))?;
     store.set_avatar(
         "00000000-0000-4000-8000-0000000000b2",
         Some(("dev/bob", &gradient_ppm([0x4a, 0x90, 0xe2], [0x9b, 0x59, 0xb6]))),

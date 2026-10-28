@@ -1,21 +1,29 @@
 //! Profile names and About lines. Signal profiles are encrypted with the
 //! owner's profile key, which people share by including it in their
 //! messages. Mirrors `decryptProfileName` in Signal-Desktop's
-//! `ts/Crypto.node.ts` and `doGetProfile` in `ts/services/profiles.preload.ts`.
+//! `ts/Crypto.node.ts`, `doGetProfile` in `ts/services/profiles.preload.ts`
+//! and, for our own, `ts/services/writeProfile.preload.ts`.
 
 use std::time::Duration;
 
-use http::{HeaderMap, Method};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use http::{HeaderMap, HeaderValue, Method};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
 use libsignal_core::Aci;
 use libsignal_net::chat::Request;
-use serde::Deserialize;
-use signal_crypto::Aes256GcmDecryption;
+use serde::{Deserialize, Serialize};
+use signal_crypto::{Aes256GcmDecryption, Aes256GcmEncryption};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_AVATAR_SIZE: usize = 10 * 1024 * 1024;
 const NONCE_LEN: usize = Aes256GcmDecryption::NONCE_SIZE;
 const TAG_LEN: usize = Aes256GcmDecryption::TAG_SIZE;
+/// What encrypted fields are padded to, the smallest that fits, from
+/// Signal-Desktop's `PaddedLengths`.
+const NAME_LENGTHS: &[usize] = &[53, 257];
+const ABOUT_LENGTHS: &[usize] = &[128, 254, 512];
+const ABOUT_EMOJI_LENGTHS: &[usize] = &[32];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
@@ -29,6 +37,8 @@ pub enum ProfileError {
     Avatar(#[from] crate::https::HttpsError),
     #[error("avatar doesn't decrypt with the profile key")]
     AvatarDecryption,
+    #[error("too long")]
+    TooLong,
 }
 
 /// Decrypts a profile field: a 12 byte nonce, then AES-256-GCM ciphertext.
@@ -47,13 +57,52 @@ pub fn decrypt_field(data: &[u8], profile_key: &[u8]) -> Option<Vec<u8>> {
 
 /// The name is "given\0family" padded with zeroes; returns "given family".
 pub fn decrypt_name(encrypted: &str, profile_key: &[u8]) -> Option<String> {
+    let (given, family) = decrypt_name_parts(encrypted, profile_key)?;
+    Some(match family {
+        Some(family) => format!("{given} {family}"),
+        None => given,
+    })
+}
+
+/// The given and the family name.
+pub fn decrypt_name_parts(
+    encrypted: &str,
+    profile_key: &[u8],
+) -> Option<(String, Option<String>)> {
     let padded = decrypt_field(&crate::encoding::decode_base64(encrypted)?, profile_key)?;
     let mut parts = padded.split(|&byte| byte == 0).filter(|part| !part.is_empty());
     let given = String::from_utf8_lossy(parts.next()?).into_owned();
-    Some(match parts.next() {
-        Some(family) => format!("{given} {}", String::from_utf8_lossy(family)),
-        None => given,
-    })
+    let family = parts.next().map(|part| String::from_utf8_lossy(part).into_owned());
+    Some((given, family))
+}
+
+/// Encrypts a profile field: a random nonce, then AES-256-GCM ciphertext.
+fn encrypt_field(plaintext: &[u8], profile_key: &[u8]) -> Option<Vec<u8>> {
+    let nonce: [u8; NONCE_LEN] = rand::random();
+    let mut encryption = Aes256GcmEncryption::new(profile_key, &nonce, &[]).ok()?;
+    let mut ciphertext = plaintext.to_vec();
+    encryption.encrypt(&mut ciphertext);
+    let mut result = nonce.to_vec();
+    result.extend_from_slice(&ciphertext);
+    result.extend_from_slice(&encryption.compute_tag());
+    Some(result)
+}
+
+/// Pads `text` with zeroes to the smallest of `lengths` it fits and
+/// encrypts it, base64 encoded.
+fn encrypt_padded(
+    text: &[u8],
+    lengths: &[usize],
+    profile_key: &[u8],
+) -> Result<String, ProfileError> {
+    let length = lengths
+        .iter()
+        .find(|length| text.len() <= **length)
+        .ok_or(ProfileError::TooLong)?;
+    let mut padded = text.to_vec();
+    padded.resize(*length, 0);
+    let encrypted = encrypt_field(&padded, profile_key).ok_or(ProfileError::BadKey)?;
+    Ok(BASE64.encode(encrypted))
 }
 
 /// A padded text field, like the About line; `None` when empty.
@@ -71,15 +120,33 @@ struct ProfileResponse {
     avatar: Option<String>,
     about: Option<String>,
     about_emoji: Option<String>,
+    payment_address: Option<String>,
+    phone_number_sharing: Option<String>,
+    #[serde(default)]
+    badges: Vec<BadgeResponse>,
+}
+
+#[derive(Deserialize)]
+struct BadgeResponse {
+    id: String,
+    /// Only in our own profile: whether we show it.
+    #[serde(default)]
+    visible: bool,
 }
 
 #[derive(Default)]
 pub struct Profile {
     pub name: Option<String>,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
     /// Path of the encrypted avatar on CDN 0.
     pub avatar: Option<String>,
     pub about: Option<String>,
     pub about_emoji: Option<String>,
+    /// Kept as the server has them, to write back unchanged.
+    pub payment_address: Option<String>,
+    pub phone_number_sharing: Option<String>,
+    pub visible_badges: Vec<String>,
 }
 
 pub async fn fetch(
@@ -109,13 +176,27 @@ pub async fn fetch(
     let profile: ProfileResponse =
         serde_json::from_slice(response.body.as_deref().unwrap_or_default())
             .map_err(|error| ProfileError::Server(error.to_string()))?;
+    let parts = profile
+        .name
+        .as_deref()
+        .and_then(|name| decrypt_name_parts(name, profile_key));
     Ok(Profile {
         name: profile
             .name
             .as_deref()
             .and_then(|name| decrypt_name(name, profile_key))
             .filter(|name| !name.trim().is_empty()),
+        given_name: parts.as_ref().map(|(given, _)| given.clone()),
+        family_name: parts.and_then(|(_, family)| family),
         avatar: profile.avatar.filter(|path| !path.is_empty()),
+        payment_address: profile.payment_address,
+        phone_number_sharing: profile.phone_number_sharing,
+        visible_badges: profile
+            .badges
+            .into_iter()
+            .filter(|badge| badge.visible)
+            .map(|badge| badge.id)
+            .collect(),
         about: profile
             .about
             .as_deref()
@@ -125,6 +206,100 @@ pub async fn fetch(
             .as_deref()
             .and_then(|emoji| decrypt_text(emoji, profile_key)),
     })
+}
+
+/// What we change in our profile; everything else stays as `current`.
+pub struct ProfileUpdate {
+    pub given_name: String,
+    pub family_name: Option<String>,
+    pub about: Option<String>,
+    pub about_emoji: Option<String>,
+    /// From the storage service's account record, if we know it.
+    pub share_phone_number: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileRequest {
+    version: String,
+    name: String,
+    about: Option<String>,
+    about_emoji: Option<String>,
+    badge_ids: Vec<String>,
+    payment_address: Option<String>,
+    avatar: bool,
+    same_avatar: bool,
+    commitment: String,
+    phone_number_sharing: Option<String>,
+}
+
+/// Writes our profile: the new name and About, with the avatar, payment
+/// address, visible badges and phone number sharing of `current`, which
+/// was just fetched, so nothing else changes.
+pub async fn write(
+    chat: &AuthenticatedChatConnection,
+    aci: Aci,
+    profile_key: &[u8],
+    current: &Profile,
+    update: &ProfileUpdate,
+) -> Result<(), ProfileError> {
+    let key_bytes: [u8; 32] = profile_key.try_into().map_err(|_| ProfileError::BadKey)?;
+    let key = zkgroup::profiles::ProfileKey::create(key_bytes);
+    let mut name = update.given_name.trim().as_bytes().to_vec();
+    if let Some(family) = update.family_name.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        name.push(0);
+        name.extend_from_slice(family.as_bytes());
+    }
+    let optional = |text: &Option<String>, lengths| {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| encrypt_padded(text.as_bytes(), lengths, profile_key))
+            .transpose()
+    };
+    let phone_number_sharing = match update.share_phone_number {
+        Some(share) => Some(BASE64.encode(
+            encrypt_field(&[u8::from(share)], profile_key).ok_or(ProfileError::BadKey)?,
+        )),
+        None => current.phone_number_sharing.clone(),
+    };
+    let has_avatar = current.avatar.is_some();
+    let body = ProfileRequest {
+        version: key.get_profile_key_version(aci).as_ref().to_owned(),
+        name: encrypt_padded(&name, NAME_LENGTHS, profile_key)?,
+        about: optional(&update.about, ABOUT_LENGTHS)?,
+        about_emoji: optional(&update.about_emoji, ABOUT_EMOJI_LENGTHS)?,
+        badge_ids: current.visible_badges.clone(),
+        payment_address: current.payment_address.clone(),
+        // The avatar the server has for this profile version stays.
+        avatar: has_avatar,
+        same_avatar: has_avatar,
+        commitment: BASE64.encode(zkgroup::serialize(&key.get_commitment(aci))),
+        phone_number_sharing,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let request = Request {
+        method: Method::PUT,
+        path: "/v1/profile".parse().expect("valid path"),
+        headers,
+        body: Some(
+            serde_json::to_vec(&body)
+                .map_err(|error| ProfileError::Server(error.to_string()))?
+                .into(),
+        ),
+    };
+    let response = chat
+        .send(request, REQUEST_TIMEOUT)
+        .await
+        .map_err(|error| ProfileError::Server(error.to_string()))?;
+    if !response.status.is_success() {
+        return Err(ProfileError::Server(response.status.to_string()));
+    }
+    Ok(())
 }
 
 /// Downloads and decrypts an avatar, returning the image file's bytes.
@@ -137,10 +312,6 @@ pub async fn download_avatar(path: &str, profile_key: &[u8]) -> Result<Vec<u8>, 
 
 #[cfg(test)]
 mod tests {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD as BASE64;
-    use signal_crypto::Aes256GcmEncryption;
-
     use super::*;
 
     fn encrypt(plaintext: &[u8], key: &[u8]) -> String {
@@ -166,6 +337,25 @@ mod tests {
         assert_eq!(decrypt_name(&encrypt(&given_only, &key), &key).unwrap(), "Bob");
 
         assert_eq!(decrypt_name(&encrypt(&padded, &key), &[4u8; 32]), None);
+    }
+
+    #[test]
+    fn written_fields_read_back() {
+        let key = [5u8; 32];
+        let name = encrypt_padded(b"Alice\0Liddell", NAME_LENGTHS, &key).unwrap();
+        assert_eq!(
+            decrypt_name_parts(&name, &key).unwrap(),
+            ("Alice".to_owned(), Some("Liddell".to_owned()))
+        );
+        let padded = decrypt_field(&BASE64.decode(&name).unwrap(), &key).unwrap();
+        assert_eq!(padded.len(), 53);
+        let long = vec![b'a'; 200];
+        let about = encrypt_padded(&long, ABOUT_LENGTHS, &key).unwrap();
+        assert_eq!(decrypt_field(&BASE64.decode(&about).unwrap(), &key).unwrap().len(), 254);
+        assert!(matches!(
+            encrypt_padded(&[b'a'; 300], NAME_LENGTHS, &key),
+            Err(ProfileError::TooLong)
+        ));
     }
 
     #[test]

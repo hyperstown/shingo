@@ -352,6 +352,11 @@ void Service::handleEvent(const QCborMap &event) {
 	} else if (type == u"self_profile"_q) {
 		_selfProfile = SelfProfile{
 			.name = event[u"name"_q].toString(),
+			.givenName = event[u"given_name"_q].toString(),
+			.familyName = event[u"family_name"_q].toString(),
+			.about = event[u"about"_q].toString(),
+			.aboutEmoji = event[u"about_emoji"_q].toString(),
+			.username = event[u"username"_q].toString(),
 			.number = event[u"number"_q].toString(),
 			.avatar = QImage::fromData(event[u"avatar"_q].toByteArray()),
 		};
@@ -704,6 +709,18 @@ void Service::exportChat(
 			{ u"html"_q, options.html },
 			{ u"json"_q, options.json },
 		} },
+	});
+}
+
+void Service::setProfile(
+		const QString &givenName,
+		const QString &familyName,
+		const QString &about) {
+	send(QCborMap{
+		{ u"type"_q, u"set_profile"_q },
+		{ u"given_name"_q, givenName },
+		{ u"family_name"_q, familyName },
+		{ u"about"_q, about },
 	});
 }
 

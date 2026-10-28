@@ -71,9 +71,10 @@ Early. Implemented so far:
   Telegram's archive, and come back on a new message the way Signal does
   it
 - A Telegram-style chat list and conversation view, and Telegram's side
-  menu: Contacts (your Signal contacts, to open a chat with anyone in
-  them), Saved Messages (Note to Self), Settings and Night mode
-  (Telegram's Night theme)
+  menu: My Profile (with your username and About line; changing your
+  name and About line changes them on your phone too), Contacts (your
+  Signal contacts, to open a chat with anyone in them), Saved Messages
+  (Note to Self), Settings and Night mode (Telegram's Night theme)
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, reacting with any emoji

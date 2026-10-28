@@ -34,8 +34,13 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// What we take from records: when this grows, everything is read again
 /// once. 1: contacts, groups and the read receipt setting. 2: mutes.
 /// 3: verified safety numbers. 4: archived chats. 5: who is a contact.
+/// 6: our username and who sees our phone number.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 5;
+const RECORDS_VERSION: u32 = 6;
+/// Our username, from the account record.
+pub const USERNAME_ITEM: &str = "username";
+/// Whether everybody may see our phone number, which our profile says.
+pub const SHARE_PHONE_NUMBER_ITEM: &str = "share_phone_number";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_READ_KEYS: usize = 1000;
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
@@ -228,6 +233,11 @@ pub async fn sync(
                 }
                 Some(storage_record::Record::Account(record)) => {
                     crate::account::set_read_receipts(store, record.read_receipts)?;
+                    let username = Some(record.username.clone()).filter(|name| !name.is_empty());
+                    store.put_item(USERNAME_ITEM, &username)?;
+                    let everybody = record.phone_number_sharing_mode()
+                        == proto::account_record::PhoneNumberSharingMode::Everybody;
+                    store.put_item(SHARE_PHONE_NUMBER_ITEM, &everybody)?;
                     synced.read_receipts = Some(record.read_receipts);
                     store.put_item(KEEP_MUTED_ARCHIVED_ITEM, &record.keep_muted_chats_archived)?;
                 }

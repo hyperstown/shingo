@@ -128,3 +128,9 @@ infoSafetyQrSize: 180px;
 infoSafetyQrPadding: 12px;
 infoSafetyDigitsFont: font(16px);
 infoSafetyDigitsSkip: 16px;
+
+// Our own profile.
+infoMyProfileCoverHeight: 136px;
+infoMyProfileCoverTop: 16px;
+infoMyProfileRowsPadding: margins(0px, 4px, 0px, 8px);
+infoEditProfileFieldPadding: margins(22px, 4px, 22px, 8px);

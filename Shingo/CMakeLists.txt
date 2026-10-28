@@ -75,6 +75,8 @@ PRIVATE
     history/history_widget.h
     info/info_media.cpp
     info/info_media.h
+    info/info_my_profile.cpp
+    info/info_my_profile.h
     info/info_panel.cpp
     info/info_panel.h
     info/info_profile.cpp

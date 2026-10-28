@@ -34,6 +34,7 @@ private:
 	void showSettings();
 	void openSavedMessages();
 	void showContacts();
+	void showMyProfile();
 	void setUnreadCount(int count);
 	void quit();
 

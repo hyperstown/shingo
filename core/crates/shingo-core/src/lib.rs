@@ -179,6 +179,15 @@ pub enum Command {
     },
     /// Stops the export, which leaves nothing behind.
     CancelExport,
+    /// Changes our name and About line, on every device: the profile on
+    /// the server, then a nudge to our other devices to fetch it.
+    SetProfile {
+        given_name: String,
+        #[serde(default)]
+        family_name: Option<String>,
+        #[serde(default)]
+        about: Option<String>,
+    },
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -231,6 +240,12 @@ pub enum Event {
     /// Our own name and avatar, from the cache first and then the server.
     SelfProfile {
         name: Option<String>,
+        given_name: Option<String>,
+        family_name: Option<String>,
+        about: Option<String>,
+        about_emoji: Option<String>,
+        /// Our Signal username, like "signalapp.123".
+        username: Option<String>,
         number: Option<String>,
         #[serde(with = "serde_bytes")]
         avatar: Option<Vec<u8>>,
@@ -341,6 +356,8 @@ pub(crate) struct Wanted {
     pub contacts: tokio::sync::Notify,
     /// We're online, so our keys on the server can be checked.
     pub keys: tokio::sync::Notify,
+    /// Our profile changed on another device; `profiles` wakes for it.
+    pub own_profile: std::sync::atomic::AtomicBool,
 }
 
 struct Shared {
@@ -402,6 +419,14 @@ fn now_millis() -> u64 {
 #[derive(Default, Serialize, Deserialize)]
 struct SelfProfile {
     name: Option<String>,
+    #[serde(default)]
+    given_name: Option<String>,
+    #[serde(default)]
+    family_name: Option<String>,
+    #[serde(default)]
+    about: Option<String>,
+    #[serde(default)]
+    about_emoji: Option<String>,
 }
 
 impl Shared {
@@ -414,6 +439,11 @@ impl Shared {
             .unwrap_or_default();
         Event::SelfProfile {
             name: profile.name,
+            given_name: profile.given_name,
+            family_name: profile.family_name,
+            about: profile.about,
+            about_emoji: profile.about_emoji,
+            username: self.store.item(storage::USERNAME_ITEM).ok().flatten(),
             number: account.number.clone(),
             avatar: self.store.avatar_image(&account.aci),
         }
@@ -492,6 +522,10 @@ impl Shared {
             SELF_PROFILE_ITEM,
             &SelfProfile {
                 name: profile.name,
+                given_name: profile.given_name,
+                family_name: profile.family_name,
+                about: profile.about,
+                about_emoji: profile.about_emoji,
             },
         );
         if let Err(error) = saved {
@@ -501,6 +535,62 @@ impl Shared {
         true
     }
 
+    /// Writes our profile, keeping what we don't change as the server has
+    /// it. Mirrors Signal-Desktop's `ts/services/writeProfile.preload.ts`.
+    async fn set_profile(
+        self: Arc<Self>,
+        given_name: String,
+        family_name: Option<String>,
+        about: Option<String>,
+    ) {
+        let Some(account) = self.account() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't change your profile while offline.");
+            return;
+        };
+        let Some(aci) = libsignal_core::Aci::parse_from_service_id_string(&account.aci) else {
+            return;
+        };
+        let result = async {
+            // The latest profile, so that what we keep is current.
+            let current = profiles::fetch(&chat, aci, &account.profile_key).await?;
+            let about_emoji = about
+                .as_ref()
+                .filter(|about| !about.trim().is_empty())
+                .and(current.about_emoji.clone());
+            let update = profiles::ProfileUpdate {
+                given_name,
+                family_name,
+                about,
+                about_emoji,
+                share_phone_number: self
+                    .store
+                    .item(storage::SHARE_PHONE_NUMBER_ITEM)
+                    .ok()
+                    .flatten(),
+            };
+            profiles::write(&chat, aci, &account.profile_key, &current, &update).await
+        }
+        .await;
+        if let Err(error) = result {
+            log::error!("failed to write our profile: {error}");
+            self.push_error(match error {
+                profiles::ProfileError::TooLong => "That's too long for your profile.",
+                _ => "Couldn't change your profile.",
+            });
+            return;
+        }
+        let outgoing = self.outgoing.lock().expect("not poisoned").clone();
+        if let Some(outgoing) = outgoing
+            && let Err(error) = outgoing.send_fetch_latest_profile(&chat).await
+        {
+            log::warn!("failed to tell our devices about our profile: {error}");
+        }
+        self.refresh_self_profile(&account).await;
+    }
+
     /// Fetches names and avatars of people whose profile key we haven't
     /// used yet, whenever woken. Our own profile is refreshed once per
     /// session.
@@ -508,7 +598,11 @@ impl Shared {
         let mut self_refreshed = false;
         loop {
             self.wanted.profiles.notified().await;
-            if !self_refreshed {
+            let changed = self
+                .wanted
+                .own_profile
+                .swap(false, std::sync::atomic::Ordering::Relaxed);
+            if !self_refreshed || changed {
                 self_refreshed = self.refresh_self_profile(&account).await;
             }
             let pending = match self.store.profiles_to_fetch(now_millis() - PROFILE_MAX_AGE) {
@@ -2177,6 +2271,18 @@ impl Core {
                 ));
             }
             Command::CancelExport => self.shared.cancel_export(),
+            Command::SetProfile {
+                given_name,
+                family_name,
+                about,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .set_profile(given_name, family_name, about),
+                );
+            }
+
             Command::LoadSafetyNumber { conversation_id } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {

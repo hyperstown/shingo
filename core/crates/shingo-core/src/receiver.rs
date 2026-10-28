@@ -430,6 +430,14 @@ impl Receiver {
                     {
                         self.wanted.storage.notify_one();
                     }
+                    Some(sync_message::Content::FetchLatest(fetch))
+                        if fetch.r#type() == sync_message::fetch_latest::Type::LocalProfile =>
+                    {
+                        self.wanted
+                            .own_profile
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.wanted.profiles.notify_one();
+                    }
                     _ => {}
                 }
                 Ok(events)

@@ -452,6 +452,33 @@ impl Outgoing {
         .await
     }
 
+    /// Tells our other devices our profile changed, so they fetch it.
+    pub async fn send_fetch_latest_profile(
+        &self,
+        chat: &AuthenticatedChatConnection,
+    ) -> Result<()> {
+        use proto::sync_message::fetch_latest::Type;
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::FetchLatest(
+                    proto::sync_message::FetchLatest {
+                        r#type: Some(Type::LocalProfile.into()),
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
     /// Tells `author` we read their messages sent at `timestamps`.
     pub async fn send_read_receipt(
         &self,
