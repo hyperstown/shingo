@@ -181,6 +181,7 @@ void WallpaperBox(
 		const QString &conversationId) {
 	box->setTitle(rpl::single(u"Choose a Wallpaper"_q));
 	box->setWidth(st::boxWideWidth);
+	box->setMaxHeight(st::boxMaxListHeight);
 
 	const auto current = Theme::ChatWallpaper(conversationId);
 	auto wallpapers = Theme::WallpaperPresets();
