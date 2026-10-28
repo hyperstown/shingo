@@ -236,6 +236,13 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE conversations ADD COLUMN profile_sharing INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE conversations ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    // 18: pinned chats (their place, from 1) and chats marked unread; and
+    // what the phone last said about archiving and marking, so that its
+    // changes come through without undoing ours.
+    "ALTER TABLE conversations ADD COLUMN pinned INTEGER;
+    ALTER TABLE conversations ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE conversations ADD COLUMN phone_archived INTEGER;
+    ALTER TABLE conversations ADD COLUMN phone_marked_unread INTEGER;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

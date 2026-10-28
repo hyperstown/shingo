@@ -1,7 +1,9 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/object_ptr.h"
 #include "base/timer.h"
+#include "base/unique_qptr.h"
 #include "data/data_types.h"
 #include "ui/rp_widget.h"
 #include "ui/text/text.h"
@@ -9,6 +11,11 @@
 namespace Data {
 class Session;
 } // namespace Data
+
+namespace Ui {
+class BoxContent;
+class PopupMenu;
+} // namespace Ui
 
 namespace Dialogs {
 
@@ -18,7 +25,10 @@ namespace Dialogs {
 // its messages, shown with who wrote them.
 class List final : public Ui::RpWidget {
 public:
-	List(QWidget *parent, not_null<Data::Session*> session);
+	List(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 	void setActive(const QString &id);
 	void setQuery(const QString &query);
@@ -36,6 +46,9 @@ public:
 	[[nodiscard]] auto messageChosen() const
 		-> rpl::producer<std::pair<QString, int64>>;
 	[[nodiscard]] rpl::producer<> archiveRequests() const;
+	// From a chat's menu.
+	[[nodiscard]] rpl::producer<QString> openInWindowRequests() const;
+	[[nodiscard]] rpl::producer<QString> chatDeleted() const;
 	// Nothing to show, and no search still running.
 	[[nodiscard]] bool empty() const;
 	[[nodiscard]] rpl::producer<bool> emptyValue() const;
@@ -46,6 +59,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
+	void contextMenuEvent(QContextMenuEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -69,6 +83,8 @@ private:
 		QString date;
 		int unread = 0;
 		bool muted = false;
+		bool markedUnread = false;
+		int pinned = 0;
 		int top = 0;
 	};
 
@@ -84,8 +100,10 @@ private:
 	void choose(int index);
 	[[nodiscard]] int rowAt(QPoint position) const;
 	void updateRow(int index);
+	void showChatMenu(const QString &id, QPoint globalPosition);
 
 	const not_null<Data::Session*> _session;
+	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
 	std::vector<Row> _rows;
 	QString _active;
 	QString _query;
@@ -101,6 +119,9 @@ private:
 	rpl::event_stream<QString> _chosen;
 	rpl::event_stream<std::pair<QString, int64>> _messageChosen;
 	rpl::event_stream<> _archiveRequests;
+	rpl::event_stream<QString> _openInWindowRequests;
+	rpl::event_stream<QString> _chatDeleted;
+	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<std::pair<int, int>> _scrollToRequests;
 
 };

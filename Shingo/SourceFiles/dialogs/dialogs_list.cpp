@@ -3,11 +3,17 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "history/history_chat_actions.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/format.h"
+#include "ui/mute_menu.h"
 #include "ui/painter.h"
 #include "ui/userpic.h"
 #include "styles/palette.h"
 #include "styles/style_dialogs.h"
+#include "styles/style_history.h"
 #include "styles/style_widgets.h"
 
 namespace Dialogs {
@@ -23,9 +29,13 @@ constexpr auto kSearchDelay = crl::time(300);
 
 } // namespace
 
-List::List(QWidget *parent, not_null<Data::Session*> session)
+List::List(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox)
 : RpWidget(parent)
 , _session(session)
+, _showBox(std::move(showBox))
 , _searchTimer([=] {
 	_session->service()->searchMessages(_query, _searchInChat);
 }) {
@@ -105,6 +115,14 @@ rpl::producer<> List::archiveRequests() const {
 	return _archiveRequests.events();
 }
 
+rpl::producer<QString> List::openInWindowRequests() const {
+	return _openInWindowRequests.events();
+}
+
+rpl::producer<QString> List::chatDeleted() const {
+	return _chatDeleted.events();
+}
+
 auto List::scrollToRequests() const -> rpl::producer<std::pair<int, int>> {
 	return _scrollToRequests.events();
 }
@@ -128,6 +146,8 @@ auto List::chatRow(const Data::Conversation &conversation) const -> Row {
 			: QString()),
 		.unread = conversation.unread,
 		.muted = conversation.muted,
+		.markedUnread = conversation.markedUnread,
+		.pinned = conversation.pinned,
 	};
 	if (conversation.group && !conversation.previewAuthor.isEmpty()) {
 		const auto &author = conversation.previewAuthor;
@@ -415,6 +435,37 @@ void List::paintRow(Painter &p, const Row &row, bool over, bool active) {
 		p.setPen(active ? st::dialogsUnreadFgActive : st::dialogsUnreadFg);
 		p.drawText(badge, text, QTextOption(Qt::AlignCenter));
 		previewRight -= badgeWidth + st::dialogsDateSkip;
+	} else if (row.markedUnread) {
+		// Telegram's badge without a number.
+		const auto height = st::dialogsUnreadHeight;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(active
+			? (row.muted
+				? st::dialogsUnreadBgMutedActive
+				: st::dialogsUnreadBgActive)
+			: row.muted
+			? st::dialogsUnreadBgMuted
+			: st::dialogsUnreadBg);
+		p.drawEllipse(
+			right - height,
+			top + st::dialogsUnreadTop,
+			height,
+			height);
+		previewRight -= height + st::dialogsDateSkip;
+	} else if (row.pinned && row.kind == Kind::Chat && _query.isEmpty()) {
+		const auto &icon = active
+			? st::dialogsPinnedIcon.active
+			: over
+			? st::dialogsPinnedIcon.over
+			: st::dialogsPinnedIcon.icon;
+		icon.paint(
+			p,
+			right - icon.width(),
+			top + st::dialogsUnreadTop
+				+ (st::dialogsUnreadHeight - icon.height()) / 2,
+			width());
+		previewRight -= icon.width() + st::dialogsDateSkip;
 	}
 	auto previewLeft = left;
 	const auto paintService = [&](const QString &text) {
@@ -557,6 +608,83 @@ void List::mouseReleaseEvent(QMouseEvent *e) {
 
 void List::leaveEventHook(QEvent *e) {
 	updateOver(QPoint(-1, -1));
+}
+
+void List::contextMenuEvent(QContextMenuEvent *e) {
+	const auto index = rowAt(e->pos());
+	if (index < 0 || _rows[index].kind != Kind::Chat) {
+		return;
+	}
+	showChatMenu(_rows[index].id, e->globalPos());
+}
+
+void List::showChatMenu(const QString &id, QPoint globalPosition) {
+	const auto conversation = _session->conversation(id);
+	if (!conversation) {
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::historyChatMenu);
+	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu.get());
+	const auto service = _session->service();
+	const auto self = _session->isSelf(id);
+	addAction(u"Open in new window"_q, [=] {
+		_openInWindowRequests.fire_copy(id);
+	}, &st::dialogsMenuIconNewWindow);
+	addAction({ .isSeparator = true });
+	const auto archived = conversation->archived;
+	addAction(archived ? u"Unarchive"_q : u"Archive"_q, [=] {
+		service->setArchived(id, !archived);
+	}, archived ? &st::dialogsMenuIconUnarchive : &st::dialogsMenuIconArchive);
+	if (!archived) {
+		const auto pinned = (conversation->pinned != 0);
+		addAction(pinned ? u"Unpin"_q : u"Pin"_q, [=] {
+			service->setPinned(id, !pinned);
+		}, pinned ? &st::dialogsMenuIconUnpin : &st::dialogsMenuIconPin);
+	}
+	if (self) {
+	} else if (conversation->muted) {
+		addAction(u"Unmute notifications"_q, [=] {
+			service->setMutedUntil(id, 0);
+		}, &st::historyMenuIconUnmute);
+	} else {
+		addAction({
+			.text = u"Mute notifications"_q,
+			.icon = &st::historyMenuIconMute,
+			.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
+				Ui::FillMuteMenu(menu, [=](uint64 until) {
+					service->setMutedUntil(id, until);
+				});
+			},
+		});
+	}
+	const auto unread = (conversation->unread > 0)
+		|| conversation->markedUnread;
+	addAction(unread ? u"Mark as read"_q : u"Mark as unread"_q, [=] {
+		if (unread) {
+			service->markRead(id);
+		} else {
+			service->setMarkedUnread(id, true);
+		}
+	}, unread ? &st::dialogsMenuIconMarkRead : &st::dialogsMenuIconMarkUnread);
+	const auto session = _session;
+	const auto showBox = _showBox;
+	addAction(u"Clear history"_q, [=] {
+		History::ConfirmClearHistory(session, id, showBox);
+	}, &st::historyMenuIconClear);
+	const auto weak = QPointer<List>(this);
+	addAction({
+		.text = u"Delete chat"_q,
+		.handler = [=] {
+			History::ConfirmDeleteChat(session, id, showBox, [=] {
+				if (weak) {
+					weak->_chatDeleted.fire_copy(id);
+				}
+			});
+		},
+		.icon = &st::historyMenuIconDeleteChat,
+		.isAttention = true,
+	});
+	_menu->popup(globalPosition);
 }
 
 } // namespace Dialogs

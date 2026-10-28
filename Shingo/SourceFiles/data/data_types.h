@@ -45,7 +45,9 @@ struct Conversation {
 	// Whose safety number changed after we verified it: sending to them
 	// waits for the user's OK.
 	std::vector<QString> untrusted;
-	bool archived = false; // On the phone, until a new message comes.
+	bool archived = false; // Until a new message comes.
+	int pinned = 0; // Its place among the pinned chats, from 1.
+	bool markedUnread = false; // Until it's opened.
 	// In our contacts: in the phone's address book or sharing our profile.
 	bool contact = false;
 };

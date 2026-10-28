@@ -7,6 +7,7 @@
 #include "data/data_text.h"
 #include "base/event_filter.h"
 #include "export/export_box.h"
+#include "history/history_chat_actions.h"
 #include "history/history_choose_theme.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
@@ -286,79 +287,17 @@ void Widget::showMenu() {
 }
 
 void Widget::confirmClearHistory() {
-	const auto conversation = _session->conversation(_id);
-	if (!conversation) {
-		return;
-	}
-	auto text = TextWithEntities();
-	if (_session->isSelf(_id)) {
-		text.append(u"Are you sure you want to delete all your notes?"_q);
-	} else {
-		text.append(conversation->group
-			? u"Are you sure you want to delete all messages in "_q
-			: u"Are you sure you want to delete all messages in your chat with "_q
-		).append(Ui::Text::Bold(conversation->title)).append('?');
-	}
-	text.append(u"\n\nThey will be deleted from all your devices. "
-		"This can't be undone."_q);
-	const auto service = _session->service();
-	const auto id = _id;
-	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Clear history"_q));
-		box->addRow(object_ptr<Ui::FlatLabel>(
-			box,
-			rpl::single(text),
-			st::boxLabel));
-		box->addButton(rpl::single(u"Clear history"_q), [=] {
-			service->deleteConversation(id, true);
-			box->closeBox();
-		}, st::attentionBoxButton);
-		box->addButton(rpl::single(u"Cancel"_q), [=] {
-			box->closeBox();
-		});
-	}));
+	ConfirmClearHistory(_session, _id, _showBox);
 }
 
 void Widget::confirmDeleteChat() {
-	const auto conversation = _session->conversation(_id);
-	if (!conversation) {
-		return;
-	}
-	// Signal-Desktop's DeleteMessagesConfirmationDialog says what happens.
-	auto text = TextWithEntities();
-	if (_session->isSelf(_id)) {
-		text.append(u"Are you sure you want to delete Note to Self?"_q);
-	} else {
-		text.append(conversation->group
-			? u"Are you sure you want to delete "_q
-			: u"Are you sure you want to delete the chat with "_q
-		).append(Ui::Text::Bold(conversation->title)).append('?');
-	}
-	text.append(u"\n\nAll its messages will be deleted from all your "
-		"devices."_q);
-	if (conversation->group && !conversation->left) {
-		text.append(u" You will still be a member of this group."_q);
-	}
-	const auto service = _session->service();
 	const auto id = _id;
 	const auto weak = QPointer<Widget>(this);
-	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Delete chat"_q));
-		box->addRow(object_ptr<Ui::FlatLabel>(
-			box,
-			rpl::single(text),
-			st::boxLabel));
-		box->addButton(rpl::single(u"Delete chat"_q), [=] {
-			service->deleteConversation(id, false);
-			box->closeBox();
-			if (weak && weak->_id == id) {
-				weak->_closeRequests.fire({});
-			}
-		}, st::attentionBoxButton);
-		box->addButton(rpl::single(u"Cancel"_q), [=] {
-			box->closeBox();
-		});
-	}));
+	ConfirmDeleteChat(_session, id, _showBox, [=] {
+		if (weak && weak->_id == id) {
+			weak->_closeRequests.fire({});
+		}
+	});
 }
 
 void Widget::showChooseTheme() {
@@ -834,6 +773,11 @@ void Widget::sendVoice(Media::VoiceRecording recording) {
 	});
 }
 
+void Widget::setSearchAvailable(bool available) {
+	_searchButton->setVisible(available);
+	updateGeometry();
+}
+
 void Widget::showReactionPicker(int64 messageId, QPoint globalPosition) {
 	using EmojiPanel = ChatHelpers::EmojiPanel;
 	_reactionPanel = base::make_unique_q<EmojiPanel>(
@@ -999,7 +943,13 @@ void Widget::showConversation(const QString &id) {
 	createList();
 	updateTitle();
 	updateGeometry();
-	markRead();
+	// Opening a chat reads it even when it was only marked unread, like
+	// Signal-Desktop's onConversationOpened.
+	const auto conversation = _session->conversation(_id);
+	if (conversation
+		&& (conversation->unread > 0 || conversation->markedUnread)) {
+		_session->service()->markRead(_id);
+	}
 	_field->clear();
 	_field->setFocus();
 	update();
@@ -1164,7 +1114,7 @@ void Widget::updateGeometry() {
 		0);
 	const auto titleRight = _menuToggle->width()
 		+ _infoToggle->width()
-		+ _searchButton->width();
+		+ (_searchButton->isHidden() ? 0 : _searchButton->width());
 	_title->resizeToWidth(std::max(
 		std::min(
 			_title->textMaxWidth(),

@@ -13,7 +13,7 @@ use hkdf::Hkdf;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use libsignal_account_keys::{AccountEntropyPool, SvrKey};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
-use libsignal_core::Aci;
+use libsignal_core::{Aci, ServiceId};
 use libsignal_net::chat::Request;
 use libsignal_protocol::IdentityKey;
 use prost::Message as _;
@@ -35,8 +35,11 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// once. 1: contacts, groups and the read receipt setting. 2: mutes.
 /// 3: verified safety numbers. 4: archived chats. 5: who is a contact.
 /// 6: our username and who sees our phone number. 7: preferred reactions.
+/// 8: pinned chats and chats marked unread.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 7;
+const RECORDS_VERSION: u32 = 8;
+/// The chats the phone last said are pinned, as conversation ids.
+const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
 pub const USERNAME_ITEM: &str = "username";
 /// The reactions picked on the phone for the quick reactions, as stored.
@@ -246,6 +249,12 @@ pub async fn sync(
                     store.put_item(SHARE_PHONE_NUMBER_ITEM, &everybody)?;
                     synced.read_receipts = Some(record.read_receipts);
                     store.put_item(KEEP_MUTED_ARCHIVED_ITEM, &record.keep_muted_chats_archived)?;
+                    store.apply_phone_archived(&account.aci, record.note_to_self_archived)?;
+                    store.apply_phone_marked_unread(
+                        &account.aci,
+                        record.note_to_self_marked_unread,
+                    )?;
+                    apply_pins(store, &record.pinned_conversations)?;
                     if can_sync_reactions(&record.preferred_reaction_emoji) {
                         store.put_item(PREFERRED_REACTIONS_ITEM, &record.preferred_reaction_emoji)?;
                     }
@@ -300,7 +309,8 @@ fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> 
         .or_else(|| join_name(&contact.system_nickname, ""));
     store.set_contact_name(&id, contact_name.as_deref())?;
     store.set_muted_until(&id, contact.muted_until_timestamp)?;
-    store.set_archived(&id, contact.archived)?;
+    store.apply_phone_archived(&id, contact.archived)?;
+    store.apply_phone_marked_unread(&id, contact.marked_unread)?;
     store.set_contact_state(&id, contact.whitelisted, contact.blocked, contact.hidden)?;
     if let Some(profile_name) = join_name(&contact.given_name, &contact.family_name) {
         store.set_profile_name_if_unknown(&id, &profile_name)?;
@@ -317,6 +327,44 @@ fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> 
     Ok(true)
 }
 
+/// The phone's pinned chats, when they changed since it last said, as
+/// Signal-Desktop's `mergeAccountRecord` reads them: contacts and groups;
+/// the release notes and legacy groups we don't have.
+fn apply_pins(
+    store: &Store,
+    pinned: &[proto::account_record::PinnedConversation],
+) -> Result<()> {
+    use proto::account_record::pinned_conversation::Identifier;
+    let mut ids = Vec::with_capacity(pinned.len());
+    for conversation in pinned {
+        match &conversation.identifier {
+            Some(Identifier::Contact(contact)) => {
+                let service_id = ServiceId::parse_from_service_id_binary(&contact.service_id_binary)
+                    .or_else(|| ServiceId::parse_from_service_id_string(&contact.service_id));
+                if let Some(service_id) = service_id {
+                    let id = service_id.service_id_string();
+                    store.ensure_conversation(&id, ConversationKind::Direct)?;
+                    ids.push(id);
+                }
+            }
+            Some(Identifier::GroupMasterKey(master_key)) => {
+                if let Some(secret) = crate::groups::secret_params(master_key) {
+                    let id = crate::groups::conversation_id(&secret);
+                    store.ensure_group(&id, master_key, 0)?;
+                    ids.push(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let previous: Option<Vec<String>> = store.item(PHONE_PINS_ITEM)?;
+    if previous.as_ref() != Some(&ids) {
+        store.apply_phone_pins(&ids)?;
+        store.put_item(PHONE_PINS_ITEM, &ids)?;
+    }
+    Ok(())
+}
+
 fn apply_group(store: &Store, group: &proto::GroupV2Record) -> Result<bool> {
     let Some(secret) = crate::groups::secret_params(&group.master_key) else {
         return Ok(false);
@@ -324,7 +372,8 @@ fn apply_group(store: &Store, group: &proto::GroupV2Record) -> Result<bool> {
     let id = crate::groups::conversation_id(&secret);
     store.ensure_group(&id, &group.master_key, 0)?;
     store.set_muted_until(&id, group.muted_until_timestamp)?;
-    store.set_archived(&id, group.archived)?;
+    store.apply_phone_archived(&id, group.archived)?;
+    store.apply_phone_marked_unread(&id, group.marked_unread)?;
     Ok(true)
 }
 

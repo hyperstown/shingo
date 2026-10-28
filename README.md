@@ -80,6 +80,11 @@ Early. Implemented so far:
 - Chats archived on your phone sit behind an "Archived chats" row, like
   Telegram's archive, and come back on a new message the way Signal does
   it
+- Telegram's menu on a chat in the list: open it in a window of its own,
+  archive, pin (up to 4, like Signal; chats pinned on your phone come
+  pinned), mute, mark as unread or read, clear history and delete.
+  Archiving, pinning and marking stay on this computer, like muting,
+  while what you change on your phone still comes through
 - A Telegram-style chat list and conversation view, and Telegram's side
   menu: My Profile (with your username and About line; changing your
   name and About line changes them on your phone too), Contacts (your

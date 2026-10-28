@@ -4,6 +4,8 @@ using "ui/widgets/widgets.style";
 
 windowMinSize: size(380px, 480px);
 windowDefaultSize: size(1000px, 680px);
+// A chat opened in a window of its own.
+chatWindowSize: size(600px, 680px);
 
 linkQrPixel: 50px;
 linkQrMaxSize: 180px;

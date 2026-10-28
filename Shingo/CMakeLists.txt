@@ -68,6 +68,8 @@ PRIVATE
     dialogs/dialogs_widget.h
     export/export_box.cpp
     export/export_box.h
+    history/history_chat_actions.cpp
+    history/history_chat_actions.h
     history/history_choose_theme.cpp
     history/history_choose_theme.h
     history/history_forward_box.cpp
@@ -120,6 +122,10 @@ PRIVATE
     window/main_window.h
     window/session_widget.cpp
     window/session_widget.h
+    window/window_chat.cpp
+    window/window_chat.h
+    window/window_chat_columns.cpp
+    window/window_chat_columns.h
     window/window_chat_theme.cpp
     window/window_chat_theme.h
     window/window_launcher.cpp

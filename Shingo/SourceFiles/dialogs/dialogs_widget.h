@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/object_ptr.h"
 #include "ui/rp_widget.h"
 
 namespace Data {
@@ -8,6 +9,7 @@ class Session;
 } // namespace Data
 
 namespace Ui {
+class BoxContent;
 class CrossButton;
 class FlatLabel;
 class IconButton;
@@ -25,7 +27,10 @@ class List;
 // chat, which then shows under the field like in Telegram.
 class Widget final : public Ui::RpWidget {
 public:
-	Widget(QWidget *parent, not_null<Data::Session*> session);
+	Widget(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 	void setActive(const QString &id);
 	void focusSearch();
@@ -39,6 +44,9 @@ public:
 	[[nodiscard]] auto messageChosen() const
 		-> rpl::producer<std::pair<QString, int64>>;
 	[[nodiscard]] rpl::producer<> mainMenuRequests() const;
+	// From a chat's menu.
+	[[nodiscard]] rpl::producer<QString> openInWindowRequests() const;
+	[[nodiscard]] rpl::producer<QString> chatDeleted() const;
 
 protected:
 	void keyPressEvent(QKeyEvent *e) override;
@@ -58,6 +66,7 @@ private:
 	void updateEmpty();
 
 	const not_null<Data::Session*> _session;
+	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
 	not_null<Ui::IconButton*> _menu;
 	not_null<Ui::IconButton*> _back;
 	not_null<Ui::FlatLabel*> _archiveTitle;
@@ -70,6 +79,8 @@ private:
 	bool _archive = false;
 	rpl::variable<QString> _searchInChat;
 	rpl::event_stream<> _mainMenuRequests;
+	rpl::event_stream<QString> _openInWindowRequests;
+	rpl::event_stream<QString> _chatDeleted;
 
 };
 

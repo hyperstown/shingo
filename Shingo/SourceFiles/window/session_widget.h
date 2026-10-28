@@ -19,16 +19,10 @@ namespace Dialogs {
 class Widget;
 } // namespace Dialogs
 
-namespace History {
-class Widget;
-} // namespace History
-
-namespace Info {
-class Panel;
-} // namespace Info
-
 namespace Window {
 
+class ChatColumns;
+class ChatWindow;
 class Notifications;
 
 // Chat list on the left, the open conversation next to it and, when
@@ -48,17 +42,18 @@ public:
 	void showConversation(const QString &id);
 
 private:
-	void toggleInfo();
-	[[nodiscard]] bool infoFits() const;
 	void updateGeometry();
+	void openInWindow(const QString &id);
+	// The chat was deleted: it closes wherever it's open.
+	void closeChat(const QString &id);
+	// The chat the user looks at now, here or in a window of its own.
+	[[nodiscard]] QString activeConversation() const;
 
 	const std::unique_ptr<Data::Session> _session;
 	not_null<Dialogs::Widget*> _dialogs;
-	not_null<History::Widget*> _history;
-	not_null<Info::Panel*> _info;
+	not_null<ChatColumns*> _chat;
 	not_null<Ui::RpWidget*> _separator;
-	not_null<Ui::RpWidget*> _infoSeparator;
-	bool _infoShown = false;
+	std::vector<std::unique_ptr<ChatWindow>> _windows;
 	std::unique_ptr<Notifications> _notifications;
 	rpl::event_stream<> _mainMenuRequests;
 

@@ -115,6 +115,8 @@ namespace {
 		.verified = ParseVerified(map[u"verified"_q].toString()),
 		.untrusted = std::move(untrusted),
 		.archived = map[u"archived"_q].toBool(),
+		.pinned = int(map[u"pinned"_q].toInteger()),
+		.markedUnread = map[u"marked_unread"_q].toBool(),
 		.contact = map[u"contact"_q].toBool(),
 	};
 }
@@ -794,6 +796,30 @@ void Service::setMutedUntil(const QString &conversationId, uint64 until) {
 		{ u"type"_q, u"set_muted"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"until"_q, qint64(until) },
+	});
+}
+
+void Service::setArchived(const QString &conversationId, bool archived) {
+	send(QCborMap{
+		{ u"type"_q, u"set_archived"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"archived"_q, archived },
+	});
+}
+
+void Service::setPinned(const QString &conversationId, bool pinned) {
+	send(QCborMap{
+		{ u"type"_q, u"set_pinned"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"pinned"_q, pinned },
+	});
+}
+
+void Service::setMarkedUnread(const QString &conversationId, bool unread) {
+	send(QCborMap{
+		{ u"type"_q, u"set_marked_unread"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"marked_unread"_q, unread },
 	});
 }
 

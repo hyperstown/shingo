@@ -104,17 +104,29 @@ void Session::apply(Conversation conversation) {
 }
 
 void Session::sort() {
-	ranges::stable_sort(
-		_conversations,
-		ranges::greater(),
-		&Conversation::lastActivity);
+	// Pinned chats first, in their order, then the newest.
+	ranges::stable_sort(_conversations, [](
+			const Conversation &a,
+			const Conversation &b) {
+		if (a.pinned && b.pinned) {
+			return a.pinned < b.pinned;
+		} else if (a.pinned || b.pinned) {
+			return a.pinned != 0;
+		}
+		return a.lastActivity > b.lastActivity;
+	});
 	_indices.clear();
 	auto unread = 0;
 	for (auto i = 0, count = int(_conversations.size()); i != count; ++i) {
 		const auto &conversation = _conversations[i];
 		_indices.emplace(conversation.id, i);
 		if (!conversation.muted && !conversation.archived) {
-			unread += conversation.unread;
+			// A chat marked unread counts once, like in Telegram.
+			unread += conversation.unread
+				? conversation.unread
+				: conversation.markedUnread
+				? 1
+				: 0;
 		}
 	}
 	_unreadCount = unread;

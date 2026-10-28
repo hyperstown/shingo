@@ -57,6 +57,8 @@ public:
 	[[nodiscard]] rpl::producer<> searchRequests() const;
 	// The chat a search is limited to, which keeps our button pressed.
 	void setSearchInChat(const QString &id);
+	// Without a chat list next to it there is nowhere to search.
+	void setSearchAvailable(bool available);
 	// The chat was deleted from its menu.
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// A mention was clicked: the person's id.

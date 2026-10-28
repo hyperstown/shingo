@@ -11,6 +11,7 @@
 #include "base/invoke_queued.h"
 #include "ui/effects/animations.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/widgets/rp_window.h"
 #include "ui/logo.h"
 #include "ui/main_queue_processor.h"
 #include "ui/emoji_config.h"
@@ -211,18 +212,26 @@ void ScheduleScreenshot(not_null<QWidget*> window) {
 	}
 	base::call_delayed(delay + kScreenshotDelay, window, [=] {
 		window->grab().save(path);
-		// Popup menus are windows of their own: "out.png" gets
-		// "out-menu1.png" and so on next to it.
-		auto index = 0;
+		// Popup menus and chat windows are windows of their own:
+		// "out.png" gets "out-menu1.png", "out-window1.png" and so on next
+		// to it.
+		auto menus = 0;
+		auto windows = 0;
+		const auto info = QFileInfo(path);
 		for (const auto widget : QApplication::topLevelWidgets()) {
-			if (dynamic_cast<Ui::PopupMenu*>(widget) && widget->isVisible()) {
-				const auto info = QFileInfo(path);
-				widget->grab().save(info.dir().filePath(
-					u"%1-menu%2.%3"_q.arg(
-						info.completeBaseName(),
-						QString::number(++index),
-						info.suffix())));
+			if (widget == window.get() || !widget->isVisible()) {
+				continue;
 			}
+			const auto menu = (dynamic_cast<Ui::PopupMenu*>(widget) != nullptr);
+			if (!menu && !dynamic_cast<Ui::RpWindow*>(widget)) {
+				continue;
+			}
+			widget->grab().save(info.dir().filePath(
+				u"%1-%2%3.%4"_q.arg(
+					info.completeBaseName(),
+					menu ? u"menu"_q : u"window"_q,
+					QString::number(menu ? ++menus : ++windows),
+					info.suffix())));
 		}
 		QCoreApplication::quit();
 	});

@@ -91,8 +91,12 @@ pub struct Conversation {
     /// The contact, or the group's members, whose safety number changed
     /// after we verified it: sending waits for the user's OK.
     pub untrusted: Vec<String>,
-    /// Archived on the phone, until a new message brings it back.
+    /// Archived here or on the phone, until a new message brings it back.
     pub archived: bool,
+    /// Its place among the pinned chats, from 1; 0 when not pinned.
+    pub pinned: u32,
+    /// Marked unread until it's opened, read or written to.
+    pub marked_unread: bool,
     /// Someone in our contacts: in the phone's address book or sharing our
     /// profile, and not blocked or hidden. Mirrors Signal-Desktop's
     /// `isSignalConnection`.
@@ -480,6 +484,77 @@ impl Store {
             "UPDATE conversations SET archived = ?2 WHERE id = ?1",
             params![id, archived],
         )?;
+        Ok(())
+    }
+
+    /// Archives or brings back a chat from what the phone says, when that
+    /// changed since it last said it.
+    pub fn apply_phone_archived(&self, id: &str, archived: bool) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET archived = ?2, phone_archived = ?2
+             WHERE id = ?1 AND phone_archived IS NOT ?2",
+            params![id, archived],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_marked_unread(&self, id: &str, marked: bool) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET marked_unread = ?2 WHERE id = ?1",
+            params![id, marked],
+        )?;
+        Ok(())
+    }
+
+    /// Like `apply_phone_archived`, for marking a chat unread.
+    pub fn apply_phone_marked_unread(&self, id: &str, marked: bool) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET marked_unread = ?2, phone_marked_unread = ?2
+             WHERE id = ?1 AND phone_marked_unread IS NOT ?2",
+            params![id, marked],
+        )?;
+        Ok(())
+    }
+
+    /// Pins a chat after the pinned ones, or unpins it. False when as many
+    /// chats as Signal allows are pinned already.
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
+        let connection = self.connection();
+        if !pinned {
+            connection.execute(
+                "UPDATE conversations SET pinned = NULL WHERE id = ?1",
+                [id],
+            )?;
+            return Ok(true);
+        }
+        let (count, last): (u32, Option<u32>) = connection.query_row(
+            "SELECT COUNT(*), MAX(pinned) FROM conversations
+             WHERE pinned IS NOT NULL AND id != ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if count >= MAX_PINNED {
+            return Ok(false);
+        }
+        connection.execute(
+            "UPDATE conversations SET pinned = ?2 WHERE id = ?1 AND pinned IS NULL",
+            params![id, last.unwrap_or_default() + 1],
+        )?;
+        Ok(true)
+    }
+
+    /// The chats pinned on the phone, in its order, instead of ours.
+    pub fn apply_phone_pins(&self, ids: &[String]) -> Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute("UPDATE conversations SET pinned = NULL", [])?;
+        for (index, id) in ids.iter().enumerate() {
+            transaction.execute(
+                "UPDATE conversations SET pinned = ?2 WHERE id = ?1",
+                params![id, index as u32 + 1],
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -1501,6 +1576,10 @@ impl Store {
             })?
             .collect::<std::result::Result<_, _>>()?;
         connection.execute(
+            "UPDATE conversations SET marked_unread = 0 WHERE id = ?1",
+            [conversation_id],
+        )?;
+        connection.execute(
             "UPDATE messages SET read = 1 WHERE conversation_id = ?1 AND read = 0",
             [conversation_id],
         )?;
@@ -1551,7 +1630,9 @@ const CONVERSATION_QUERY: &str = concat!(
             WHERE gm.group_id = c.id AND i.verified = 2),
         c.archived,
         c.kind = 0 AND (c.profile_sharing OR c.contact_name IS NOT NULL)
-            AND NOT c.blocked AND NOT c.hidden
+            AND NOT c.blocked AND NOT c.hidden,
+        COALESCE(c.pinned, 0),
+        c.marked_unread
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1607,6 +1688,10 @@ fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
 pub(crate) const ATTACHMENT_COLUMNS: &str =
     "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file, a.state";
 
+/// How many chats can be pinned, Signal-Desktop's
+/// `getPinnedConversationLimit` without a remote value.
+pub const MAX_PINNED: u32 = 4;
+
 /// The phone's "keep muted chats archived" setting.
 pub(crate) const KEEP_MUTED_ARCHIVED_ITEM: &str = "keep_muted_chats_archived";
 
@@ -1653,6 +1738,8 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             },
             archived: row.get(21)?,
             contact: row.get(22)?,
+            pinned: row.get(23)?,
+            marked_unread: row.get(24)?,
             id,
         },
         avatar: row.get(5)?,
@@ -1952,6 +2039,56 @@ mod tests {
 
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
+    }
+
+    #[test]
+    fn pins_keep_their_order_and_limit() {
+        let store = Store::open_in_memory().unwrap();
+        let ids = ["a", "b", "c", "d", "e"];
+        for id in ids {
+            store.ensure_conversation(id, ConversationKind::Direct).unwrap();
+        }
+        let pinned = |store: &Store, id: &str| {
+            store.conversation(id).unwrap().unwrap().pinned
+        };
+        for id in &ids[..4] {
+            assert!(store.set_pinned(id, true).unwrap());
+        }
+        assert!(!store.set_pinned("e", true).unwrap());
+        assert_eq!(pinned(&store, "e"), 0);
+        assert!(store.set_pinned("b", false).unwrap());
+        assert!(store.set_pinned("e", true).unwrap());
+        assert_eq!(pinned(&store, "a"), 1);
+        assert_eq!(pinned(&store, "b"), 0);
+        assert_eq!(pinned(&store, "e"), 5);
+
+        store.apply_phone_pins(&["c".to_owned(), "a".to_owned()]).unwrap();
+        assert_eq!(pinned(&store, "c"), 1);
+        assert_eq!(pinned(&store, "a"), 2);
+        assert_eq!(pinned(&store, "e"), 0);
+    }
+
+    #[test]
+    fn phone_changes_apply_once() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let state = |store: &Store| {
+            let conversation = store.conversation("them").unwrap().unwrap();
+            (conversation.archived, conversation.marked_unread)
+        };
+        store.apply_phone_archived("them", true).unwrap();
+        store.apply_phone_marked_unread("them", true).unwrap();
+        assert_eq!(state(&store), (true, true));
+        // Ours stay while the phone says the same again...
+        store.set_archived("them", false).unwrap();
+        store.mark_read("them").unwrap();
+        store.apply_phone_archived("them", true).unwrap();
+        store.apply_phone_marked_unread("them", true).unwrap();
+        assert_eq!(state(&store), (false, false));
+        // ...and its changes come through.
+        store.apply_phone_archived("them", false).unwrap();
+        store.apply_phone_archived("them", true).unwrap();
+        assert_eq!(state(&store), (true, false));
     }
 
     #[test]

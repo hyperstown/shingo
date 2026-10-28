@@ -99,6 +99,11 @@ public:
 	void loadMedia(const QString &conversationId, Data::MediaKind kind);
 	// Only on this computer; 0 unmutes.
 	void setMutedUntil(const QString &conversationId, uint64 until);
+	// Like muting, these stay on this computer: the storage service that
+	// syncs them is read only for us.
+	void setArchived(const QString &conversationId, bool archived);
+	void setPinned(const QString &conversationId, bool pinned);
+	void setMarkedUnread(const QString &conversationId, bool unread);
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
 	// In every chat, or only in `conversationId`.

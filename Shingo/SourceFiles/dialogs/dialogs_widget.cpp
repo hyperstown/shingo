@@ -35,9 +35,13 @@ namespace {
 
 } // namespace
 
-Widget::Widget(QWidget *parent, not_null<Data::Session*> session)
+Widget::Widget(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox)
 : RpWidget(parent)
 , _session(session)
+, _showBox(std::move(showBox))
 , _menu(Ui::CreateChild<Ui::IconButton>(this, st::mainMenuToggle))
 , _back(Ui::CreateChild<Ui::IconButton>(this, st::dialogsBack))
 , _archiveTitle(Ui::CreateChild<Ui::FlatLabel>(
@@ -210,7 +214,11 @@ void Widget::setupSearchIn() {
 void Widget::setupList() {
 	_scroll = Ui::CreateChild<Ui::ScrollArea>(this);
 	_list = _scroll->setOwnedWidget(
-		object_ptr<List>(_scroll, _session)).data();
+		object_ptr<List>(_scroll, _session, _showBox)).data();
+	_list->openInWindowRequests(
+	) | rpl::start_to_stream(_openInWindowRequests, _list->lifetime());
+	_list->chatDeleted(
+	) | rpl::start_to_stream(_chatDeleted, _list->lifetime());
 	_list->archiveRequests(
 	) | rpl::on_next([=] {
 		showArchive(true);
@@ -416,6 +424,14 @@ auto Widget::messageChosen() const
 
 rpl::producer<> Widget::mainMenuRequests() const {
 	return _mainMenuRequests.events();
+}
+
+rpl::producer<QString> Widget::openInWindowRequests() const {
+	return _openInWindowRequests.events();
+}
+
+rpl::producer<QString> Widget::chatDeleted() const {
+	return _chatDeleted.events();
 }
 
 } // namespace Dialogs

@@ -146,6 +146,22 @@ pub enum Command {
         conversation_id: String,
         until: u64,
     },
+    /// Archives a chat or brings it back. Like muting, only on this
+    /// computer.
+    SetArchived {
+        conversation_id: String,
+        archived: bool,
+    },
+    /// Pins a chat after the pinned ones, or unpins it; on this computer.
+    SetPinned {
+        conversation_id: String,
+        pinned: bool,
+    },
+    /// Marks a chat unread until it's opened; on this computer.
+    SetMarkedUnread {
+        conversation_id: String,
+        marked_unread: bool,
+    },
     /// The disappearing message timer of a 1:1 chat, 0 to turn it off.
     SetTimer {
         conversation_id: String,
@@ -1206,6 +1222,10 @@ impl Shared {
         };
         self.wanted.expiry.notify_one();
         if let Err(error) = self.store.unarchive_for_message(&conversation_id) {
+            log::error!("database error: {error}");
+        }
+        // Writing to a chat reads it, like Signal-Desktop's composer.
+        if let Err(error) = self.store.set_marked_unread(&conversation_id, false) {
             log::error!("database error: {error}");
         }
         self.queue.push(Event::MessageAdded {
@@ -2459,6 +2479,55 @@ impl Core {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
                     match shared.store.set_muted_until(&conversation_id, until) {
+                        Ok(()) => shared.push_conversation(&conversation_id),
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
+            }
+            Command::SetArchived {
+                conversation_id,
+                archived,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    // Archived chats aren't pinned, as in Signal-Desktop.
+                    let result = shared
+                        .store
+                        .set_archived(&conversation_id, archived)
+                        .and_then(|()| match archived {
+                            true => shared.store.set_pinned(&conversation_id, false).map(drop),
+                            false => Ok(()),
+                        });
+                    match result {
+                        Ok(()) => shared.push_conversation(&conversation_id),
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
+            }
+            Command::SetPinned {
+                conversation_id,
+                pinned,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    match shared.store.set_pinned(&conversation_id, pinned) {
+                        Ok(true) => shared.push_conversation(&conversation_id),
+                        // Signal-Desktop's pinnedConversationsFull toast.
+                        Ok(false) => shared.push_error(format!(
+                            "You can only pin up to {} chats",
+                            messages::MAX_PINNED
+                        )),
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
+            }
+            Command::SetMarkedUnread {
+                conversation_id,
+                marked_unread,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    match shared.store.set_marked_unread(&conversation_id, marked_unread) {
                         Ok(()) => shared.push_conversation(&conversation_id),
                         Err(error) => log::error!("database error: {error}"),
                     }
