@@ -10,6 +10,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtGui/QImageReader>
+#include "styles/palette.h"
 
 namespace Window::Theme {
 namespace {
@@ -24,12 +25,18 @@ constexpr auto kPatternMaxSize = 2960;
 // black, at half its brightness.
 constexpr auto kPatternOpacity = 0.5;
 constexpr auto kNightPatternOpacity = 0.5;
+constexpr auto kNightPatternSaturation = 0.7f;
+constexpr auto kNightPatternLightness = 0.62f;
 constexpr auto kGradientSide = 128;
 // Pictures are kept at most this big.
 constexpr auto kImageMaxSide = 2560;
 constexpr auto kImageQuality = 90;
 // The chat and the thumbnails of the box want a pattern each.
 constexpr auto kPatternCacheSize = 4;
+// Previews show the pattern a bit bigger than a chat does, like
+// Telegram's previews of themes: a preview pixel per this many of the
+// pattern's.
+constexpr auto kPreviewPatternPixels = 3.3;
 
 [[nodiscard]] rpl::event_stream<QString> &Changes() {
 	static auto result = rpl::event_stream<QString>();
@@ -51,14 +58,19 @@ constexpr auto kPatternCacheSize = 4;
 	};
 }
 
-// The pattern as tall as `height` pixels, null if it can't be read.
-[[nodiscard]] QImage PatternTile(int height) {
-	static const auto original = Images::Read({
+[[nodiscard]] const QImage &PatternOriginal() {
+	static const auto result = Images::Read({
 		.path = QString::fromLatin1(kPattern),
 		.maxSize = QSize(kPatternMaxSize, kPatternMaxSize),
 		.gzipSvg = true,
 	}).image;
+	return result;
+}
+
+// The pattern as tall as `height` pixels, null if it can't be read.
+[[nodiscard]] QImage PatternTile(int height) {
 	static auto cache = std::vector<std::pair<int, QImage>>();
+	const auto &original = PatternOriginal();
 	if (original.isNull() || height <= 0) {
 		return QImage();
 	}
@@ -99,18 +111,55 @@ constexpr auto kPatternCacheSize = 4;
 	return result;
 }
 
+// The middle of the pattern for a small preview, about as big as in a
+// chat.
+[[nodiscard]] QImage PreviewMask(QSize size) {
+	const auto &original = PatternOriginal();
+	if (original.isNull()) {
+		return QImage();
+	}
+	const auto region = (QSizeF(size) * kPreviewPatternPixels).toSize(
+		).boundedTo(original.size());
+	const auto ratio = style::DevicePixelRatio();
+	auto result = original.copy(QRect(
+		QPoint(
+			(original.width() - region.width()) / 2,
+			(original.height() - region.height()) / 2),
+		region)).scaled(
+			size * ratio,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation);
+	result.setDevicePixelRatio(ratio);
+	return result;
+}
+
+// Pastel gradients made vivid for the doodles on black, like the colors
+// of Telegram's dark patterns.
+[[nodiscard]] std::vector<QColor> NightPatternColors(
+		const std::vector<QColor> &colors) {
+	auto result = std::vector<QColor>();
+	for (const auto &color : colors) {
+		result.push_back(QColor::fromHslF(
+			std::max(color.hslHueF(), 0.f),
+			std::max(color.hslSaturationF(), kNightPatternSaturation),
+			kNightPatternLightness));
+	}
+	return result;
+}
+
 void PaintPattern(
 		QPainter &p,
 		QSize size,
-		const std::vector<QColor> &colors) {
+		const std::vector<QColor> &colors,
+		const QImage &mask) {
 	const auto ratio = style::DevicePixelRatio();
 	const auto rect = QRect(QPoint(), size);
+	const auto night = IsNightMode() && !mask.isNull();
 	const auto gradient = Images::GenerateGradient(
 		QSize(kGradientSide, kGradientSide),
-		colors);
-	const auto mask = PatternMask(size);
+		night ? NightPatternColors(colors) : colors);
 	auto hq = PainterHighQualityEnabler(p);
-	if (!IsNightMode() || mask.isNull()) {
+	if (!night) {
 		p.drawImage(rect, gradient);
 		if (!mask.isNull()) {
 			p.setCompositionMode(QPainter::CompositionMode_SoftLight);
@@ -156,6 +205,34 @@ void PaintCover(QPainter &p, QSize size, const QImage &image) {
 				(size.height() - drawn.height()) / 2.),
 			drawn),
 		image);
+}
+
+[[nodiscard]] QImage Prepare(
+		const Wallpaper &wallpaper,
+		QSize size,
+		bool preview) {
+	const auto ratio = style::DevicePixelRatio();
+	auto result = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(ratio);
+	auto p = QPainter(&result);
+	const auto image = (wallpaper.type == Wallpaper::Type::Image)
+		? LoadImage(wallpaper.path)
+		: QImage();
+	if (wallpaper.type == Wallpaper::Type::Pattern) {
+		PaintPattern(
+			p,
+			size,
+			wallpaper.colors,
+			preview ? PreviewMask(size) : PatternMask(size));
+	} else if (wallpaper.type == Wallpaper::Type::Color) {
+		p.fillRect(QRect(QPoint(), size), wallpaper.colors.front());
+	} else if (!image.isNull()) {
+		PaintCover(p, size, image);
+	} else {
+		auto hq = PainterHighQualityEnabler(p);
+		p.drawImage(QRect(QPoint(), size), ChatBackground());
+	}
+	return result;
 }
 
 } // namespace
@@ -243,7 +320,7 @@ void SetChatWallpaper(
 	if (was.type == Wallpaper::Type::Image) {
 		QFile::remove(Core::WorkingDir() + was.path);
 	}
-	Changes().fire_copy(conversationId);
+	NotifyChatWallpaperChanged(conversationId);
 }
 
 rpl::producer<QString> ChatWallpaperChanges() {
@@ -280,24 +357,51 @@ std::optional<Wallpaper> ImportWallpaper(const QString &path) {
 }
 
 QImage PrepareWallpaper(const Wallpaper &wallpaper, QSize size) {
-	const auto ratio = style::DevicePixelRatio();
-	auto result = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
-	result.setDevicePixelRatio(ratio);
-	auto p = QPainter(&result);
-	const auto image = (wallpaper.type == Wallpaper::Type::Image)
-		? LoadImage(wallpaper.path)
-		: QImage();
-	if (wallpaper.type == Wallpaper::Type::Pattern) {
-		PaintPattern(p, size, wallpaper.colors);
-	} else if (wallpaper.type == Wallpaper::Type::Color) {
-		p.fillRect(QRect(QPoint(), size), wallpaper.colors.front());
-	} else if (!image.isNull()) {
-		PaintCover(p, size, image);
-	} else {
-		auto hq = PainterHighQualityEnabler(p);
-		p.drawImage(QRect(QPoint(), size), ChatBackground());
+	return Prepare(wallpaper, size, false);
+}
+
+QImage PrepareWallpaperPreview(const Wallpaper &wallpaper, QSize size) {
+	return Prepare(wallpaper, size, true);
+}
+
+std::optional<QColor> WallpaperServiceBg(const Wallpaper &wallpaper) {
+	auto average = QColor();
+	switch (wallpaper.type) {
+	case Wallpaper::Type::Default: return std::nullopt;
+	case Wallpaper::Type::Pattern:
+	case Wallpaper::Type::Color: {
+		auto red = 0, green = 0, blue = 0;
+		for (const auto &color : wallpaper.colors) {
+			red += color.red();
+			green += color.green();
+			blue += color.blue();
+		}
+		const auto count = int(wallpaper.colors.size());
+		average = QColor(red / count, green / count, blue / count);
+	} break;
+	case Wallpaper::Type::Image: {
+		const auto image = LoadImage(wallpaper.path);
+		if (image.isNull()) {
+			return std::nullopt;
+		}
+		average = image.scaled(
+			1,
+			1,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation).pixelColor(0, 0);
+	} break;
 	}
-	return result;
+	// Mirrors ThemeAdjustedColor in tdesktop's ui/chat/chat_theme.cpp.
+	const auto original = st::msgServiceBg->c;
+	return QColor::fromHslF(
+		std::max(average.hslHueF(), 0.f),
+		average.hslSaturationF(),
+		original.lightnessF(),
+		original.alphaF());
+}
+
+void NotifyChatWallpaperChanged(const QString &conversationId) {
+	Changes().fire_copy(conversationId);
 }
 
 } // namespace Window::Theme

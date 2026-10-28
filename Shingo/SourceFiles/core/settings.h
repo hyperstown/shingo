@@ -42,6 +42,10 @@ void SetChatWallpaperSetting(
 	const QString &conversationId,
 	const QString &wallpaper);
 
+// The emoji of a chat's theme, empty for none.
+[[nodiscard]] QString ChatThemeSetting(const QString &conversationId);
+void SetChatThemeSetting(const QString &conversationId, const QString &emoji);
+
 // Fires whenever one of the settings above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 

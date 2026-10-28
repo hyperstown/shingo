@@ -31,8 +31,9 @@ struct Wallpaper {
 void SetChatWallpaper(
 	const QString &conversationId,
 	const Wallpaper &wallpaper);
-// The chats whose wallpaper changed.
+// The chats whose wallpaper or theme changed.
 [[nodiscard]] rpl::producer<QString> ChatWallpaperChanges();
+void NotifyChatWallpaperChanged(const QString &conversationId);
 
 // Keeps a copy of a picture for wallpapers, null if it can't be read.
 [[nodiscard]] std::optional<Wallpaper> ImportWallpaper(const QString &path);
@@ -40,6 +41,17 @@ void SetChatWallpaper(
 // The wallpaper drawn to fill `size`, at the screen's pixel ratio, for
 // the current day or night mode.
 [[nodiscard]] QImage PrepareWallpaper(
+	const Wallpaper &wallpaper,
+	QSize size);
+// The background of dates and notices over a wallpaper, like Telegram's:
+// the palette's, in the wallpaper's average hue. Empty for the theme's
+// own background, which the palette is made for.
+[[nodiscard]] std::optional<QColor> WallpaperServiceBg(
+	const Wallpaper &wallpaper);
+
+// The same for a small preview: the pattern as big as in a chat,
+// cropped, like Telegram's previews of themes.
+[[nodiscard]] QImage PrepareWallpaperPreview(
 	const Wallpaper &wallpaper,
 	QSize size);
 

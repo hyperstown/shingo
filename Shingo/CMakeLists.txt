@@ -56,6 +56,8 @@ PRIVATE
     dialogs/dialogs_widget.h
     export/export_box.cpp
     export/export_box.h
+    history/history_choose_theme.cpp
+    history/history_choose_theme.h
     history/history_forward_box.cpp
     history/history_forward_box.h
     history/history_list.cpp
@@ -88,6 +90,8 @@ PRIVATE
     ui/format.h
     ui/logo.cpp
     ui/logo.h
+    ui/masked_image.cpp
+    ui/masked_image.h
     ui/mute_menu.cpp
     ui/mute_menu.h
     ui/timer_menu.cpp
@@ -106,6 +110,8 @@ PRIVATE
     window/window_notifications.h
     window/window_settings_box.cpp
     window/window_settings_box.h
+    window/window_chat_theme.cpp
+    window/window_chat_theme.h
     window/window_theme.cpp
     window/window_theme.h
     window/window_tray.cpp

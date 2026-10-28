@@ -27,9 +27,19 @@ void Set(const QString &key, bool value) {
 }
 
 // Group ids have characters QSettings keys can't, so the keys are hex.
-[[nodiscard]] QString WallpaperKey(const QString &conversationId) {
-	return u"wallpapers/"_q + QString::fromLatin1(
+[[nodiscard]] QString ChatKey(
+		const QString &group,
+		const QString &conversationId) {
+	return group + '/' + QString::fromLatin1(
 		conversationId.toUtf8().toHex());
+}
+
+[[nodiscard]] QString WallpaperKey(const QString &conversationId) {
+	return ChatKey(u"wallpapers"_q, conversationId);
+}
+
+[[nodiscard]] QString ThemeKey(const QString &conversationId) {
+	return ChatKey(u"themes"_q, conversationId);
 }
 
 } // namespace
@@ -141,6 +151,22 @@ void SetChatWallpaperSetting(
 		settings.remove(WallpaperKey(conversationId));
 	} else {
 		settings.setValue(WallpaperKey(conversationId), wallpaper);
+	}
+	Changes().fire({});
+}
+
+QString ChatThemeSetting(const QString &conversationId) {
+	return Settings().value(ThemeKey(conversationId)).toString();
+}
+
+void SetChatThemeSetting(
+		const QString &conversationId,
+		const QString &emoji) {
+	auto settings = Settings();
+	if (emoji.isEmpty()) {
+		settings.remove(ThemeKey(conversationId));
+	} else {
+		settings.setValue(ThemeKey(conversationId), emoji);
 	}
 	Changes().fire({});
 }

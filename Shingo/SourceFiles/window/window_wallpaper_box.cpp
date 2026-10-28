@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_wallpaper_box.h"
 
+#include "window/window_chat_theme.h"
 #include "window/window_wallpaper.h"
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
@@ -21,13 +22,15 @@ using Theme::Wallpaper;
 
 constexpr auto kTilesInRow = 3;
 
-// The wallpapers as tiles, three in a row, the chat's one checked.
+// The wallpapers as tiles, three in a row, the chat's one checked. The
+// default one looks like `base`, the theme's background.
 class Grid final : public Ui::RpWidget {
 public:
 	Grid(
 		QWidget *parent,
 		std::vector<Wallpaper> wallpapers,
 		Wallpaper current,
+		Wallpaper base,
 		Fn<void(Wallpaper)> chosen);
 
 protected:
@@ -45,6 +48,7 @@ private:
 
 	const std::vector<Wallpaper> _wallpapers;
 	const Wallpaper _current;
+	const Wallpaper _base;
 	const Fn<void(Wallpaper)> _chosen;
 	std::vector<QImage> _thumbnails;
 	int _over = -1;
@@ -56,10 +60,12 @@ Grid::Grid(
 	QWidget *parent,
 	std::vector<Wallpaper> wallpapers,
 	Wallpaper current,
+	Wallpaper base,
 	Fn<void(Wallpaper)> chosen)
 : RpWidget(parent)
 , _wallpapers(std::move(wallpapers))
 , _current(std::move(current))
+, _base(std::move(base))
 , _chosen(std::move(chosen))
 , _thumbnails(_wallpapers.size()) {
 	setMouseTracking(true);
@@ -109,7 +115,12 @@ void Grid::paintEvent(QPaintEvent *e) {
 		}
 		auto &thumbnail = _thumbnails[i];
 		if (thumbnail.isNull()) {
-			thumbnail = Theme::PrepareWallpaper(_wallpapers[i], tile.size());
+			const auto &wallpaper = _wallpapers[i];
+			thumbnail = Theme::PrepareWallpaperPreview(
+				(wallpaper.type == Wallpaper::Type::Default
+					? _base
+					: wallpaper),
+				tile.size());
 		}
 		p.drawImage(tile.topLeft(), thumbnail);
 		if (_wallpapers[i] == _current) {
@@ -205,8 +216,15 @@ void WallpaperBox(
 	});
 	box->addSkip(st::wallpaperFileSkip);
 	box->addRow(object_ptr<Ui::BoxContentDivider>(box), style::margins());
+	const auto theme = Theme::FindChatTheme(
+		Theme::ChatThemeEmoji(conversationId));
 	box->addRow(
-		object_ptr<Grid>(box, std::move(wallpapers), current, chosen),
+		object_ptr<Grid>(
+			box,
+			std::move(wallpapers),
+			current,
+			theme ? theme->background() : Wallpaper(),
+			chosen),
 		style::margins());
 
 	box->addButton(rpl::single(u"Close"_q), [=] {

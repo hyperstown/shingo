@@ -24,6 +24,7 @@ class ScrollArea;
 
 namespace History {
 
+class ChooseTheme;
 class ListWidget;
 
 // The right column: one conversation with its composer.
@@ -61,6 +62,10 @@ protected:
 private:
 	void setupTopBar();
 	void showMenu();
+	void showChooseTheme();
+	void hideChooseTheme();
+	// Bubbles and wallpaper from the chat's theme, or the one being tried.
+	void refreshTheme();
 	void confirmClearHistory();
 	void confirmDeleteChat();
 	void createList();
@@ -119,6 +124,8 @@ private:
 	std::vector<QString> _approvedSafety;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::unique_qptr<ChooseTheme> _chooseTheme;
+	std::optional<QString> _themePreview;
 	Window::Theme::Wallpaper _wallpaper;
 	QImage _background; // The wallpaper as big as it was last drawn.
 	base::Timer _backgroundTimer;

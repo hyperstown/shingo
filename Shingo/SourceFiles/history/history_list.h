@@ -4,9 +4,11 @@
 #include "base/unique_qptr.h"
 #include "base/weak_ptr.h"
 #include "data/data_types.h"
+#include "window/window_chat_theme.h"
 #include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 #include "ui/text/text.h"
+#include "styles/style_basic.h"
 
 namespace Data {
 class Session;
@@ -27,6 +29,11 @@ public:
 		const QString &conversationId);
 
 	void setVisibleTopBottom(int top, int bottom);
+	// Our bubbles in the chat's theme, or the palette's without one.
+	void setBubbleColors(
+		std::optional<Window::Theme::BubbleColors> colors);
+	// Dates and notices over a wallpaper of the chat's own.
+	void setServiceBg(std::optional<QColor> color);
 
 	// Fired with the added height when older messages were inserted above,
 	// so the scroll can keep the visible messages in place.
@@ -144,7 +151,7 @@ private:
 		QPainter &p,
 		QRect circle,
 		const Data::Attachment &attachment,
-		const style::color &fg) const;
+		QColor fg) const;
 	void paintDate(Painter &p, const Element &element) const;
 	void paintStatus(
 		QPainter &p,
@@ -153,6 +160,14 @@ private:
 		int top,
 		bool inverted) const;
 
+	using BubbleColors = Window::Theme::BubbleColors;
+	// Our bubbles' color: the theme's, or the palette's `fallback`.
+	[[nodiscard]] QColor outColor(
+		const style::color &fallback,
+		QColor BubbleColors::*field) const;
+	// The themed fill where it reaches `y`.
+	[[nodiscard]] QColor themedBubbleColorAt(int y) const;
+
 	const not_null<Data::Session*> _session;
 	const QString _conversationId;
 	const Fn<void()> _repaint;
@@ -160,6 +175,11 @@ private:
 	bool _loading = false;
 	bool _loadedAll = false;
 	int _visibleTop = 0;
+	int _visibleBottom = 0;
+	std::optional<BubbleColors> _bubbleColors;
+	std::optional<QColor> _serviceBg;
+	style::owned_color _linkColor = style::owned_color(QColor());
+	style::TextPalette _themedPalette;
 
 	// A photo or sticker as shown, and what it was made for.
 	struct Prepared {

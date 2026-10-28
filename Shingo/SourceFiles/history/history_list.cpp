@@ -9,6 +9,7 @@
 #include "ui/blurhash.h"
 #include "ui/emoji_config.h"
 #include "ui/format.h"
+#include "ui/masked_image.h"
 #include "ui/painter.h"
 #include "ui/userpic.h"
 #include "ui/basic_click_handlers.h"
@@ -194,26 +195,6 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 		: BubblePath(bubble, nearTop, large, large, nearBottom);
 }
 
-// Cuts `image` to `shape` with smooth edges, which a clip path doesn't
-// give.
-[[nodiscard]] QImage Masked(QImage image, const QPainterPath &shape) {
-	auto mask = QImage(image.size(), QImage::Format_ARGB32_Premultiplied);
-	mask.setDevicePixelRatio(image.devicePixelRatio());
-	mask.fill(Qt::transparent);
-	{
-		auto p = QPainter(&mask);
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(Qt::white);
-		p.drawPath(shape);
-	}
-	auto p = QPainter(&image);
-	p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-	p.drawImage(0, 0, mask);
-	p.end();
-	return image;
-}
-
 // A photo or sticker the size it's shown, made once: scaling the image
 // averages all of its pixels, unlike painting it smaller. Photos fill
 // `size` and take `shape`, stickers fit inside it.
@@ -237,7 +218,7 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 			scaled);
 	}
 	result.setDevicePixelRatio(ratio);
-	return shape ? Masked(std::move(result), *shape) : result;
+	return shape ? Ui::MaskedImage(std::move(result), *shape) : result;
 }
 
 void PaintSendingClock(QPainter &p, QRect rect, QColor color) {
@@ -805,10 +786,50 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 }
 
 void ListWidget::setVisibleTopBottom(int top, int bottom) {
+	const auto moved = (_visibleTop != top) || (_visibleBottom != bottom);
 	_visibleTop = top;
+	_visibleBottom = bottom;
+	// Themed bubbles take their color from where they are in view.
+	if (moved && _bubbleColors) {
+		update();
+	}
 	if (top < st::historyLoadMoreThreshold) {
 		loadOlder();
 	}
+}
+
+void ListWidget::setBubbleColors(std::optional<BubbleColors> colors) {
+	_bubbleColors = std::move(colors);
+	if (_bubbleColors) {
+		_linkColor.update(_bubbleColors->link);
+		_themedPalette = st::historyTextOutPalette;
+		_themedPalette.linkFg = _linkColor.color();
+		_themedPalette.monoFg = _linkColor.color();
+		_themedPalette.selectLinkFg = _linkColor.color();
+	}
+	update();
+}
+
+void ListWidget::setServiceBg(std::optional<QColor> color) {
+	if (_serviceBg != color) {
+		_serviceBg = color;
+		update();
+	}
+}
+
+QColor ListWidget::outColor(
+		const style::color &fallback,
+		QColor BubbleColors::*field) const {
+	return _bubbleColors ? (*_bubbleColors).*field : fallback->c;
+}
+
+QColor ListWidget::themedBubbleColorAt(int y) const {
+	const auto range = std::max(_visibleBottom - _visibleTop, 1);
+	const auto progress = std::clamp(
+		(y - _visibleTop) / float64(range),
+		0.,
+		1.);
+	return anim::color(_bubbleColors->top, _bubbleColors->bottom, progress);
 }
 
 void ListWidget::loadOlder() {
@@ -1208,7 +1229,7 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 		auto hq = PainterHighQualityEnabler(p);
 		const auto radius = std::min(st::msgServiceRadius, pill.height() / 2);
 		p.setPen(Qt::NoPen);
-		p.setBrush(st::msgServiceBg);
+		p.setBrush(_serviceBg.value_or(st::msgServiceBg->c));
 		p.drawRoundedRect(pill, radius, radius);
 	}
 	p.setFont(font);
@@ -1227,7 +1248,7 @@ void ListWidget::paintService(Painter &p, const Element &element) const {
 			st::msgServiceRadius,
 			st::msgServiceFont->height / 2 + st::msgServicePadding.top());
 		p.setPen(Qt::NoPen);
-		p.setBrush(st::msgServiceBg);
+		p.setBrush(_serviceBg.value_or(st::msgServiceBg->c));
 		p.drawRoundedRect(pill, radius, radius);
 	}
 	const auto &padding = st::msgServicePadding;
@@ -1260,18 +1281,44 @@ void ListWidget::paintBubble(QPainter &p, const Element &element) const {
 		? (bubble.x() + bubble.width())
 		: (bubble.x() - tailIcon.width());
 	const auto tailTop = bubble.y() + bubble.height() - tailIcon.height();
+	const auto themed = outgoing && _bubbleColors;
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(outgoing ? st::msgOutShadow : st::msgInShadow);
+		p.setBrush(themed
+			? _bubbleColors->shadow
+			: (outgoing ? st::msgOutShadow : st::msgInShadow)->c);
 		p.drawPath(path.translated(0, st::msgShadow));
-		if (tail) {
+		if (tail && themed) {
+			tailShadow.paint(
+				p,
+				tailLeft,
+				tailTop + st::msgShadow,
+				width(),
+				_bubbleColors->shadow);
+		} else if (tail) {
 			tailShadow.paint(p, tailLeft, tailTop + st::msgShadow, width());
 		}
-		p.setBrush(outgoing ? st::msgOutBg : st::msgInBg);
+		if (themed) {
+			auto gradient = QLinearGradient(
+				QPointF(0, _visibleTop),
+				QPointF(0, std::max(_visibleBottom, _visibleTop + 1)));
+			gradient.setColorAt(0., _bubbleColors->top);
+			gradient.setColorAt(1., _bubbleColors->bottom);
+			p.setBrush(gradient);
+		} else {
+			p.setBrush(outgoing ? st::msgOutBg : st::msgInBg);
+		}
 		p.drawPath(path);
 	}
-	if (tail) {
+	if (tail && themed) {
+		tailIcon.paint(
+			p,
+			tailLeft,
+			tailTop,
+			width(),
+			themedBubbleColorAt(tailTop + tailIcon.height() / 2));
+	} else if (tail) {
 		tailIcon.paint(p, tailLeft, tailTop, width());
 	}
 }
@@ -1295,7 +1342,7 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 	const auto rect = element.quoteRect.translated(element.bubble.topLeft());
 	const auto outgoing = element.data.outgoing;
 	const auto color = outgoing
-		? st::msgOutReplyBarColor->c
+		? outColor(st::msgOutReplyBarColor, &BubbleColors::name)
 		: Ui::PeerNameColor(quote.author)->c;
 	auto background = color;
 	background.setAlphaF(st::historyQuoteBgOpacity);
@@ -1334,15 +1381,21 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 		? u"You"_q
 		: _session->name(quote.author);
 	p.setFont(st::msgNameFont);
-	p.setPen(outgoing ? st::msgOutServiceFg->c : color);
+	p.setPen(outgoing
+		? outColor(st::msgOutServiceFg, &BubbleColors::name)
+		: color);
 	p.drawText(
 		QRect(left, rect.y() + padding.top(), available, st::msgNameFont->height),
 		Qt::AlignLeft | Qt::AlignTop,
 		st::msgNameFont->elided(name, available));
 	p.setFont(st::normalFont);
 	p.setPen(quote.text.isEmpty()
-		? (outgoing ? st::msgOutDateFg : st::msgInDateFg)
-		: (outgoing ? st::historyTextOutFg : st::historyTextInFg));
+		? (outgoing
+			? outColor(st::msgOutDateFg, &BubbleColors::date)
+			: st::msgInDateFg->c)
+		: (outgoing
+			? outColor(st::historyTextOutFg, &BubbleColors::text)
+			: st::historyTextInFg->c));
 	p.drawText(
 		QRect(
 			left,
@@ -1363,7 +1416,9 @@ void ListWidget::paintReactions(QPainter &p, const Element &element) const {
 		const auto &reaction = reactions[i];
 		const auto rect = element.reactionRects[i].translated(
 			element.bubble.topLeft());
-		auto background = (outgoing ? st::msgFileOutBg : st::msgFileInBg)->c;
+		auto background = outgoing
+			? outColor(st::msgFileOutBg, &BubbleColors::fileBg)
+			: st::msgFileInBg->c;
 		if (!reaction.chosen) {
 			background.setAlphaF(st::historyReactionBgOpacity);
 		}
@@ -1380,8 +1435,12 @@ void ListWidget::paintReactions(QPainter &p, const Element &element) const {
 		const auto &font = st::historyReactionFont;
 		p.setFont(font);
 		p.setPen(reaction.chosen
-			? (outgoing ? st::historyFileOutIconFg : st::historyFileInIconFg)
-			: (outgoing ? st::msgOutServiceFg : st::msgInServiceFg));
+			? (outgoing
+				? outColor(st::historyFileOutIconFg, &BubbleColors::fileFg)
+				: st::historyFileInIconFg->c)
+			: (outgoing
+				? outColor(st::msgOutServiceFg, &BubbleColors::name)
+				: st::msgInServiceFg->c));
 		const auto left = rect.x()
 			+ padding.left()
 			+ size / ratio
@@ -1453,8 +1512,12 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	}
 	if (!element.text.isEmpty()) {
 		p.setPen(element.data.deleted
-			? (outgoing ? st::msgOutDateFg : st::msgInDateFg)
-			: (outgoing ? st::historyTextOutFg : st::historyTextInFg));
+			? (outgoing
+				? outColor(st::msgOutDateFg, &BubbleColors::date)
+				: st::msgInDateFg->c)
+			: (outgoing
+				? outColor(st::historyTextOutFg, &BubbleColors::text)
+				: st::historyTextInFg->c));
 		const auto left = bubble.x() + padding.left();
 		element.text.draw(p, {
 			.position = { left, bubble.y() + element.textTop },
@@ -1462,9 +1525,11 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 			.availableWidth = bubble.width()
 				- padding.left()
 				- padding.right(),
-			.palette = (outgoing
-				? &st::historyTextOutPalette
-				: &st::historyTextInPalette),
+			.palette = (!outgoing
+				? &st::historyTextInPalette
+				: _bubbleColors
+				? &_themedPalette
+				: &st::historyTextOutPalette),
 			.spoiler = Ui::Text::DefaultSpoilerCache(),
 			.now = crl::now(),
 			.paused = !window()->isActiveWindow(),
@@ -1551,7 +1616,7 @@ void ListWidget::paintVisual(
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::msgDateImgBg);
 		p.drawEllipse(circle);
-		paintProgress(p, circle, media.data, st::historyFileThumbIconFg);
+		paintProgress(p, circle, media.data, st::historyFileThumbIconFg->c);
 	}
 }
 
@@ -1572,12 +1637,14 @@ void ListWidget::paintFile(
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(outgoing ? st::msgFileOutBg : st::msgFileInBg);
+		p.setBrush(outgoing
+			? outColor(st::msgFileOutBg, &BubbleColors::fileBg)
+			: st::msgFileInBg->c);
 		p.drawEllipse(circle);
 	}
-	const auto &iconFg = outgoing
-		? st::historyFileOutIconFg
-		: st::historyFileInIconFg;
+	const auto iconFg = outgoing
+		? outColor(st::historyFileOutIconFg, &BubbleColors::fileFg)
+		: st::historyFileInIconFg->c;
 	if (media.data.state == State::Ready) {
 		const auto playable = (media.data.kind == Kind::Video)
 			|| (media.data.kind == Kind::Gif)
@@ -1586,7 +1653,7 @@ void ListWidget::paintFile(
 		const auto &icon = playable
 			? st::historyFilePlay
 			: st::historyFileDocument;
-		icon.paintInCenter(p, circle, iconFg->c);
+		icon.paintInCenter(p, circle, iconFg);
 	} else {
 		paintProgress(p, circle, media.data, iconFg);
 	}
@@ -1597,14 +1664,18 @@ void ListWidget::paintFile(
 		- layout.padding.right()
 		- left;
 	p.setFont(st::semiboldFont);
-	p.setPen(outgoing ? st::historyFileNameOutFg : st::historyFileNameInFg);
+	p.setPen(outgoing
+		? outColor(st::historyFileNameOutFg, &BubbleColors::text)
+		: st::historyFileNameInFg->c);
 	p.drawTextLeft(
 		left,
 		rect.y() + layout.nameTop,
 		width(),
 		st::semiboldFont->elided(FileTitle(media.data), available));
 	p.setFont(st::normalFont);
-	p.setPen(outgoing ? st::msgOutDateFg : st::msgInDateFg);
+	p.setPen(outgoing
+		? outColor(st::msgOutDateFg, &BubbleColors::date)
+		: st::msgInDateFg->c);
 	p.drawTextLeft(
 		left,
 		rect.y() + layout.statusTop,
@@ -1616,14 +1687,14 @@ void ListWidget::paintProgress(
 		QPainter &p,
 		QRect circle,
 		const Data::Attachment &attachment,
-		const style::color &fg) const {
+		QColor fg) const {
 	if (!attachment.loading()) {
-		st::historyFileDownload.paintInCenter(p, circle, fg->c);
+		st::historyFileDownload.paintInCenter(p, circle, fg);
 		return;
 	}
-	st::historyFileCancel.paintInCenter(p, circle, fg->c);
+	st::historyFileCancel.paintInCenter(p, circle, fg);
 	auto hq = PainterHighQualityEnabler(p);
-	auto pen = QPen(fg->c);
+	auto pen = QPen(fg);
 	pen.setWidth(st::msgFileRadialLine);
 	pen.setCapStyle(Qt::RoundCap);
 	p.setPen(pen);
@@ -1684,7 +1755,9 @@ void ListWidget::paintDate(Painter &p, const Element &element) const {
 		right -= StatusWidth();
 	}
 	p.setFont(st::msgDateFont);
-	p.setPen(outgoing ? st::msgOutDateFg : st::msgInDateFg);
+	p.setPen(outgoing
+		? outColor(st::msgOutDateFg, &BubbleColors::date)
+		: st::msgInDateFg->c);
 	p.drawTextLeft(
 		right - st::msgDateFont->width(element.time),
 		dateTop,
@@ -1702,14 +1775,18 @@ void ListWidget::paintStatus(
 	const auto height = st::msgDateFont->height;
 	const auto &received = st::historyReceivedIcon;
 	const auto iconTop = top + (height - received.height()) / 2;
-	const auto dimmed = inverted ? st::msgDateImgFg->c : st::msgOutDateFg->c;
+	const auto dimmed = inverted
+		? st::msgDateImgFg->c
+		: outColor(st::msgOutDateFg, &BubbleColors::date);
 	switch (element.data.status) {
 	case Status::Sending: {
 		const auto size = st::msgSendingSize;
 		PaintSendingClock(
 			p,
 			QRect(right - size, top + (height - size) / 2, size, size),
-			inverted ? dimmed : st::historySendingOutIconFg->c);
+			inverted
+				? dimmed
+				: outColor(st::historySendingOutIconFg, &BubbleColors::date));
 	} break;
 	case Status::Failed: {
 		const auto size = st::msgSendingSize;
@@ -1731,6 +1808,13 @@ void ListWidget::paintStatus(
 	case Status::Read:
 		if (inverted) {
 			received.paint(p, right - received.width(), iconTop, width(), dimmed);
+		} else if (_bubbleColors) {
+			received.paint(
+				p,
+				right - received.width(),
+				iconTop,
+				width(),
+				_bubbleColors->read);
 		} else {
 			received.paint(p, right - received.width(), iconTop, width());
 		}

@@ -6,11 +6,13 @@
 #include "data/data_text.h"
 #include "base/event_filter.h"
 #include "export/export_box.h"
+#include "history/history_choose_theme.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
 #include "info/info_safety_box.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
+#include "window/window_chat_theme.h"
 #include "window/window_theme.h"
 #include "window/window_wallpaper_box.h"
 #include "ui/layers/generic_box.h"
@@ -110,14 +112,14 @@ Widget::Widget(
 , _backgroundTimer([=] { refreshBackground(); }) {
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
+		refreshTheme();
 		refreshBackground();
 	}, lifetime());
 	Window::Theme::ChatWallpaperChanges(
 	) | rpl::filter([=](const QString &id) {
 		return (id == _id);
 	}) | rpl::on_next([=] {
-		_wallpaper = Window::Theme::ChatWallpaper(_id);
-		refreshBackground();
+		refreshTheme();
 	}, lifetime());
 
 	setupTopBar();
@@ -237,7 +239,7 @@ void Widget::showMenu() {
 	const auto session = _session;
 	const auto showBox = _showBox;
 	addAction(u"Set Wallpaper"_q, [=] {
-		showBox(Box(Window::WallpaperBox, id));
+		showChooseTheme();
 	}, &st::historyMenuIconWallpaper);
 	addAction(u"Export chat history"_q, [=] {
 		showBox(Box(Export::SettingsBox, session, id, [=] {
@@ -336,6 +338,76 @@ void Widget::confirmDeleteChat() {
 			box->closeBox();
 		});
 	}));
+}
+
+void Widget::showChooseTheme() {
+	if (_chooseTheme || _id.isEmpty()) {
+		return;
+	}
+	_chooseTheme = base::make_unique_q<ChooseTheme>(
+		this,
+		Window::Theme::ChatThemeEmoji(_id));
+	const auto raw = _chooseTheme.get();
+	// The panel can't go away while it tells us something.
+	const auto hideLater = [=] {
+		crl::on_main(this, [=] { hideChooseTheme(); });
+	};
+	raw->chosen(
+	) | rpl::on_next([=](const QString &emoji) {
+		_themePreview = emoji;
+		refreshTheme();
+	}, raw->lifetime());
+	raw->applyRequests(
+	) | rpl::on_next([=](const QString &emoji) {
+		// The theme brings its own wallpaper.
+		Window::Theme::SetChatWallpaper(_id, {});
+		Window::Theme::SetChatThemeEmoji(_id, emoji);
+		hideLater();
+	}, raw->lifetime());
+	raw->wallpaperRequests(
+	) | rpl::on_next([=] {
+		hideLater();
+		_showBox(Box(Window::WallpaperBox, _id));
+	}, raw->lifetime());
+	raw->closeRequests(
+	) | rpl::on_next(hideLater, raw->lifetime());
+	raw->show();
+	raw->setFocus();
+	updateGeometry();
+}
+
+void Widget::hideChooseTheme() {
+	if (!_chooseTheme) {
+		return;
+	}
+	_chooseTheme = nullptr;
+	_themePreview = std::nullopt;
+	refreshTheme();
+	updateGeometry();
+}
+
+void Widget::refreshTheme() {
+	using namespace Window::Theme;
+	const auto emoji = _themePreview.value_or(ChatThemeEmoji(_id));
+	const auto theme = FindChatTheme(emoji);
+	if (_list) {
+		_list->setBubbleColors(theme
+			? std::make_optional(OutgoingBubbleColors(*theme))
+			: std::nullopt);
+	}
+	// A theme being tried shows with its own wallpaper.
+	auto wallpaper = !_themePreview
+		? ChatBackgroundFor(_id)
+		: theme
+		? theme->background()
+		: ChatWallpaper(_id);
+	if (wallpaper != _wallpaper) {
+		_wallpaper = std::move(wallpaper);
+		refreshBackground();
+	}
+	if (_list) {
+		_list->setServiceBg(WallpaperServiceBg(_wallpaper));
+	}
 }
 
 void Widget::setupComposer() {
@@ -738,13 +810,9 @@ void Widget::setInfoShown(bool shown) {
 void Widget::showConversation(const QString &id) {
 	cancelEditing();
 	cancelReplying();
+	hideChooseTheme();
 	_id = id;
 	setSearchInChat(_searchInChat);
-	auto wallpaper = Window::Theme::ChatWallpaper(_id);
-	if (wallpaper != _wallpaper) {
-		_wallpaper = std::move(wallpaper);
-		refreshBackground();
-	}
 	const auto shown = !_id.isEmpty();
 	_topBar->setVisible(shown);
 	_scroll->setVisible(shown);
@@ -752,6 +820,7 @@ void Widget::showConversation(const QString &id) {
 	_list = nullptr;
 	if (!shown) {
 		_scroll->setOwnedWidget(object_ptr<Ui::RpWidget>(_scroll.get()));
+		refreshTheme();
 		update();
 		return;
 	}
@@ -814,6 +883,7 @@ void Widget::createList() {
 		const auto top = _scroll->scrollTop();
 		_list->setVisibleTopBottom(top, top + _scroll->height());
 	}, _list->lifetime());
+	refreshTheme();
 }
 
 void Widget::updateTitle() {
@@ -951,12 +1021,20 @@ void Widget::updateGeometry() {
 	_editBar->setGeometry(0, height() - composer - edit, width(), edit);
 	_editCancel->moveToRight(0, 0);
 
+	// The theme panel covers the composer while it's open.
+	auto bottom = composer + edit;
+	if (const auto panel = _chooseTheme.get()) {
+		panel->resizeToWidth(width());
+		panel->moveToLeft(0, height() - panel->height());
+		panel->raise();
+		bottom = panel->height();
+	}
 	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
 	_scroll->setGeometry(
 		0,
 		barHeight,
 		width(),
-		height() - barHeight - composer - edit);
+		height() - barHeight - bottom);
 	if (_list) {
 		_list->resizeToWidth(width());
 		if (wasAtBottom) {
