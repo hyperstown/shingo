@@ -45,6 +45,7 @@ private:
 	struct Page {
 		QString conversationId;
 		std::optional<Data::MediaKind> media;
+		bool commonGroups = false;
 	};
 
 	void push(Page page);

@@ -153,11 +153,16 @@ namespace {
 			.admin = member[u"admin"_q].toBool(),
 		});
 	}
+	auto commonGroups = std::vector<QString>();
+	for (const auto &item : map[u"common_groups"_q].toArray()) {
+		commonGroups.push_back(item.toString());
+	}
 	return {
 		.conversationId = map[u"conversation_id"_q].toString(),
 		.about = map[u"about"_q].toString(),
 		.description = map[u"description"_q].toString(),
 		.members = std::move(members),
+		.commonGroups = std::move(commonGroups),
 		.photos = int(map[u"photos"_q].toInteger()),
 		.videos = int(map[u"videos"_q].toInteger()),
 		.files = int(map[u"files"_q].toInteger()),

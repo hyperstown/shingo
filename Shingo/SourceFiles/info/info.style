@@ -138,6 +138,13 @@ infoMediaFileDocument: icon {{ "history_file_document", historyFileInIconFg }};
 infoMediaFileDownload: icon {{ "history_file_download", historyFileInIconFg }};
 infoMediaPadding: margins(0px, 6px, 0px, 6px);
 infoMediaEmptyTop: 40px;
+infoMediaEmpty: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	align: align(top);
+	minWidth: 100px;
+}
+infoCommonGroupsEmptyPadding: margins(20px, 40px, 20px, 40px);
+infoIconCommonGroups: icon {{ "info/info_common_groups", windowBoldFg }};
 
 infoSafetyNumberPadding: margins(24px, 8px, 24px, 12px);
 infoSafetyQrSize: 180px;

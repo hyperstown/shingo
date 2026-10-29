@@ -4,6 +4,7 @@
 #include "base/timer.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "info/info_peer_list.h"
 #include "info/info_safety_box.h"
 #include "ui/button_icon.h"
 #include "ui/format.h"
@@ -335,158 +336,6 @@ void LabeledRow::paintEvent(QPaintEvent *e) {
 }
 
 // The members of a group, each opening their profile.
-class MembersList final : public Ui::RpWidget {
-public:
-	MembersList(
-		QWidget *parent,
-		not_null<Data::Session*> session,
-		std::vector<Data::GroupMember> members);
-
-	[[nodiscard]] rpl::producer<QString> clicks() const;
-
-protected:
-	int resizeGetHeight(int newWidth) override;
-	void paintEvent(QPaintEvent *e) override;
-	void mouseMoveEvent(QMouseEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void mouseReleaseEvent(QMouseEvent *e) override;
-	void leaveEventHook(QEvent *e) override;
-
-private:
-	[[nodiscard]] int indexAt(QPoint position) const;
-	void select(int index);
-
-	const not_null<Data::Session*> _session;
-	const std::vector<Data::GroupMember> _members;
-	int _selected = -1;
-	int _pressed = -1;
-	rpl::event_stream<QString> _clicks;
-
-};
-
-MembersList::MembersList(
-	QWidget *parent,
-	not_null<Data::Session*> session,
-	std::vector<Data::GroupMember> members)
-: RpWidget(parent)
-, _session(session)
-, _members(std::move(members)) {
-	setMouseTracking(true);
-	_session->conversationsChanged(
-	) | rpl::on_next([=] {
-		update();
-	}, lifetime());
-}
-
-rpl::producer<QString> MembersList::clicks() const {
-	return _clicks.events();
-}
-
-int MembersList::resizeGetHeight(int newWidth) {
-	return int(_members.size()) * st::infoMemberHeight;
-}
-
-void MembersList::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
-	const auto height = st::infoMemberHeight;
-	const auto from = std::max(e->rect().top() / height, 0);
-	const auto till = std::min(
-		e->rect().bottom() / height + 1,
-		int(_members.size()));
-	for (auto i = from; i < till; ++i) {
-		const auto &member = _members[i];
-		const auto top = i * height;
-		const auto self = _session->isSelf(member.id);
-		if (i == _selected && !self) {
-			p.fillRect(0, top, width(), height, st::windowBgOver);
-		}
-		const auto name = self
-			? u"You"_q
-			: _session->name(member.id);
-		const auto size = st::infoMemberPhotoSize;
-		Ui::PaintUserpic(
-			p,
-			QRect(st::infoMemberPhotoPosition + QPoint(0, top), QSize(size, size)),
-			_session->userpic(member.id, size),
-			member.id,
-			self ? _session->service()->selfProfile().name : name);
-
-		const auto left = st::infoMemberNamePosition.x();
-		auto available = width() - left - st::infoMemberRight;
-		p.setFont(st::normalFont);
-		p.setPen(st::windowSubTextFg);
-		if (member.admin) {
-			const auto label = u"admin"_q;
-			p.drawTextRight(
-				st::infoMemberRight,
-				top + (height - st::normalFont->height) / 2,
-				width(),
-				label);
-			available -= st::normalFont->width(label) + st::normalFont->spacew;
-		}
-		const auto conversation = _session->conversation(member.id);
-		const auto status = (conversation
-			&& !conversation->phone.isEmpty()
-			&& conversation->phone != name)
-			? conversation->phone
-			: QString();
-		p.drawTextLeft(
-			left,
-			top + st::infoMemberStatusPosition.y(),
-			width(),
-			st::normalFont->elided(status, available));
-		const auto nameTop = status.isEmpty()
-			? (height - st::semiboldFont->height) / 2
-			: st::infoMemberNamePosition.y();
-		p.setFont(st::semiboldFont);
-		p.setPen(st::windowBoldFg);
-		p.drawTextLeft(
-			left,
-			top + nameTop,
-			width(),
-			st::semiboldFont->elided(name, std::max(available, 0)));
-	}
-}
-
-int MembersList::indexAt(QPoint position) const {
-	const auto index = position.y() / st::infoMemberHeight;
-	return (position.y() >= 0 && index < int(_members.size()))
-		? index
-		: -1;
-}
-
-void MembersList::select(int index) {
-	if (_selected == index) {
-		return;
-	}
-	_selected = index;
-	const auto clickable = (index >= 0)
-		&& !_session->isSelf(_members[index].id);
-	setCursor(clickable ? style::cur_pointer : style::cur_default);
-	update();
-}
-
-void MembersList::mouseMoveEvent(QMouseEvent *e) {
-	select(indexAt(e->pos()));
-}
-
-void MembersList::mousePressEvent(QMouseEvent *e) {
-	_pressed = (e->button() == Qt::LeftButton) ? indexAt(e->pos()) : -1;
-}
-
-void MembersList::mouseReleaseEvent(QMouseEvent *e) {
-	const auto pressed = std::exchange(_pressed, -1);
-	if (pressed >= 0
-		&& pressed == indexAt(e->pos())
-		&& !_session->isSelf(_members[pressed].id)) {
-		_clicks.fire_copy(_members[pressed].id);
-	}
-}
-
-void MembersList::leaveEventHook(QEvent *e) {
-	select(-1);
-}
-
 [[nodiscard]] object_ptr<Ui::RpWidget> MembersHeader(
 		not_null<QWidget*> parent,
 		int count) {
@@ -586,6 +435,10 @@ rpl::producer<QString> ProfileWidget::memberRequests() const {
 
 rpl::producer<QString> ProfileWidget::chatRequests() const {
 	return _chatRequests.events();
+}
+
+rpl::producer<> ProfileWidget::commonGroupsRequests() const {
+	return _commonGroupsRequests.events();
 }
 
 void ProfileWidget::setupCover(bool chatOpen) {
@@ -752,7 +605,8 @@ void ProfileWidget::addMedia() {
 			&st::infoIconMediaVoice,
 			Data::MediaKind::Voice),
 	};
-	if (ranges::none_of(rows, [](const auto &row) {
+	const auto common = int(_info.commonGroups.size());
+	if (!common && ranges::none_of(rows, [](const auto &row) {
 		return std::get<0>(row) > 0;
 	})) {
 		return;
@@ -777,6 +631,18 @@ void ProfileWidget::addMedia() {
 		Ui::AddButtonIcon(button, *icon);
 		button->setClickedCallback([=, kind = kind] {
 			_mediaRequests.fire_copy(kind);
+		});
+	}
+	if (common) {
+		const auto button = _sections->add(object_ptr<Ui::SettingsButton>(
+			_sections,
+			rpl::single((common == 1)
+				? u"1 group in common"_q
+				: u"%1 groups in common"_q.arg(common)),
+			st::infoMediaButton));
+		Ui::AddButtonIcon(button, st::infoIconCommonGroups);
+		button->setClickedCallback([=] {
+			_commonGroupsRequests.fire({});
 		});
 	}
 }
@@ -809,7 +675,7 @@ void ProfileWidget::addMembers() {
 	}
 	_sections->add(object_ptr<Ui::BoxContentDivider>(_sections));
 	_sections->add(MembersHeader(_sections, int(members.size())));
-	const auto list = _sections->add(object_ptr<MembersList>(
+	const auto list = _sections->add(object_ptr<PeerList>(
 		_sections,
 		_session,
 		std::move(members)));

@@ -89,12 +89,16 @@ PRIVATE
     history/history_voice_record.h
     history/history_widget.cpp
     history/history_widget.h
+    info/info_common_groups.cpp
+    info/info_common_groups.h
     info/info_media.cpp
     info/info_media.h
     info/info_my_profile.cpp
     info/info_my_profile.h
     info/info_panel.cpp
     info/info_panel.h
+    info/info_peer_list.cpp
+    info/info_peer_list.h
     info/info_profile.cpp
     info/info_profile.h
     info/info_safety_box.cpp

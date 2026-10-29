@@ -201,6 +201,8 @@ struct ConversationInfo {
 	QString about;
 	QString description;
 	std::vector<GroupMember> members;
+	// The groups we're in with this person, the most active first.
+	std::vector<QString> commonGroups;
 	int photos = 0;
 	int videos = 0;
 	int files = 0;

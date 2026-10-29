@@ -17,6 +17,8 @@ pub struct ConversationInfo {
     pub about: Option<String>,
     pub description: Option<String>,
     pub members: Vec<Member>,
+    /// The groups we're in with this person, the most active first.
+    pub common_groups: Vec<String>,
     pub photos: u32,
     pub videos: u32,
     pub files: u32,
@@ -108,11 +110,23 @@ impl Store {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
+        let mut statement = connection.prepare(
+            "SELECT g.id FROM groups g
+             JOIN group_members m ON m.group_id = g.id AND m.member = ?1
+             JOIN conversations c ON c.id = g.id
+             WHERE g.is_member = 1 AND ?1 != ?2
+             ORDER BY c.last_activity DESC",
+        )?;
+        let common_groups = statement
+            .query_map([id, self.local_aci().as_str()], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
         let mut info = ConversationInfo {
             conversation_id: id.to_owned(),
             about,
             description,
             members,
+            common_groups,
             photos: 0,
             videos: 0,
             files: 0,
@@ -181,6 +195,39 @@ mod tests {
             file: None,
             state: AttachmentState::Pending,
         }
+    }
+
+    #[test]
+    fn groups_in_common_are_ours_too() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_local_aci("us");
+        for (group, members, ours) in [
+            ("group:a", &["us", "them"][..], true),
+            ("group:b", &["us", "them"][..], false),
+            ("group:c", &["us", "other"][..], true),
+            ("group:d", &["us", "them"][..], true),
+        ] {
+            store.ensure_group(group, &[0; 32], 0).unwrap();
+            let connection = store.connection();
+            connection
+                .execute("UPDATE groups SET is_member = ?2 WHERE id = ?1", rusqlite::params![group, ours])
+                .unwrap();
+            for member in members {
+                connection
+                    .execute(
+                        "INSERT INTO group_members (group_id, member, admin) VALUES (?1, ?2, 0)",
+                        [group, member],
+                    )
+                    .unwrap();
+            }
+        }
+        store
+            .connection()
+            .execute("UPDATE conversations SET last_activity = 5 WHERE id = 'group:d'", [])
+            .unwrap();
+        let info = store.conversation_info("them").unwrap();
+        assert_eq!(info.common_groups, ["group:d", "group:a"]);
+        assert!(store.conversation_info("us").unwrap().common_groups.is_empty());
     }
 
     #[test]

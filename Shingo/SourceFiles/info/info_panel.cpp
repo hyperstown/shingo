@@ -3,6 +3,7 @@
 
 #include "base/invoke_queued.h"
 #include "data/data_session.h"
+#include "info/info_common_groups.h"
 #include "info/info_media.h"
 #include "info/info_profile.h"
 #include "ui/widgets/buttons.h"
@@ -94,7 +95,7 @@ void Panel::showConversation(const QString &id) {
 
 void Panel::showProfile(const QString &id) {
 	if (_stack.empty() || _stack.back().conversationId != id
-		|| _stack.back().media) {
+		|| _stack.back().media || _stack.back().commonGroups) {
 		push({ .conversationId = id });
 	}
 }
@@ -126,7 +127,11 @@ void Panel::back() {
 void Panel::showPage() {
 	const auto &page = _stack.back();
 	_back->setVisible(_stack.size() > 1);
-	_title->setText(page.media ? MediaTitle(*page.media) : QString());
+	_title->setText(page.media
+		? MediaTitle(*page.media)
+		: page.commonGroups
+		? u"Groups in common"_q
+		: QString());
 	_topBar->update();
 
 	const auto id = page.conversationId;
@@ -139,6 +144,19 @@ void Panel::showPage() {
 		media->openRequests(
 		) | rpl::start_to_stream(_mediaOpenRequests, media->lifetime());
 		_content = media;
+	} else if (page.commonGroups) {
+		const auto groups = _scroll->setOwnedWidget(
+			object_ptr<CommonGroupsWidget>(
+				_scroll.get(),
+				_session,
+				id)).data();
+		groups->chatRequests(
+		) | rpl::on_next([=](const QString &chat) {
+			InvokeQueued(this, [=] {
+				_chatRequests.fire_copy(chat);
+			});
+		}, groups->lifetime());
+		_content = groups;
 	} else {
 		const auto profile = _scroll->setOwnedWidget(
 			object_ptr<ProfileWidget>(
@@ -157,6 +175,12 @@ void Panel::showPage() {
 		) | rpl::on_next([=](const QString &member) {
 			InvokeQueued(this, [=] {
 				push({ .conversationId = member });
+			});
+		}, profile->lifetime());
+		profile->commonGroupsRequests(
+		) | rpl::on_next([=] {
+			InvokeQueued(this, [=] {
+				push({ .conversationId = id, .commonGroups = true });
 			});
 		}, profile->lifetime());
 		profile->chatRequests(

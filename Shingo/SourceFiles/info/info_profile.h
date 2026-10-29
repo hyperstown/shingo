@@ -33,6 +33,7 @@ public:
 	[[nodiscard]] rpl::producer<Data::MediaKind> mediaRequests() const;
 	[[nodiscard]] rpl::producer<QString> memberRequests() const;
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
+	[[nodiscard]] rpl::producer<> commonGroupsRequests() const;
 
 private:
 	void setupCover(bool chatOpen);
@@ -59,6 +60,7 @@ private:
 	rpl::event_stream<Data::MediaKind> _mediaRequests;
 	rpl::event_stream<QString> _memberRequests;
 	rpl::event_stream<QString> _chatRequests;
+	rpl::event_stream<> _commonGroupsRequests;
 
 };
 
