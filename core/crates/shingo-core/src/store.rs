@@ -243,6 +243,9 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE conversations ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE conversations ADD COLUMN phone_archived INTEGER;
     ALTER TABLE conversations ADD COLUMN phone_marked_unread INTEGER;",
+    // 19: attachments from the phone's message history are checked
+    // against the file's hash instead of a digest.
+    "ALTER TABLE attachments ADD COLUMN plaintext_hash BLOB;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

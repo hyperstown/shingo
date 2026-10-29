@@ -7,14 +7,18 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method};
 use libsignal_bridge_types::net::chat::{
-    BridgeChatConnection as _, ChatListener, ProvisioningChatConnection, ProvisioningListener,
-    ServerMessageAck, UnauthenticatedChatConnection,
+    AuthenticatedChatConnection, BridgeChatConnection as _, ChatListener,
+    ProvisioningChatConnection, ProvisioningListener, ServerMessageAck,
+    UnauthenticatedChatConnection,
 };
 use libsignal_bridge_types::net::{BuildVariant, ConnectionManager, Environment};
 use libsignal_bridge_types::support::BridgedError;
 use libsignal_net::chat::{ConnectError, LanguageList, Request, SendError};
+use libsignal_core::{Aci, DeviceId};
 use libsignal_protocol::Timestamp;
 use tokio::sync::mpsc;
+
+use crate::account::Account;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -28,6 +32,8 @@ pub enum NetError {
     Status { status: http::StatusCode, body: Option<Bytes> },
     #[error("bad response: {0}")]
     BadResponse(#[from] serde_json::Error),
+    #[error("{0}")]
+    Account(&'static str),
 }
 
 pub fn user_agent() -> String {
@@ -69,6 +75,35 @@ impl Network {
         .await
         .expect("init_listener does not panic");
         Ok((connection, receiver))
+    }
+
+    /// Our own socket for a few requests before the session starts. What
+    /// the server pushes on it isn't acknowledged, so it comes again to
+    /// the session.
+    pub async fn authenticated(
+        &self,
+        account: &Account,
+    ) -> Result<AuthenticatedChatConnection, NetError> {
+        let aci = Aci::parse_from_service_id_string(&account.aci)
+            .ok_or(NetError::Account("bad stored ACI"))?;
+        let device_id =
+            DeviceId::try_from(account.device_id).map_err(|_| NetError::Account("bad device id"))?;
+        let connection = AuthenticatedChatConnection::connect(
+            &self.manager,
+            aci,
+            device_id,
+            account.password.clone(),
+            false,
+            LanguageList::default(),
+        )
+        .await?;
+        let connection = tokio::task::spawn_blocking(move || {
+            connection.init_listener(Box::new(IgnoringListener));
+            connection
+        })
+        .await
+        .expect("init_listener does not panic");
+        Ok(connection)
     }
 
     pub async fn unauthenticated(&self) -> Result<UnauthenticatedChatConnection, NetError> {
@@ -118,7 +153,7 @@ impl ProvisioningListener for ProvisioningForwarder {
     }
 }
 
-/// Unauthenticated sockets never get server pushes we care about.
+/// Sockets whose server pushes we leave alone.
 struct IgnoringListener;
 
 impl ChatListener for IgnoringListener {

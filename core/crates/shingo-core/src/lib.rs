@@ -4,6 +4,7 @@
 
 mod account;
 mod attachments;
+mod backup_import;
 mod connection;
 mod contacts;
 #[cfg(feature = "dev")]
@@ -28,6 +29,7 @@ mod safety;
 mod storage;
 mod store;
 mod text;
+mod transfer;
 mod voice;
 
 use text::BodyRange;
@@ -64,6 +66,11 @@ pub enum Command {
         device_name: String,
     },
     CancelLinking,
+    /// Tries the message transfer again after it failed.
+    RetryTransfer,
+    /// Stops the message transfer and unlinks, like Desktop's "Cancel
+    /// linking".
+    CancelTransfer,
     LoadConversations,
     LoadMessages {
         conversation_id: String,
@@ -270,6 +277,16 @@ pub enum Event {
     NeedsLinking,
     LinkUrl { url: String },
     LinkFailed { expired: bool, reason: String },
+    /// The phone's message history is coming: waiting for the phone,
+    /// downloading or processing it, with how much of how many bytes.
+    TransferProgress {
+        step: transfer::Step,
+        current: u64,
+        total: u64,
+    },
+    /// The transfer stopped. If it's `retriable` it can be tried again;
+    /// otherwise only linking again helps.
+    TransferFailed { retriable: bool, reason: String },
     Linked { account: AccountInfo },
     /// Our own name and avatar, from the cache first and then the server.
     SelfProfile {
@@ -413,6 +430,8 @@ struct Shared {
     send_queue: tokio::sync::Mutex<()>,
     /// The running export's stop flag.
     export: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// The message transfer after linking, and its stop flag.
+    transfer: Mutex<Option<(JoinHandle<()>, Arc<std::sync::atomic::AtomicBool>)>>,
     wanted: Arc<Wanted>,
 }
 
@@ -507,6 +526,143 @@ impl Shared {
         {
             log::error!("database error: {error}");
         }
+    }
+
+    /// Where a linked account goes: first through the messages the phone
+    /// sends while linking, if it does, then into the session.
+    fn linked(self: &Arc<Self>, account: Account) {
+        self.store.set_local_aci(&account.aci);
+        match transfer::Pending::load(&self.store) {
+            Ok(Some(_)) => self.start_transfer(account),
+            Ok(None) => self.enter(account),
+            Err(error) => {
+                log::error!("database error: {error}");
+                self.enter(account);
+            }
+        }
+    }
+
+    fn enter(self: &Arc<Self>, account: Account) {
+        self.ensure_note_to_self(&account);
+        self.queue.push(Event::Linked {
+            account: (&account).into(),
+        });
+        self.queue.push(self.self_profile_event(&account));
+        self.queue.push(self.preferred_reactions_event());
+        if std::env::var_os("SHINGO_OFFLINE").is_some() {
+            log::warn!("SHINGO_OFFLINE is set, not connecting");
+        } else {
+            self.start_session(account);
+        }
+    }
+
+    fn start_transfer(self: &Arc<Self>, account: Account) {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shared = self.clone();
+        let task = self.runtime.spawn(shared.transfer(account, stop.clone()));
+        if let Some((old, old_stop)) = self.transfer.lock().expect("not poisoned").replace((task, stop))
+        {
+            old_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            old.abort();
+        }
+    }
+
+    async fn transfer(self: Arc<Self>, account: Account, stop: Arc<std::sync::atomic::AtomicBool>) {
+        // A tenth of a percent at most, so that big downloads don't flood
+        // the UI.
+        let last = Mutex::new((None, 0u64));
+        let queue = self.clone();
+        let progress: transfer::Progress = Arc::new(move |step, current, total| {
+            let permille = (current * 1000).checked_div(total).unwrap_or_default();
+            let mut last = last.lock().expect("not poisoned");
+            if *last != (Some(step), permille) {
+                *last = (Some(step), permille);
+                queue.queue.push(Event::TransferProgress {
+                    step,
+                    current,
+                    total,
+                });
+            }
+        });
+        let result =
+            transfer::run(&self.network, self.store.clone(), &account, progress, stop).await;
+        match result {
+            Ok(outcome) => {
+                if let transfer::Outcome::Imported {
+                    counts,
+                    profile: Some(profile),
+                } = outcome
+                {
+                    log::info!("transferred {} messages", counts.messages);
+                    self.save_transferred_profile(profile);
+                }
+                if let Err(error) = transfer::discard(&self.store) {
+                    log::error!("database error: {error}");
+                }
+                self.enter(account);
+            }
+            Err(transfer::TransferError::Canceled) => {}
+            Err(error) => {
+                log::error!("transferring messages failed: {error}");
+                self.queue.push(Event::TransferFailed {
+                    retriable: error.retriable(),
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Our name and About from the phone, until we fetch our profile.
+    fn save_transferred_profile(&self, profile: backup_import::OwnProfile) {
+        let name = format!("{} {}", profile.given_name.trim(), profile.family_name.trim());
+        let filled = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let saved = self.store.put_item(
+            SELF_PROFILE_ITEM,
+            &SelfProfile {
+                name: filled(name),
+                given_name: filled(profile.given_name),
+                family_name: filled(profile.family_name),
+                about: filled(profile.about),
+                about_emoji: filled(profile.about_emoji),
+            },
+        );
+        if let Err(error) = saved {
+            log::error!("failed to store our profile: {error}");
+        }
+    }
+
+    fn retry_transfer(self: &Arc<Self>) {
+        match Account::load(&self.store) {
+            Ok(Some(account)) => self.linked(account),
+            Ok(None) => self.queue.push(Event::NeedsLinking),
+            Err(error) => log::error!("database error: {error}"),
+        }
+    }
+
+    /// Stops the transfer, takes this device off the account and forgets
+    /// everything, then starts linking over.
+    fn cancel_transfer(self: &Arc<Self>) {
+        if let Some((task, stop)) = self.transfer.lock().expect("not poisoned").take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            task.abort();
+        }
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            if std::env::var_os("SHINGO_OFFLINE").is_some() {
+                log::warn!("SHINGO_OFFLINE is set, not unlinking");
+            } else if let Ok(Some(account)) = Account::load(&shared.store)
+                && let Err(error) = account::unlink(&shared.network, &account).await
+            {
+                log::warn!("failed to unlink: {error}");
+            }
+            let store = shared.store.clone();
+            match tokio::task::spawn_blocking(move || transfer::forget(&store)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::error!("database error: {error}"),
+                Err(error) => log::error!("forgetting the account failed: {error}"),
+            }
+            shared.queue.push(Event::NeedsLinking);
+        });
     }
 
     fn account(&self) -> Option<Account> {
@@ -955,6 +1111,7 @@ impl Shared {
             height: file.height,
             blur_hash: None,
             pointer: None,
+            plaintext_hash: None,
             file: Some(stored),
             state: AttachmentState::Uploading,
         };
@@ -992,6 +1149,7 @@ impl Shared {
         Ok(Upload {
             attachment: NewAttachment {
                 pointer: None,
+                plaintext_hash: None,
                 file: Some(stored),
                 state: AttachmentState::Uploading,
                 ..source
@@ -1132,6 +1290,7 @@ impl Shared {
                 height: 0,
                 blur_hash: None,
                 pointer: None,
+                plaintext_hash: None,
                 file: Some(stored),
                 state: AttachmentState::Uploading,
             },
@@ -2044,7 +2203,9 @@ impl Shared {
 
     async fn apply_contacts(&self, pointer: &[u8]) {
         let downloaded = match proto::AttachmentPointer::decode(pointer) {
-            Ok(pointer) => attachments::download(&pointer).await.map_err(|error| error.to_string()),
+            Ok(pointer) => attachments::download(&pointer, None)
+                .await
+                .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         };
         match downloaded {
@@ -2161,7 +2322,9 @@ impl Shared {
         }
         self.push_message(download.message_id);
         let result = match proto::AttachmentPointer::decode(download.pointer.as_slice()) {
-            Ok(pointer) => attachments::download(&pointer).await.map_err(|error| error.to_string()),
+            Ok(pointer) => attachments::download(&pointer, download.plaintext_hash.as_deref())
+                .await
+                .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         };
         let stored = result.and_then(|data| {
@@ -2314,6 +2477,7 @@ impl Core {
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
             export: Mutex::new(None),
+            transfer: Mutex::new(None),
             wanted: Arc::default(),
         });
         let core = Self {
@@ -2322,24 +2486,7 @@ impl Core {
             linking: Mutex::new(None),
         };
         match account {
-            Some(account) => {
-                core.shared.store.set_local_aci(&account.aci);
-                core.shared.ensure_note_to_self(&account);
-                core.shared.queue.push(Event::Linked {
-                    account: (&account).into(),
-                });
-                core.shared
-                    .queue
-                    .push(core.shared.self_profile_event(&account));
-                core.shared
-                    .queue
-                    .push(core.shared.preferred_reactions_event());
-                if std::env::var_os("SHINGO_OFFLINE").is_some() {
-                    log::warn!("SHINGO_OFFLINE is set, not connecting");
-                } else {
-                    core.shared.start_session(account);
-                }
-            }
+            Some(account) => core.shared.linked(account),
             None => core.shared.queue.push(Event::NeedsLinking),
         }
         Ok(core)
@@ -2349,6 +2496,8 @@ impl Core {
         match command {
             Command::StartLinking { device_name } => self.start_linking(device_name),
             Command::CancelLinking => self.cancel_linking(),
+            Command::RetryTransfer => self.shared.retry_transfer(),
+            Command::CancelTransfer => self.shared.cancel_transfer(),
             Command::LoadConversations => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
@@ -2701,16 +2850,7 @@ impl Core {
                 Err(error) => Err((false, error.to_string())),
             };
             match result {
-                Ok(account) => {
-                    shared.store.set_local_aci(&account.aci);
-                    shared.ensure_note_to_self(&account);
-                    queue.push(Event::Linked {
-                        account: (&account).into(),
-                    });
-                    queue.push(shared.self_profile_event(&account));
-                    queue.push(shared.preferred_reactions_event());
-                    shared.start_session(account);
-                }
+                Ok(account) => shared.linked(account),
                 Err((expired, reason)) => {
                     log::error!("linking failed: {reason}");
                     queue.push(Event::LinkFailed { expired, reason });
@@ -2730,6 +2870,10 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         self.cancel_linking();
+        if let Some((task, stop)) = self.shared.transfer.lock().expect("not poisoned").take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            task.abort();
+        }
         if let Some(session) = self.shared.session.lock().expect("not poisoned").take() {
             session.abort();
         }

@@ -177,6 +177,7 @@ mod tests {
             height: 0,
             blur_hash: None,
             pointer: Some(vec![1]),
+            plaintext_hash: None,
             file: None,
             state: AttachmentState::Pending,
         }

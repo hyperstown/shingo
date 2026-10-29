@@ -155,6 +155,7 @@ fn attachments(message: &proto::DataMessage) -> Vec<NewAttachment> {
                 height: pointer.height(),
                 blur_hash: pointer.blur_hash.clone().filter(|hash| !hash.is_empty()),
                 pointer: Some(pointer.encode_to_vec()),
+                plaintext_hash: None,
                 file: None,
                 state: if kind.downloads_automatically(size) {
                     AttachmentState::Queued

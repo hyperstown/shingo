@@ -38,3 +38,30 @@ linkError: FlatLabel(defaultFlatLabel) {
 linkErrorTop: 452px;
 linkRetrySkip: 8px;
 
+
+transferRadial: InfiniteRadialAnimation(defaultInfiniteRadialAnimation) {
+	color: windowBgActive;
+	thickness: 4px;
+	size: size(128px, 128px);
+}
+transferTrackFg: windowBgOver;
+transferLogoSize: 88px;
+transferProgressTop: 96px;
+transferTitleTop: 260px;
+transferHint: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	align: align(center);
+	minWidth: 320px;
+}
+transferHintTop: 300px;
+transferDescription: FlatLabel(transferHint) {
+	textFg: windowFg;
+}
+transferDescriptionTop: 336px;
+transferSecurity: FlatLabel(transferHint) {
+	style: TextStyle(defaultTextStyle) {
+		font: font(12px);
+	}
+}
+transferSecuritySkip: 16px;
+transferCancelBottom: 40px;

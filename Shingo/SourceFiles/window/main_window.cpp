@@ -6,6 +6,7 @@
 #include "core/core_service.h"
 #include "info/info_my_profile.h"
 #include "intro/intro_link.h"
+#include "intro/intro_transfer.h"
 #include "window/session_widget.h"
 #include "core/settings.h"
 #include "window/window_main_menu.h"
@@ -51,6 +52,14 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 			break;
 		case Core::State::NeedsLinking:
 			showContent(object_ptr<Intro::LinkWidget>(body(), _service));
+			break;
+		case Core::State::Transferring:
+			showContent(object_ptr<Intro::TransferWidget>(
+				body(),
+				_service,
+				[=](object_ptr<Ui::BoxContent> box) {
+					showBox(std::move(box));
+				}));
 			break;
 		case Core::State::Linked: {
 			auto session = object_ptr<SessionWidget>(

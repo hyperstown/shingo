@@ -7,3 +7,9 @@ pub mod signalservice {
 }
 
 pub use signalservice::*;
+
+/// The backup format the phone sends its messages to us in, while linking.
+#[allow(dead_code)]
+pub mod backups {
+    include!(concat!(env!("OUT_DIR"), "/signalbackups.rs"));
+}

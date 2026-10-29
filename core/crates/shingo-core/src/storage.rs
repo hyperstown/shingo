@@ -271,7 +271,7 @@ pub async fn sync(
 
 /// Like Signal-Desktop's `canBeSynced`: lengths count UTF-16 units as in
 /// JavaScript.
-fn can_sync_reactions(list: &[String]) -> bool {
+pub(crate) fn can_sync_reactions(list: &[String]) -> bool {
     list.len() <= MAX_PREFERRED_REACTIONS
         && list
             .iter()

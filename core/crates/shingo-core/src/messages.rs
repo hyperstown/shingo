@@ -375,6 +375,9 @@ pub struct NewAttachment {
     pub blur_hash: Option<String>,
     /// The encoded `AttachmentPointer`, once it's on the CDN.
     pub pointer: Option<Vec<u8>>,
+    /// For pointers without a digest: the SHA-256 of the file, which
+    /// attachments from the phone's message history come with instead.
+    pub plaintext_hash: Option<Vec<u8>>,
     /// Our copy of the file, relative to the data directory.
     pub file: Option<String>,
     pub state: AttachmentState,
@@ -384,6 +387,7 @@ pub struct NewAttachment {
 pub struct AttachmentDownload {
     pub message_id: i64,
     pub pointer: Vec<u8>,
+    pub plaintext_hash: Option<Vec<u8>>,
     pub content_type: String,
     pub file_name: Option<String>,
 }
@@ -433,6 +437,76 @@ fn render_service(connection: &rusqlite::Connection, local_aci: &str, data: &str
         }),
         Err(_) => "The group was updated.".to_owned(),
     }
+}
+
+/// Stores a message and its attachments unless we have it already, and
+/// moves its chat up. Returns its id if it was new.
+pub(crate) fn insert_message_row(
+    connection: &rusqlite::Connection,
+    message: &NewMessage<'_>,
+    read: bool,
+) -> Result<Option<i64>> {
+    let inserted = connection.execute(
+        "INSERT OR IGNORE INTO messages
+            (conversation_id, author, author_device, sent_at, received_at,
+             outgoing, body, status, read, quote_sent_at, quote_author,
+             quote_text, quote_content_type, quote_file_name, expire_timer, expires_at,
+             body_ranges)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            message.conversation_id,
+            message.author,
+            message.author_device,
+            message.sent_at as i64,
+            message.received_at as i64,
+            message.outgoing,
+            message.body,
+            message.status.column(),
+            read,
+            message.quote.map(|quote| quote.sent_at as i64),
+            message.quote.map(|quote| quote.author.as_str()),
+            message.quote.map(|quote| {
+                crate::text::plain(&quote.text, &quote.ranges, |id| display_name(connection, id))
+            }),
+            message.quote.and_then(|quote| quote.content_type.as_deref()),
+            message.quote.and_then(|quote| quote.file_name.as_deref()),
+            message.expire_timer,
+            message.expires_at.map(|at| at as i64),
+            ranges_column(message.body_ranges)?,
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let id = connection.last_insert_rowid();
+    for (position, attachment) in message.attachments.iter().enumerate() {
+        connection.execute(
+            "INSERT INTO attachments
+                (message_id, position, kind, content_type, file_name, size,
+                 width, height, blur_hash, pointer, plaintext_hash, file, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                id,
+                position as i64,
+                attachment.kind.column(),
+                attachment.content_type,
+                attachment.file_name,
+                attachment.size as i64,
+                attachment.width,
+                attachment.height,
+                attachment.blur_hash,
+                attachment.pointer,
+                attachment.plaintext_hash,
+                attachment.file,
+                attachment.state.column(),
+            ],
+        )?;
+    }
+    connection.execute(
+        "UPDATE conversations SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
+        params![message.conversation_id, message.sent_at as i64],
+    )?;
+    Ok(Some(id))
 }
 
 impl Store {
@@ -739,66 +813,9 @@ impl Store {
     /// server redelivers. Returns the stored message if it was new.
     pub fn insert_message(&self, message: &NewMessage<'_>) -> Result<Option<Message>> {
         let connection = self.connection();
-        let inserted = connection.execute(
-            "INSERT OR IGNORE INTO messages
-                (conversation_id, author, author_device, sent_at, received_at,
-                 outgoing, body, status, read, quote_sent_at, quote_author,
-                 quote_text, quote_content_type, quote_file_name, expire_timer, expires_at,
-                 body_ranges)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?6, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params![
-                message.conversation_id,
-                message.author,
-                message.author_device,
-                message.sent_at as i64,
-                message.received_at as i64,
-                message.outgoing,
-                message.body,
-                message.status.column(),
-                message.quote.map(|quote| quote.sent_at as i64),
-                message.quote.map(|quote| quote.author.as_str()),
-                message.quote.map(|quote| {
-                    crate::text::plain(&quote.text, &quote.ranges, |id| {
-                        display_name(&connection, id)
-                    })
-                }),
-                message.quote.and_then(|quote| quote.content_type.as_deref()),
-                message.quote.and_then(|quote| quote.file_name.as_deref()),
-                message.expire_timer,
-                message.expires_at.map(|at| at as i64),
-                ranges_column(message.body_ranges)?,
-            ],
-        )?;
-        if inserted == 0 {
+        let Some(id) = insert_message_row(&connection, message, message.outgoing)? else {
             return Ok(None);
-        }
-        let id = connection.last_insert_rowid();
-        for (position, attachment) in message.attachments.iter().enumerate() {
-            connection.execute(
-                "INSERT INTO attachments
-                    (message_id, position, kind, content_type, file_name, size,
-                     width, height, blur_hash, pointer, file, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    id,
-                    position as i64,
-                    attachment.kind.column(),
-                    attachment.content_type,
-                    attachment.file_name,
-                    attachment.size as i64,
-                    attachment.width,
-                    attachment.height,
-                    attachment.blur_hash,
-                    attachment.pointer,
-                    attachment.file,
-                    attachment.state.column(),
-                ],
-            )?;
-        }
-        connection.execute(
-            "UPDATE conversations SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
-            params![message.conversation_id, message.sent_at as i64],
-        )?;
+        };
         let row = connection.query_row(
             &format!("{MESSAGE_QUERY} WHERE id = ?1"),
             [id],
@@ -1186,6 +1203,7 @@ impl Store {
                     height: row.get(5)?,
                     blur_hash: row.get(6)?,
                     pointer: row.get(7)?,
+                    plaintext_hash: None,
                     state: if file.is_some() {
                         AttachmentState::Ready
                     } else {
@@ -1467,13 +1485,14 @@ impl Store {
         Ok(self
             .connection()
             .query_row(
-                "SELECT message_id, pointer, content_type, file_name FROM attachments
-                 WHERE id = ?1 AND pointer IS NOT NULL",
+                "SELECT message_id, pointer, content_type, file_name, plaintext_hash
+                 FROM attachments WHERE id = ?1 AND pointer IS NOT NULL",
                 [id],
                 |row| {
                     Ok(AttachmentDownload {
                         message_id: row.get(0)?,
                         pointer: row.get(1)?,
+                        plaintext_hash: row.get(4)?,
                         content_type: row.get(2)?,
                         file_name: row.get(3)?,
                     })
@@ -2003,6 +2022,7 @@ mod tests {
             height: 480,
             blur_hash: None,
             pointer: Some(vec![1, 2, 3]),
+            plaintext_hash: None,
             file: None,
             state: AttachmentState::Queued,
         };
@@ -2015,6 +2035,7 @@ mod tests {
             height: 0,
             blur_hash: None,
             pointer: Some(vec![4, 5, 6]),
+            plaintext_hash: None,
             file: None,
             state: AttachmentState::Pending,
         };
@@ -2281,6 +2302,7 @@ mod tests {
             height: 480,
             blur_hash: None,
             pointer: Some(vec![1]),
+            plaintext_hash: None,
             file: Some("attachments/photo.jpg".into()),
             state: AttachmentState::Ready,
         };

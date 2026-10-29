@@ -37,7 +37,7 @@ pub enum AttachmentError {
 
 type Result<T> = std::result::Result<T, AttachmentError>;
 
-fn cdn_host(cdn: u32) -> &'static str {
+pub(crate) fn cdn_host(cdn: u32) -> &'static str {
     match cdn {
         2 => "cdn2.signal.org",
         3 => "cdn3.signal.org",
@@ -47,7 +47,7 @@ fn cdn_host(cdn: u32) -> &'static str {
 
 /// Percent-encodes everything but unreserved characters, like
 /// `encodeURIComponent`.
-fn encode_component(text: &str) -> String {
+pub(crate) fn encode_component(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
@@ -104,8 +104,23 @@ pub fn extension(content_type: &str, file_name: Option<&str>) -> &'static str {
         .unwrap_or("")
 }
 
-/// Downloads and decrypts the attachment a pointer describes.
-pub async fn download(pointer: &proto::AttachmentPointer) -> Result<Vec<u8>> {
+/// What proves a downloaded attachment is the one that was sent: the
+/// digest of the encrypted file the sender gives, or for attachments from
+/// the phone's message history that it had downloaded, the SHA-256 of the
+/// file itself. Mirrors `IntegrityCheckType` in Signal-Desktop's
+/// `ts/AttachmentCrypto.node.ts`.
+#[derive(Clone, Copy)]
+pub enum Integrity<'a> {
+    Digest(&'a [u8]),
+    PlaintextHash(&'a [u8]),
+}
+
+/// Downloads and decrypts the attachment a pointer describes, checked
+/// against its digest, or `plaintext_hash` when it has none.
+pub async fn download(
+    pointer: &proto::AttachmentPointer,
+    plaintext_hash: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     use proto::attachment_pointer::AttachmentIdentifier;
     let key = match &pointer.attachment_identifier {
         Some(AttachmentIdentifier::CdnKey(key)) if !key.is_empty() => key.clone(),
@@ -128,9 +143,14 @@ pub async fn download(pointer: &proto::AttachmentPointer) -> Result<Vec<u8>> {
     if !response.status.is_success() {
         return Err(https::HttpsError::Status(response.status).into());
     }
+    let integrity = match (pointer.digest.as_deref(), plaintext_hash) {
+        (Some(digest), _) if !digest.is_empty() => Integrity::Digest(digest),
+        (_, Some(hash)) if !hash.is_empty() => Integrity::PlaintextHash(hash),
+        _ => return Err(AttachmentError::Decryption),
+    };
     decrypt(
         pointer.key.as_deref().unwrap_or_default(),
-        pointer.digest.as_deref(),
+        integrity,
         &response.body,
         size,
     )
@@ -138,7 +158,7 @@ pub async fn download(pointer: &proto::AttachmentPointer) -> Result<Vec<u8>> {
 
 /// `data` is IV, AES-256-CBC ciphertext and an HMAC-SHA256 of both, under
 /// the two halves of `keys`. The digest is a SHA-256 of all of it.
-pub fn decrypt(keys: &[u8], digest: Option<&[u8]>, data: &[u8], size: usize) -> Result<Vec<u8>> {
+pub fn decrypt(keys: &[u8], integrity: Integrity<'_>, data: &[u8], size: usize) -> Result<Vec<u8>> {
     if keys.len() != 64 || data.len() < IV_LEN + MAC_LEN + 16 {
         return Err(AttachmentError::Decryption);
     }
@@ -147,13 +167,10 @@ pub fn decrypt(keys: &[u8], digest: Option<&[u8]>, data: &[u8], size: usize) -> 
     if !bool::from(hmac_sha256(mac_key, body).ct_eq(their_mac)) {
         return Err(AttachmentError::Decryption);
     }
-    match digest {
-        Some(digest) if !digest.is_empty() => {
-            if !bool::from(Sha256::digest(data).as_slice().ct_eq(digest)) {
-                return Err(AttachmentError::Decryption);
-            }
-        }
-        _ => return Err(AttachmentError::Decryption),
+    if let Integrity::Digest(digest) = integrity
+        && (digest.is_empty() || !bool::from(Sha256::digest(data).as_slice().ct_eq(digest)))
+    {
+        return Err(AttachmentError::Decryption);
     }
     let (iv, ciphertext) = body.split_at(IV_LEN);
     let mut plaintext = signal_crypto::aes_256_cbc_decrypt(ciphertext, aes_key, iv)
@@ -162,6 +179,11 @@ pub fn decrypt(keys: &[u8], digest: Option<&[u8]>, data: &[u8], size: usize) -> 
         return Err(AttachmentError::Decryption);
     }
     plaintext.truncate(size);
+    if let Integrity::PlaintextHash(hash) = integrity
+        && !bool::from(Sha256::digest(&plaintext).as_slice().ct_eq(hash))
+    {
+        return Err(AttachmentError::Decryption);
+    }
     Ok(plaintext)
 }
 
@@ -298,15 +320,25 @@ mod tests {
     fn encryption_round_trips() {
         let plaintext = b"a picture of a cat".repeat(100);
         let encrypted = encrypt(&plaintext);
+        let digest = Integrity::Digest(&encrypted.digest);
         assert_eq!(
-            decrypt(&encrypted.keys, Some(&encrypted.digest), &encrypted.data, plaintext.len())
-                .unwrap(),
+            decrypt(&encrypted.keys, digest, &encrypted.data, plaintext.len()).unwrap(),
             plaintext
         );
         let mut tampered = encrypted.data.clone();
         tampered[20] ^= 1;
-        assert!(decrypt(&encrypted.keys, Some(&encrypted.digest), &tampered, plaintext.len()).is_err());
-        assert!(decrypt(&encrypted.keys, None, &encrypted.data, plaintext.len()).is_err());
+        assert!(decrypt(&encrypted.keys, digest, &tampered, plaintext.len()).is_err());
+        assert!(decrypt(&encrypted.keys, Integrity::Digest(&[]), &encrypted.data, plaintext.len()).is_err());
+
+        let hash = Sha256::digest(&plaintext);
+        let checked = Integrity::PlaintextHash(&hash);
+        assert_eq!(
+            decrypt(&encrypted.keys, checked, &encrypted.data, plaintext.len()).unwrap(),
+            plaintext
+        );
+        let other = Sha256::digest(b"a picture of a dog");
+        let wrong = Integrity::PlaintextHash(&other);
+        assert!(decrypt(&encrypted.keys, wrong, &encrypted.data, plaintext.len()).is_err());
     }
 
     #[test]

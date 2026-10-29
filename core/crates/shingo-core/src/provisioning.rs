@@ -61,8 +61,9 @@ pub fn link_url(address: &str, key: &KeyPair) -> String {
         "sgnl://linkdevice?uuid={}&pub_key={}&capabilities={}",
         encode_query_value(address),
         encode_query_value(&public_key),
-        // We link without a phone number identity, like Signal-Desktop.
-        encode_query_value("nopni,nopni2"),
+        // We link without a phone number identity, like Signal-Desktop,
+        // and can take the phone's message history ("link and sync").
+        encode_query_value("nopni,nopni2,backup5"),
     )
 }
 
@@ -155,7 +156,7 @@ mod tests {
         let key = KeyPair::generate(&mut rand::rng());
         let url = link_url("a/b+c=", &key);
         assert!(url.starts_with("sgnl://linkdevice?uuid=a%2Fb%2Bc%3D&pub_key="));
-        assert!(url.ends_with("&capabilities=nopni%2Cnopni2"));
+        assert!(url.ends_with("&capabilities=nopni%2Cnopni2%2Cbackup5"));
         let query = &url["sgnl://linkdevice?".len()..];
         for pair in query.split('&') {
             let (_, value) = pair.split_once('=').unwrap();

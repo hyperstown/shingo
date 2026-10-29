@@ -17,34 +17,12 @@ use crate::text::{BodyRange, TextStyle};
 use crate::store::{Store, StoreError};
 
 const HOUR: u64 = 60 * 60 * 1000;
+const US: &str = "00000000-0000-4000-8000-000000000001";
 const MINUTE: u64 = 60 * 1000;
 
 pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
-    std::fs::create_dir_all(data_dir).expect("data directory");
-    let store = Store::open(&data_dir.join("shingo.db"))?;
-    store.clear()?;
-    let identity = IdentityKeyPair::generate(&mut rand::rng());
-    let us = "00000000-0000-4000-8000-000000000001";
-    Account {
-        aci: us.into(),
-        pni: None,
-        number: Some("+15550000001".into()),
-        device_id: 2,
-        device_name: "dev".into(),
-        password: "dev".into(),
-        registration_id: 1,
-        pni_registration_id: None,
-        aci_identity: identity.serialize().into_vec(),
-        pni_identity: None,
-        profile_key: vec![0; 32],
-        master_key: Some(vec![0; 32]),
-        account_entropy_pool: None,
-        media_root_backup_key: None,
-        auth_credential_salt: None,
-        read_receipts: true,
-    }
-    .save(&store)?;
-
+    let store = open(data_dir)?;
+    let us = seed_account(&store)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after 1970")
@@ -189,6 +167,48 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn open(data_dir: &Path) -> Result<Store, StoreError> {
+    std::fs::create_dir_all(data_dir).expect("data directory");
+    let store = Store::open(&data_dir.join("shingo.db"))?;
+    crate::transfer::discard(&store)?;
+    store.clear()?;
+    Ok(store)
+}
+
+fn seed_account(store: &Store) -> Result<&'static str, StoreError> {
+    let identity = IdentityKeyPair::generate(&mut rand::rng());
+    Account {
+        aci: US.into(),
+        pni: None,
+        number: Some("+15550000001".into()),
+        device_id: 2,
+        device_name: "dev".into(),
+        password: "dev".into(),
+        registration_id: 1,
+        pni_registration_id: None,
+        aci_identity: identity.serialize().into_vec(),
+        pni_identity: None,
+        profile_key: vec![0; 32],
+        master_key: Some(vec![0; 32]),
+        account_entropy_pool: None,
+        media_root_backup_key: None,
+        auth_credential_salt: None,
+        read_receipts: true,
+    }
+    .save(store)?;
+    Ok(US)
+}
+
+/// A freshly linked account whose phone sends its messages: imported at
+/// startup from an archive that's downloaded already, or with `waiting`
+/// one the phone is still making, which offline takes forever.
+pub fn seed_transfer(data_dir: &Path, waiting: bool) -> Result<(), StoreError> {
+    let store = open(data_dir)?;
+    let us = seed_account(&store)?;
+    let aci = Aci::parse_from_service_id_string(us).expect("valid ACI");
+    crate::transfer::seed(&store, &aci, waiting, crate::messages::now_millis())
+}
+
 fn seed_reactions(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     let heart = "\u{2764}\u{FE0F}";
     let alice = "00000000-0000-4000-8000-0000000000a1";
@@ -296,6 +316,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             height,
             blur_hash: Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into()),
             pointer: Some(vec![0]),
+            plaintext_hash: None,
             file: file.map(str::to_owned),
             state,
         }

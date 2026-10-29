@@ -101,6 +101,8 @@ PRIVATE
     info/info_safety_box.h
     intro/intro_link.cpp
     intro/intro_link.h
+    intro/intro_transfer.cpp
+    intro/intro_transfer.h
     media/media_prepare.cpp
     media/media_prepare.h
     media/media_viewer.cpp

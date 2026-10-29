@@ -340,12 +340,31 @@ void Service::processEvents() {
 void Service::handleEvent(const QCborMap &event) {
 	const auto type = event[u"type"_q].toString();
 	if (type == u"needs_linking"_q) {
+		_transferProgress = TransferProgress();
 		_state = State::NeedsLinking;
 	} else if (type == u"link_url"_q) {
 		_linkUrls.fire(event[u"url"_q].toString());
 	} else if (type == u"link_failed"_q) {
 		_linkFailures.fire({
 			.expired = event[u"expired"_q].toBool(),
+			.reason = event[u"reason"_q].toString(),
+		});
+	} else if (type == u"transfer_progress"_q) {
+		const auto step = event[u"step"_q].toString();
+		_transferProgress = TransferProgress{
+			.step = (step == u"downloading"_q)
+				? TransferProgress::Step::Downloading
+				: (step == u"processing"_q)
+				? TransferProgress::Step::Processing
+				: TransferProgress::Step::Waiting,
+			.current = event[u"current"_q].toInteger(),
+			.total = event[u"total"_q].toInteger(),
+		};
+		_state = State::Transferring;
+	} else if (type == u"transfer_failed"_q) {
+		_state = State::Transferring;
+		_transferFailures.fire({
+			.retriable = event[u"retriable"_q].toBool(),
 			.reason = event[u"reason"_q].toString(),
 		});
 	} else if (type == u"linked"_q) {
@@ -543,6 +562,22 @@ rpl::producer<QString> Service::linkUrls() const {
 
 rpl::producer<LinkFailure> Service::linkFailures() const {
 	return _linkFailures.events();
+}
+
+rpl::producer<TransferProgress> Service::transferProgressValue() const {
+	return _transferProgress.value();
+}
+
+rpl::producer<TransferFailure> Service::transferFailures() const {
+	return _transferFailures.events();
+}
+
+void Service::retryTransfer() {
+	send(QCborMap{ { u"type"_q, u"retry_transfer"_q } });
+}
+
+void Service::cancelTransfer() {
+	send(QCborMap{ { u"type"_q, u"cancel_transfer"_q } });
 }
 
 rpl::producer<Data::ConnectionState> Service::connectionStateValue() const {

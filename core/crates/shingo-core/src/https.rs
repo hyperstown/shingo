@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use boring::ssl::{SslConnector, SslMethod};
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
@@ -82,7 +82,10 @@ pub async fn download(host: &str, path: &str, max_size: usize) -> Result<Vec<u8>
     Ok(response.body)
 }
 
-async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
+/// Sends the request and returns the response with its body unread.
+async fn request(
+    request: Request<'_>,
+) -> Result<http::Response<hyper::body::Incoming>, HttpsError> {
     let host = request.host;
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(connect_error)?;
     libsignal_net::certs::SIGNAL_ROOT_CERTIFICATES
@@ -116,13 +119,17 @@ async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
     let http_request = builder
         .body(Full::new(request.body))
         .map_err(connect_error)?;
-    let response = sender
+    sender
         .send_request(http_request)
         .await
-        .map_err(connect_error)?;
+        .map_err(connect_error)
+}
+
+async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
+    let max_size = request.max_response;
+    let response = self::request(request).await?;
     let status = response.status();
     let headers = response.headers().clone();
-    let max_size = request.max_response;
     let body = Limited::new(response.into_body(), max_size)
         .collect()
         .await
@@ -138,6 +145,76 @@ async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
         headers,
         body: body.to_bytes().to_vec(),
     })
+}
+
+/// GETs `path` into the file at `target`, going on from where an earlier
+/// try stopped. `progress` gets the bytes we have and the whole size.
+/// Fails if nothing arrives for a minute, or past `max_size`.
+pub async fn download_to_file(
+    host: &str,
+    path: &str,
+    target: &std::path::Path,
+    max_size: u64,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<(), HttpsError> {
+    use std::io::Write as _;
+
+    let io_error = |error: std::io::Error| HttpsError::Connect(error.to_string());
+    let have = std::fs::metadata(target).map_or(0, |metadata| metadata.len());
+    let mut request = Request::get(host, path, 0);
+    if have > 0 {
+        let range = HeaderValue::try_from(format!("bytes={have}-")).expect("ASCII");
+        request.headers.insert(http::header::RANGE, range);
+    }
+    let response = tokio::time::timeout(TIMEOUT, self::request(request))
+        .await
+        .map_err(|_| HttpsError::Timeout)??;
+    let status = response.status();
+    let offset = match status {
+        StatusCode::PARTIAL_CONTENT => have,
+        StatusCode::OK => 0,
+        StatusCode::RANGE_NOT_SATISFIABLE => {
+            // What we have doesn't fit what's there; start over next time.
+            std::fs::remove_file(target).map_err(io_error)?;
+            return Err(HttpsError::Status(status));
+        }
+        status => return Err(HttpsError::Status(status)),
+    };
+    let length = response
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let total = offset + length.unwrap_or_default();
+    if total > max_size {
+        return Err(HttpsError::TooLarge(max_size as usize));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(offset == 0)
+        .append(offset > 0)
+        .open(target)
+        .map_err(io_error)?;
+    let mut done = offset;
+    progress(done, total);
+    let mut body = response.into_body();
+    while let Some(frame) = tokio::time::timeout(TIMEOUT, body.frame())
+        .await
+        .map_err(|_| HttpsError::Timeout)?
+    {
+        let Ok(data) = frame.map_err(connect_error)?.into_data() else {
+            continue;
+        };
+        done += data.len() as u64;
+        if done > max_size {
+            return Err(HttpsError::TooLarge(max_size as usize));
+        }
+        file.write_all(&data).map_err(io_error)?;
+        progress(done, total.max(done));
+    }
+    file.sync_all().map_err(io_error)?;
+    Ok(())
 }
 
 #[cfg(test)]

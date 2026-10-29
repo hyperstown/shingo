@@ -21,8 +21,10 @@ async-trait = { workspace = true }
 base64 = { workspace = true }
 boring = { workspace = true }
 bytes = { workspace = true }
+cbc = { workspace = true }
 chrono = { workspace = true }
 ctr = { workspace = true }
+flate2 = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
 hkdf = { workspace = true }

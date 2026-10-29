@@ -37,7 +37,7 @@ pub enum LinkError {
     Store(#[from] StoreError),
 }
 
-mod base64_bytes {
+pub(crate) mod base64_bytes {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -396,6 +396,12 @@ pub async fn link_device(
     };
 
     store.clear()?;
+    // Before the account, so that we can't start without the messages the
+    // phone is about to send.
+    crate::transfer::discard(store)?;
+    if let Some(key) = non_empty(message.ephemeral_backup_key.clone()) {
+        crate::transfer::Pending::new(key).save(store)?;
+    }
     store.save_signed_prekey(IdentityKind::Aci, &aci_signed)?;
     store.save_kyber_prekey(IdentityKind::Aci, &aci_kyber, true)?;
     if let Some((signed, kyber)) = &pni_keys {
@@ -405,6 +411,33 @@ pub async fn link_device(
     account.save(store)?;
     log::info!("linked as device {}", account.device_id);
     Ok(account)
+}
+
+/// Takes this device off the account, like Signal-Desktop's `unlink`
+/// when linking is canceled.
+pub async fn unlink(network: &Network, account: &Account) -> Result<(), NetError> {
+    use libsignal_bridge_types::net::chat::BridgeChatConnection as _;
+    let connection = network.authenticated(account).await?;
+    let request = libsignal_net::chat::Request {
+        method: Method::DELETE,
+        path: format!("/v1/devices/{}", account.device_id)
+            .parse()
+            .expect("valid request path"),
+        headers: HeaderMap::new(),
+        body: None,
+    };
+    let response = connection
+        .send(request, std::time::Duration::from_secs(30))
+        .await;
+    connection.disconnect().await;
+    let response = response?;
+    if !response.status.is_success() {
+        return Err(NetError::Status {
+            status: response.status,
+            body: response.body,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

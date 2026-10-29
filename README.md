@@ -13,6 +13,11 @@ Early. Implemented so far:
 - Linking to a phone as a secondary device (QR code), and keeping this
   device's encryption keys on Signal's server stocked and rotated like
   Signal Desktop does
+- Transferring your message history when linking, like Signal Desktop:
+  the phone offers it after scanning the code and sends an encrypted
+  archive of your chats, with their messages, reactions, replies, edits,
+  group notices and the recent attachments that are still on Signal's
+  servers
 - 1:1 and group conversations: receiving (including sealed sender),
   sending, and messages you send from your phone
 - Groups: names, avatars and members from Signal's group servers, and

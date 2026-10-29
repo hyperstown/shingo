@@ -12,6 +12,8 @@ namespace Core {
 enum class State {
 	Starting,
 	NeedsLinking,
+	// The phone's messages come in after linking, before anything else.
+	Transferring,
 	Linked,
 };
 
@@ -38,6 +40,27 @@ struct LinkFailure {
 	QString reason;
 };
 
+struct TransferProgress {
+	enum class Step {
+		Waiting,
+		Downloading,
+		Processing,
+	};
+	Step step = Step::Waiting;
+	int64 current = 0;
+	int64 total = 0;
+
+	friend inline bool operator==(
+		const TransferProgress &,
+		const TransferProgress &) = default;
+};
+
+struct TransferFailure {
+	// Otherwise only linking again helps.
+	bool retriable = false;
+	QString reason;
+};
+
 // Owns the Rust core. Commands are sent as CBOR maps; events come back on
 // the main thread and are fanned out into typed rpl streams.
 class Service final : public base::has_weak_ptr {
@@ -60,6 +83,12 @@ public:
 	void cancelLinking();
 	[[nodiscard]] rpl::producer<QString> linkUrls() const;
 	[[nodiscard]] rpl::producer<LinkFailure> linkFailures() const;
+
+	[[nodiscard]] rpl::producer<TransferProgress> transferProgressValue() const;
+	[[nodiscard]] rpl::producer<TransferFailure> transferFailures() const;
+	void retryTransfer();
+	// Unlinks and forgets everything, then linking starts over.
+	void cancelTransfer();
 
 	[[nodiscard]] rpl::producer<Data::ConnectionState> connectionStateValue() const;
 
@@ -177,6 +206,8 @@ private:
 	std::vector<QString> _preferredReactions;
 	rpl::event_stream<QString> _linkUrls;
 	rpl::event_stream<LinkFailure> _linkFailures;
+	rpl::variable<TransferProgress> _transferProgress;
+	rpl::event_stream<TransferFailure> _transferFailures;
 	rpl::variable<Data::ConnectionState> _connectionState
 		= Data::ConnectionState::Offline;
 	rpl::event_stream<std::vector<Data::Conversation>> _conversationsLoaded;

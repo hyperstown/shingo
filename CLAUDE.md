@@ -12,6 +12,9 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   sticker and files) with
   `cargo run --example seed --features dev -- <dir>/Shingo` (same podman
   invocation), then run the app with `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`.
+  `-- <dir>/Shingo --transfer` instead links freshly with the phone's
+  message history downloaded, which the app imports at startup;
+  `--transfer-waiting` stays on the "Syncing messages" screen.
 - Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
   optionally `SHINGO_SCREENSHOT_CLICK="x,y;r:x,y;menu:Delete;key:Up"` to
   click, open a context menu, pick a menu item or press a key first
