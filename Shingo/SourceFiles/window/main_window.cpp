@@ -91,12 +91,17 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 MainWindow::~MainWindow() = default;
 
 void MainWindow::closeEvent(QCloseEvent *e) {
-	if (!_quitting && _tray->available() && Core::CloseToTraySetting()) {
+	if (!_quitting && _tray->shown()) {
 		e->ignore();
 		hide();
 		return;
 	}
 	RpWindow::closeEvent(e);
+	// Like Telegram, closing the window quits, even when chat windows are
+	// open, which Qt would keep running for.
+	if (e->isAccepted() && !_quitting) {
+		quit();
+	}
 }
 
 void MainWindow::quit() {

@@ -20,9 +20,10 @@ void SetNotificationPreviewSetting(bool enabled);
 [[nodiscard]] bool NotificationSoundSetting();
 void SetNotificationSoundSetting(bool enabled);
 
-// Closing the window keeps Shingo running in the tray.
-[[nodiscard]] bool CloseToTraySetting();
-void SetCloseToTraySetting(bool enabled);
+// The tray icon is shown, and closing the window keeps Shingo running
+// there, like Telegram's "Show tray icon". Off by default.
+[[nodiscard]] bool TrayIconSetting();
+void SetTrayIconSetting(bool enabled);
 
 // The chat info column is open next to the chat.
 [[nodiscard]] bool InfoPanelSetting();

@@ -67,8 +67,9 @@ Early. Implemented so far:
   with your phone both ways
 - Desktop notifications with Signal's sound, inline replies on KDE
   Plasma, and chats you muted on your phone staying quiet
-- A tray icon and taskbar badge with the unread count; closing the window
-  keeps Shingo running in the tray (Settings in the side menu)
+- A taskbar badge with the unread count, and a tray icon with it if you
+  turn on Show tray icon in Settings (side menu): then closing the window
+  keeps Shingo running in the tray, otherwise it quits
 - A chat info column like Telegram's (click the chat header): the
   contact's number and About line or the group's description, shared
   photos, videos, files and voice messages, group members with their

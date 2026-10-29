@@ -2,6 +2,7 @@
 #include "window/window_tray.h"
 
 #include "base/event_filter.h"
+#include "core/settings.h"
 #include "ui/painter.h"
 
 #include <QtDBus/QDBusConnection>
@@ -81,15 +82,41 @@ constexpr auto kLauncherRetryDelay = crl::time(5000);
 
 Tray::Tray(not_null<QWidget*> window, Fn<void()> quit)
 : _window(window)
+, _quit(std::move(quit))
 , _launcherRetry([=] { updateLauncherCount(); }) {
 	_launcherRetry.callOnce(kLauncherRetryDelay);
-	if (!QSystemTrayIcon::isSystemTrayAvailable()) {
-		return;
+	updateShown();
+	Core::SettingsChanges(
+	) | rpl::on_next([=] {
+		updateShown();
+	}, _lifetime);
+}
+
+Tray::~Tray() = default;
+
+bool Tray::available() const {
+	return QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+bool Tray::shown() const {
+	return _icon != nullptr;
+}
+
+void Tray::updateShown() {
+	const auto show = available() && Core::TrayIconSetting();
+	if (show && !_icon) {
+		createIcon();
+	} else if (!show && _icon) {
+		_icon = nullptr;
+		_menu = nullptr;
 	}
+}
+
+void Tray::createIcon() {
 	_icon = std::make_unique<QSystemTrayIcon>();
 	_menu = std::make_unique<QMenu>();
 	_menu->addAction(u"Open Shingo"_q, [=] { Activate(_window); });
-	_menu->addAction(u"Quit"_q, std::move(quit));
+	_menu->addAction(u"Quit"_q, _quit);
 	_icon->setContextMenu(_menu.get());
 	_icon->setToolTip(QCoreApplication::applicationName());
 	QObject::connect(
@@ -109,12 +136,6 @@ Tray::Tray(not_null<QWidget*> window, Fn<void()> quit)
 		}
 		return base::EventFilterResult::Continue;
 	});
-}
-
-Tray::~Tray() = default;
-
-bool Tray::available() const {
-	return _icon != nullptr;
 }
 
 void Tray::setUnreadCount(int count) {

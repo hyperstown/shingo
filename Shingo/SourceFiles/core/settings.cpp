@@ -76,11 +76,11 @@ void SetNotificationSoundSetting(bool enabled) {
 	Set(u"notification_sound"_q, enabled);
 }
 
-bool CloseToTraySetting() {
-	return Get(u"close_to_tray"_q, true);
+bool TrayIconSetting() {
+	return Get(u"close_to_tray"_q, false);
 }
 
-void SetCloseToTraySetting(bool enabled) {
+void SetTrayIconSetting(bool enabled) {
 	Set(u"close_to_tray"_q, enabled);
 }
 

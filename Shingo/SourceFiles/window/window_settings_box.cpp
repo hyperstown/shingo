@@ -56,11 +56,11 @@ void SettingsBox(
 		Core::SetNotificationSoundSetting);
 
 	if (trayAvailable) {
-		section(u"Window"_q);
+		section(u"System integration"_q);
 		toggle(
-			u"Keep running in the tray when closed"_q,
-			Core::CloseToTraySetting(),
-			Core::SetCloseToTraySetting);
+			u"Show tray icon"_q,
+			Core::TrayIconSetting(),
+			Core::SetTrayIconSetting);
 	}
 	// Like Telegram's Settings > Advanced > Spell checker.
 	section(u"Spell checker"_q);
