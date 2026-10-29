@@ -133,6 +133,10 @@ public:
 	void setArchived(const QString &conversationId, bool archived);
 	void setPinned(const QString &conversationId, bool pinned);
 	void setMarkedUnread(const QString &conversationId, bool unread);
+	// Blocking and unblocking go to our other devices too, like reports.
+	void setBlocked(const QString &conversationId, bool blocked);
+	// Reports someone's latest messages as spam, blocking them if `block`.
+	void reportSpam(const QString &conversationId, bool block);
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
 	// In every chat, or only in `conversationId`.

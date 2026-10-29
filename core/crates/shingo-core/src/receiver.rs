@@ -93,6 +93,18 @@ fn unpad(mut plaintext: Vec<u8>) -> Result<Vec<u8>> {
     Err(ReceiveError::Malformed("padding"))
 }
 
+/// The server's id for an envelope, which spam reports name messages by.
+fn server_guid(envelope: &proto::Envelope) -> Option<String> {
+    envelope
+        .server_guid
+        .clone()
+        .filter(|guid| !guid.is_empty())
+        .or_else(|| {
+            let bytes = <[u8; 16]>::try_from(envelope.server_guid_binary.as_deref()?).ok()?;
+            Some(uuid::Uuid::from_bytes(bytes).to_string())
+        })
+}
+
 fn parse_service_id(binary: Option<&[u8]>, text: Option<&str>) -> Option<ServiceId> {
     binary
         .filter(|bytes| !bytes.is_empty())
@@ -371,6 +383,13 @@ impl Receiver {
             )
             .await?;
         }
+        if let Some(token) = envelope.report_spam_token.as_deref().filter(|token| !token.is_empty())
+            && sender.service_id != self.aci.service_id_string()
+        {
+            self.store
+                .ensure_conversation(&sender.service_id, ConversationKind::Direct)?;
+            self.store.set_report_spam_token(&sender.service_id, token)?;
+        }
         self.handle_content(&envelope, &sender, content)
     }
 
@@ -392,6 +411,9 @@ impl Receiver {
                 };
                 let (conversation_id, _) = self
                     .conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+                if self.is_blocked(&sender.service_id, &conversation_id)? {
+                    return Ok(Vec::new());
+                }
                 self.apply_edit(
                     &conversation_id,
                     &sender.service_id,
@@ -411,6 +433,9 @@ impl Receiver {
                     }
                     Some(sync_message::Content::Verified(verified)) => {
                         events.extend(self.handle_verified_sync(verified)?);
+                    }
+                    Some(sync_message::Content::MessageRequestResponse(response)) => {
+                        events.extend(self.handle_message_request_response(response)?);
                     }
                     Some(sync_message::Content::Contacts(contacts)) => {
                         // Downloaded by the contacts worker, off this thread.
@@ -514,6 +539,9 @@ impl Receiver {
         }
         let (conversation_id, group) =
             self.conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+        if self.is_blocked(&sender.service_id, &conversation_id)? {
+            return Ok(Vec::new());
+        }
         if let Some(delete) = &message.delete {
             return self.apply_remote_delete(
                 &conversation_id,
@@ -568,8 +596,11 @@ impl Receiver {
             expires_at: None,
             body_ranges: &text::ranges_of(body, &message.body_ranges),
         })?;
-        if stored.is_some() {
+        if let Some(message) = &stored {
             self.store.unarchive_for_message(&conversation_id)?;
+            if let Some(guid) = server_guid(envelope) {
+                self.store.set_server_guid(message.id, &guid)?;
+            }
         }
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
@@ -680,6 +711,58 @@ impl Receiver {
         self.queue_downloads(&attachments);
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
+    }
+
+    /// Messages from someone blocked, or in a blocked group, are dropped,
+    /// like Signal-Desktop's `MessageReceiver` does.
+    fn is_blocked(&self, sender: &str, conversation_id: &str) -> Result<bool> {
+        let blocked = self.store.is_blocked(sender)?
+            || (conversation_id != sender && self.store.is_blocked(conversation_id)?);
+        if blocked {
+            log::info!("dropping a message from someone blocked");
+        }
+        Ok(blocked)
+    }
+
+    /// A message request answered on another of our devices: blocking
+    /// and accepting (which unblocks) apply here too. Mirrors
+    /// Signal-Desktop's `onMessageRequestResponse`.
+    fn handle_message_request_response(
+        &self,
+        response: &proto::sync_message::MessageRequestResponse,
+    ) -> Result<Vec<Event>> {
+        use sync_message::message_request_response::Type;
+        let group_id = response.group_id.as_deref().filter(|id| !id.is_empty());
+        let id = match group_id {
+            Some(group_id) => groups::conversation_id_of(group_id),
+            None => {
+                let Some(thread) = parse_service_id(
+                    response.thread_aci_binary.as_deref(),
+                    response.thread_aci.as_deref(),
+                ) else {
+                    return Ok(Vec::new());
+                };
+                thread.service_id_string()
+            }
+        };
+        let blocked = match response.r#type() {
+            Type::Accept => false,
+            Type::Block | Type::BlockAndSpam | Type::BlockAndDelete => true,
+            _ => return Ok(Vec::new()),
+        };
+        let kind = if group_id.is_some() {
+            ConversationKind::Group
+        } else {
+            ConversationKind::Direct
+        };
+        self.store.ensure_conversation(&id, kind)?;
+        self.store.set_blocked(&id, blocked)?;
+        Ok(self
+            .store
+            .conversation(&id)?
+            .map(|conversation| Event::ConversationUpdated { conversation })
+            .into_iter()
+            .collect())
     }
 
     /// We verified a contact's safety number on another device.
@@ -1208,6 +1291,60 @@ mod tests {
         assert_eq!(conversations[0].id, alice.aci.service_id_string());
         assert_eq!(conversations[0].title, "+15550001111");
         assert_eq!(conversations[0].unread, 2);
+    }
+
+    #[test]
+    fn blocked_people_are_dropped_and_reportable() {
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let encrypted = futures::executor::block_on(message_encrypt(
+            &pad(&text("buy now", 1000)),
+            &our_address,
+            &alice.address,
+            &mut alice.store.session_store,
+            &mut alice.store.identity_store,
+            SystemTime::now(),
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        let envelope = proto::Envelope {
+            r#type: Some(envelope::Type::PrekeyMessage.into()),
+            source_service_id: Some(alice_id.clone()),
+            source_device_id: Some(1),
+            destination_service_id: Some(our_address.name().to_owned()),
+            client_timestamp: Some(1000),
+            server_timestamp: Some(1001),
+            server_guid_binary: Some(vec![7; 16]),
+            report_spam_token: Some(vec![9; 8]),
+            content: Some(encrypted.serialize().to_vec()),
+            ..Default::default()
+        };
+        let events = receiver.process(&envelope.encode_to_vec()).unwrap();
+        assert_eq!(added_bodies(&events), ["buy now"]);
+        let (token, guids) = receiver.store.spam_report(&alice_id).unwrap();
+        assert_eq!(token, Some(vec![9; 8]));
+        assert_eq!(guids, ["07070707-0707-0707-0707-070707070707"]);
+
+        // Blocked on the phone: what they send next is dropped.
+        let block = proto::sync_message::MessageRequestResponse {
+            thread_aci: Some(alice_id.clone()),
+            r#type: Some(sync_message::message_request_response::Type::Block.into()),
+            ..Default::default()
+        };
+        let events = receiver.handle_message_request_response(&block).unwrap();
+        assert!(matches!(&events[..], [Event::ConversationUpdated { conversation }]
+            if conversation.blocked && !conversation.contact));
+        let events = deliver(&receiver, &our_address, &mut alice, &text("again", 2000), 2000);
+        assert!(added_bodies(&events).is_empty());
+
+        let accept = proto::sync_message::MessageRequestResponse {
+            r#type: Some(sync_message::message_request_response::Type::Accept.into()),
+            ..block
+        };
+        receiver.handle_message_request_response(&accept).unwrap();
+        let events = deliver(&receiver, &our_address, &mut alice, &text("sorry", 3000), 3000);
+        assert_eq!(added_bodies(&events), ["sorry"]);
+        assert!(receiver.store.conversation(&alice_id).unwrap().unwrap().contact);
     }
 
     #[test]

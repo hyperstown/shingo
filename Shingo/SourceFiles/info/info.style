@@ -94,6 +94,14 @@ infoIconMediaVideo: icon {{ "info/info_media_video", windowBoldFg }};
 infoIconMediaFile: icon {{ "info/info_media_file", windowBoldFg }};
 infoIconMediaVoice: icon {{ "info/info_media_voice", windowBoldFg }};
 
+infoAttentionButton: SettingsButton(infoMediaButton) {
+	textFg: attentionButtonFg;
+	textFgOver: attentionButtonFgOver;
+}
+infoIconBlock: icon {{ "info/info_block", attentionButtonFg }};
+infoIconReport: icon {{ "info/info_report", attentionButtonFg }};
+infoReportCheckboxPadding: margins(22px, 14px, 22px, 4px);
+
 infoMembersHeaderHeight: 56px;
 infoMembersIcon: icon {{ "info/info_members", windowBoldFg }};
 infoMembersIconPosition: point(20px, 16px);

@@ -101,6 +101,8 @@ pub struct Conversation {
     /// profile, and not blocked or hidden. Mirrors Signal-Desktop's
     /// `isSignalConnection`.
     pub contact: bool,
+    /// Blocked here or on the phone: their messages are dropped.
+    pub blocked: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -551,6 +553,73 @@ impl Store {
             params![id, profile_sharing, blocked, hidden],
         )?;
         Ok(())
+    }
+
+    /// Blocks someone or unblocks them. Like Signal's message request
+    /// responses, blocking also stops sharing our profile with them and
+    /// unblocking starts it again. Mirrors Signal-Desktop's
+    /// `applyMessageRequestResponse`.
+    pub fn set_blocked(&self, id: &str, blocked: bool) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations
+             SET blocked = ?2, profile_sharing = NOT ?2, hidden = hidden AND ?2
+             WHERE id = ?1",
+            params![id, blocked],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_blocked(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .connection()
+            .query_row("SELECT blocked FROM conversations WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_server_guid(&self, message_id: i64, guid: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE messages SET server_guid = ?2 WHERE id = ?1",
+            params![message_id, guid],
+        )?;
+        Ok(())
+    }
+
+    /// The token the server sent with someone's latest message, which a
+    /// spam report about them includes.
+    pub fn set_report_spam_token(&self, id: &str, token: &[u8]) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET report_spam_token = ?2 WHERE id = ?1",
+            params![id, token],
+        )?;
+        Ok(())
+    }
+
+    /// What a spam report about someone sends: their token and the server
+    /// GUIDs of their newest messages, three like the server takes.
+    /// Mirrors Signal-Desktop's `getMessageServerGuidsForSpam`.
+    pub fn spam_report(&self, id: &str) -> Result<(Option<Vec<u8>>, Vec<String>)> {
+        let connection = self.connection();
+        let token = connection
+            .query_row(
+                "SELECT report_spam_token FROM conversations WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten();
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT server_guid FROM messages
+             WHERE conversation_id = ?1 AND outgoing = 0 AND server_guid IS NOT NULL
+             ORDER BY received_at DESC, sent_at DESC
+             LIMIT 3",
+        )?;
+        let guids = statement
+            .query_map([id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok((token, guids))
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
@@ -1651,7 +1720,8 @@ const CONVERSATION_QUERY: &str = concat!(
         c.kind = 0 AND (c.profile_sharing OR c.contact_name IS NOT NULL)
             AND NOT c.blocked AND NOT c.hidden,
         COALESCE(c.pinned, 0),
-        c.marked_unread
+        c.marked_unread,
+        c.blocked
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1759,6 +1829,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             contact: row.get(22)?,
             pinned: row.get(23)?,
             marked_unread: row.get(24)?,
+            blocked: row.get(25)?,
             id,
         },
         avatar: row.get(5)?,

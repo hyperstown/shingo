@@ -246,6 +246,10 @@ const MIGRATIONS: &[&str] = &[
     // 19: attachments from the phone's message history are checked
     // against the file's hash instead of a digest.
     "ALTER TABLE attachments ADD COLUMN plaintext_hash BLOB;",
+    // 20: what reporting spam sends: the server's GUID of each message we
+    // get, and the token it gave with someone's latest message.
+    "ALTER TABLE messages ADD COLUMN server_guid TEXT;
+    ALTER TABLE conversations ADD COLUMN report_spam_token BLOB;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

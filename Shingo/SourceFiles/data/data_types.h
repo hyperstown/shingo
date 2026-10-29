@@ -50,6 +50,8 @@ struct Conversation {
 	bool markedUnread = false; // Until it's opened.
 	// In our contacts: in the phone's address book or sharing our profile.
 	bool contact = false;
+	// Their messages are dropped, and we can't write to them.
+	bool blocked = false;
 };
 
 enum class AttachmentKind {

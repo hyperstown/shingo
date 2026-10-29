@@ -40,6 +40,9 @@ private:
 	void addDetails();
 	void addMedia();
 	void addMembers();
+	void addActions();
+	void confirmBlock(bool blocked);
+	void confirmReportSpam();
 	void showMuteMenu();
 	void showTimerMenu();
 
@@ -49,6 +52,7 @@ private:
 	Data::ConversationInfo _info;
 	int _timer = 0;
 	Data::VerifiedState _verified = Data::VerifiedState::Default;
+	bool _blocked = false;
 	not_null<Ui::VerticalLayout*> _sections;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 

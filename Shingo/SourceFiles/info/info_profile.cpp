@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "info/info_profile.h"
 
+#include "base/timer.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "info/info_safety_box.h"
@@ -13,6 +14,7 @@
 #include "ui/toast/toast.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/mute_menu.h"
 #include "ui/widgets/popup_menu.h"
@@ -34,8 +36,46 @@
 namespace Info {
 namespace {
 
+// Confirming blocking or reporting someone waits this long, so that the
+// click that opened the box can't also confirm it.
+constexpr auto kConfirmDelay = 2;
+
 [[nodiscard]] QString Count(int count, const QString &one, const QString &many) {
 	return (count == 1) ? (u"1 "_q + one) : u"%1 %2"_q.arg(count).arg(many);
+}
+
+// A box button that counts down before it works.
+void AddDelayedButton(
+		not_null<Ui::GenericBox*> box,
+		const QString &text,
+		Fn<void()> callback,
+		const style::RoundButton &st) {
+	struct State {
+		rpl::variable<int> left = kConfirmDelay;
+		base::Timer timer;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	const auto button = box->addButton(
+		state->left.value() | rpl::map([=](int left) {
+			return left ? u"%1 (%2)"_q.arg(text).arg(left) : text;
+		}),
+		[=] {
+			if (!state->left.current()) {
+				callback();
+			}
+		},
+		st);
+	button->setTextFgOverride(anim::with_alpha(st.textFg->c, 0.5));
+	state->timer.setCallback([=] {
+		state->left = state->left.current() - 1;
+		if (!state->left.current()) {
+			state->timer.cancel();
+			if (button) {
+				button->setTextFgOverride(std::nullopt);
+			}
+		}
+	});
+	state->timer.callEach(crl::time(1000));
 }
 
 [[nodiscard]] QString CoverStatus(const Data::Conversation &conversation) {
@@ -484,9 +524,11 @@ ProfileWidget::ProfileWidget(
 		return (conversation.id == _id);
 	}) | rpl::on_next([=](const Data::Conversation &conversation) {
 		if (_timer != conversation.expireTimer
-			|| _verified != conversation.verified) {
+			|| _verified != conversation.verified
+			|| _blocked != conversation.blocked) {
 			_timer = conversation.expireTimer;
 			_verified = conversation.verified;
+			_blocked = conversation.blocked;
 			refresh();
 		}
 		reload();
@@ -506,6 +548,7 @@ ProfileWidget::ProfileWidget(
 	if (const auto conversation = _session->conversation(_id)) {
 		_timer = conversation->expireTimer;
 		_verified = conversation->verified;
+		_blocked = conversation->blocked;
 	}
 	refresh();
 	reload();
@@ -579,6 +622,7 @@ void ProfileWidget::refresh() {
 	addDetails();
 	addMedia();
 	addMembers();
+	addActions();
 	if (_sections->count() > 0) {
 		_sections->add(object_ptr<Ui::FixedHeightWidget>(
 			_sections,
@@ -764,6 +808,108 @@ void ProfileWidget::addMembers() {
 		std::move(members)));
 	list->clicks(
 	) | rpl::start_to_stream(_memberRequests, list->lifetime());
+}
+
+// Signal's chat actions, where Telegram has "Block user".
+void ProfileWidget::addActions() {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation || conversation->group || _session->isSelf(_id)) {
+		return;
+	}
+	if (_sections->count() > 0) {
+		_sections->add(object_ptr<Ui::FixedHeightWidget>(
+			_sections,
+			st::infoSectionSkip));
+	}
+	_sections->add(object_ptr<Ui::BoxContentDivider>(_sections));
+	_sections->add(object_ptr<Ui::FixedHeightWidget>(
+		_sections,
+		st::infoSectionSkip));
+	const auto add = [&](
+			const QString &text,
+			const style::icon &icon,
+			Fn<void()> callback) {
+		const auto button = _sections->add(object_ptr<Ui::SettingsButton>(
+			_sections,
+			rpl::single(text),
+			st::infoAttentionButton));
+		Ui::AddButtonIcon(button, icon);
+		button->setClickedCallback(std::move(callback));
+	};
+	const auto blocked = conversation->blocked;
+	add(
+		blocked ? u"Unblock"_q : u"Block"_q,
+		st::infoIconBlock,
+		[=] { confirmBlock(!blocked); });
+	add(u"Report spam"_q, st::infoIconReport, [=] { confirmReportSpam(); });
+}
+
+// Signal-Desktop's ConversationDetailsActions confirmations.
+void ProfileWidget::confirmBlock(bool blocked) {
+	const auto service = _session->service();
+	const auto id = _id;
+	const auto name = _session->name(_id);
+	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(blocked
+			? u"Block %1?"_q.arg(name)
+			: u"Unblock %1?"_q.arg(name)));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(blocked
+				? u"Blocked people won't be able to call you or send you "
+					"messages."_q
+				: u"You will be able to message and call each other."_q),
+			st::boxLabel));
+		AddDelayedButton(box, blocked ? u"Block"_q : u"Unblock"_q, [=] {
+			service->setBlocked(id, blocked);
+			box->closeBox();
+		}, blocked ? st::attentionBoxButton : st::defaultBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void ProfileWidget::confirmReportSpam() {
+	const auto service = _session->service();
+	const auto id = _id;
+	const auto blocked = _blocked;
+	const auto name = _session->name(_id);
+	const auto weak = QPointer<QWidget>(window());
+	const auto report = [=](bool block) {
+		service->reportSpam(id, block);
+		if (weak) {
+			Ui::Toast::Show(weak, block
+				? u"Reported as spam and blocked."_q
+				: u"Reported as spam."_q);
+		}
+	};
+	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Report as spam?"_q));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(u"Signal will be notified that this person may be "
+				"sending spam. Signal can't see the content of any chats."_q),
+			st::boxLabel));
+		// Signal's "Report and block", as Telegram asks such things.
+		const auto block = blocked
+			? nullptr
+			: box->addRow(
+				object_ptr<Ui::Checkbox>(
+					box,
+					u"Also block %1"_q.arg(name),
+					false,
+					st::defaultBoxCheckbox),
+				st::infoReportCheckboxPadding);
+		AddDelayedButton(box, u"Report spam"_q, [=] {
+			const auto andBlock = block && block->checked();
+			box->closeBox();
+			report(andBlock);
+		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
 }
 
 } // namespace Info

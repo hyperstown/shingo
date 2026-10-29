@@ -14,6 +14,7 @@ class Session;
 
 namespace Ui {
 class BoxContent;
+class FlatButton;
 class FlatLabel;
 class IconButton;
 class IconButtonWithText;
@@ -137,6 +138,7 @@ private:
 	not_null<Ui::IconButtonWithText*> _timer;
 	not_null<ChatHelpers::EmojiButton*> _emoji;
 	not_null<SendButton*> _send;
+	not_null<Ui::FlatButton*> _unblock;
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
 	std::optional<Data::Message> _editing;

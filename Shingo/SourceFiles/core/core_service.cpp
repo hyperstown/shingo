@@ -118,6 +118,7 @@ namespace {
 		.pinned = int(map[u"pinned"_q].toInteger()),
 		.markedUnread = map[u"marked_unread"_q].toBool(),
 		.contact = map[u"contact"_q].toBool(),
+		.blocked = map[u"blocked"_q].toBool(),
 	};
 }
 
@@ -847,6 +848,22 @@ void Service::setPinned(const QString &conversationId, bool pinned) {
 		{ u"type"_q, u"set_pinned"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"pinned"_q, pinned },
+	});
+}
+
+void Service::setBlocked(const QString &conversationId, bool blocked) {
+	send(QCborMap{
+		{ u"type"_q, u"set_blocked"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"blocked"_q, blocked },
+	});
+}
+
+void Service::reportSpam(const QString &conversationId, bool block) {
+	send(QCborMap{
+		{ u"type"_q, u"report_spam"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"block"_q, block },
 	});
 }
 

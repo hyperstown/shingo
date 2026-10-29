@@ -194,7 +194,8 @@ where
             body: response.body,
         });
     }
-    Ok(serde_json::from_slice(response.body.as_deref().unwrap_or(b"{}"))?)
+    let body = response.body.as_deref().filter(|body| !body.is_empty());
+    Ok(serde_json::from_slice(body.unwrap_or(b"{}"))?)
 }
 
 pub fn basic_auth(username: &str, password: &str) -> HeaderValue {

@@ -129,6 +129,10 @@ Widget::Widget(
 	_composer.get(),
 	st::historyAttachEmoji))
 , _send(Ui::CreateChild<SendButton>(_composer.get()))
+, _unblock(Ui::CreateChild<Ui::FlatButton>(
+	_composer.get(),
+	u"Unblock"_q,
+	st::historyUnblock))
 , _editBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
 	_editBar.get(),
@@ -436,6 +440,10 @@ void Widget::setupComposer() {
 	) | rpl::on_next([=] {
 		updateGeometry();
 	}, _field->lifetime());
+	// Like Telegram's bar, which unblocks right away.
+	_unblock->setClickedCallback([=] {
+		_session->service()->setBlocked(_id, false);
+	});
 	_send->setClickedCallback([=] {
 		send();
 	});
@@ -1022,6 +1030,7 @@ void Widget::updateTitle() {
 	_status->setText(conversation ? Status(*conversation) : QString());
 	const auto sending = canSend();
 	const auto timer = conversation ? conversation->expireTimer : 0;
+	_unblock->setVisible(conversation && conversation->blocked);
 	_field->setVisible(sending);
 	_send->setVisible(sending);
 	_attach->setVisible(sending);
@@ -1059,7 +1068,7 @@ bool Widget::confirmSafety(Fn<void()> send) {
 
 bool Widget::canSend() const {
 	const auto conversation = _session->conversation(_id);
-	return !conversation || !conversation->left;
+	return !conversation || (!conversation->left && !conversation->blocked);
 }
 
 void Widget::markRead() {
@@ -1152,6 +1161,7 @@ void Widget::updateGeometry() {
 		1));
 	const auto composer = composerHeight();
 	_composer->setGeometry(0, height() - composer, width(), composer);
+	_unblock->setGeometry(0, st::lineWidth, width(), composer - st::lineWidth);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());

@@ -68,6 +68,17 @@ pub enum Command {
     CancelLinking,
     /// Tries the message transfer again after it failed.
     RetryTransfer,
+    /// Blocks someone, or unblocks them.
+    SetBlocked {
+        conversation_id: String,
+        blocked: bool,
+    },
+    /// Reports someone's latest messages as spam, blocking them too if
+    /// `block`.
+    ReportSpam {
+        conversation_id: String,
+        block: bool,
+    },
     /// Stops the message transfer and unlinks, like Desktop's "Cancel
     /// linking".
     CancelTransfer,
@@ -2111,6 +2122,103 @@ impl Shared {
         }
     }
 
+    /// Blocks or unblocks someone here and tells our other devices, like
+    /// Signal-Desktop's `blockConversation` and `acceptConversation`.
+    async fn set_blocked(self: Arc<Self>, conversation_id: String, blocked: bool) {
+        use proto::sync_message::message_request_response::Type;
+        if let Err(error) = self.store.set_blocked(&conversation_id, blocked) {
+            log::error!("database error: {error}");
+            return;
+        }
+        self.push_conversation(&conversation_id);
+        let response = if blocked { Type::Block } else { Type::Accept };
+        self.sync_message_request_response(&conversation_id, response)
+            .await;
+    }
+
+    /// Reports someone's newest messages as spam, and blocks them if
+    /// `block`. Mirrors Signal-Desktop's `reportSpam`, `blockAndReportSpam`
+    /// and `reportSpamJobQueue`.
+    async fn report_spam(self: Arc<Self>, conversation_id: String, block: bool) {
+        use proto::sync_message::message_request_response::Type;
+        if block {
+            if let Err(error) = self.store.set_blocked(&conversation_id, true) {
+                log::error!("database error: {error}");
+                return;
+            }
+            self.push_conversation(&conversation_id);
+        }
+        let response = if block { Type::BlockAndSpam } else { Type::Spam };
+        self.sync_message_request_response(&conversation_id, response)
+            .await;
+
+        #[derive(Serialize)]
+        struct Report {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            token: Option<String>,
+        }
+        let (token, guids) = match self.store.spam_report(&conversation_id) {
+            Ok(report) => report,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        if guids.is_empty() {
+            // Messages from before we kept their GUIDs can't be reported.
+            log::info!("no messages to report as spam");
+            return;
+        }
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        use base64::Engine as _;
+        let report = Report {
+            token: token.map(|token| base64::engine::general_purpose::STANDARD.encode(token)),
+        };
+        for guid in guids {
+            let path = format!(
+                "/v1/messages/report/{}/{}",
+                attachments::encode_component(&conversation_id),
+                attachments::encode_component(&guid)
+            );
+            let result: Result<serde::de::IgnoredAny, _> = net::send_json(
+                &*chat,
+                http::Method::POST,
+                &path,
+                http::HeaderMap::new(),
+                &report,
+            )
+            .await;
+            if let Err(error) = result {
+                log::warn!("failed to report a message as spam: {error}");
+            }
+        }
+    }
+
+    async fn sync_message_request_response(
+        &self,
+        conversation_id: &str,
+        response: proto::sync_message::message_request_response::Type,
+    ) {
+        let Some(thread) = ServiceId::parse_from_service_id_string(conversation_id) else {
+            return;
+        };
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        if let Err(error) = outgoing
+            .send_message_request_response(&chat, thread, response)
+            .await
+        {
+            log::warn!("failed to tell our devices about the chat: {error}");
+        }
+    }
+
     fn push_safety_number(&self, conversation_id: &str) {
         let Some(account) = self.linked_account() else {
             return;
@@ -2497,6 +2605,20 @@ impl Core {
             Command::StartLinking { device_name } => self.start_linking(device_name),
             Command::CancelLinking => self.cancel_linking(),
             Command::RetryTransfer => self.shared.retry_transfer(),
+            Command::SetBlocked {
+                conversation_id,
+                blocked,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().set_blocked(conversation_id, blocked));
+            }
+            Command::ReportSpam {
+                conversation_id,
+                block,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().report_spam(conversation_id, block));
+            }
             Command::CancelTransfer => self.shared.cancel_transfer(),
             Command::LoadConversations => {
                 let shared = self.shared.clone();

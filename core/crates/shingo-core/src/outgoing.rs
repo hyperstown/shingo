@@ -572,6 +572,39 @@ impl Outgoing {
         .await
     }
 
+    /// Tells our other devices how we answered a chat: blocking,
+    /// unblocking (accepting) or reporting it, like Signal-Desktop's
+    /// `syncMessageRequestResponse`.
+    pub async fn send_message_request_response(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        thread: ServiceId,
+        response: proto::sync_message::message_request_response::Type,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::MessageRequestResponse(
+                    proto::sync_message::MessageRequestResponse {
+                        thread_aci: Some(thread.service_id_string()),
+                        thread_aci_binary: Some(thread.service_id_binary()),
+                        r#type: Some(response.into()),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
     /// Asks our phone for its contact list.
     pub async fn send_contacts_request(&self, chat: &AuthenticatedChatConnection) -> Result<()> {
         let content = proto::Content {

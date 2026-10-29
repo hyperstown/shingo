@@ -330,6 +330,22 @@ historyMessagesTTL: IconButtonWithText {
 
 	font: font(10px semibold);
 }
+// Telegram's bar in place of the composer for someone blocked.
+historyUnblock: FlatButton {
+	color: attentionButtonFg;
+	overColor: attentionButtonFgOver;
+	bgColor: historyComposeButtonBg;
+	overBgColor: historyComposeButtonBgOver;
+	width: -32px;
+	height: 46px;
+	textTop: 14px;
+	font: semiboldFont;
+	overFont: semiboldFont;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: historyComposeButtonBgRipple;
+	}
+}
+
 historySend: IconButton(defaultIconButton) {
 	width: 44px;
 	height: 46px;
