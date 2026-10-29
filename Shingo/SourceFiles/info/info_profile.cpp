@@ -78,6 +78,26 @@ void AddDelayedButton(
 	state->timer.callEach(crl::time(1000));
 }
 
+// A short value at the right of a button, like Telegram's settings show.
+void AddRightLabel(
+		not_null<Ui::SettingsButton*> button,
+		const QString &text,
+		const style::FlatLabel &st) {
+	const auto label = Ui::CreateChild<Ui::FlatLabel>(button.get(), text, st);
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	label->resizeToWidth(label->textMaxWidth());
+	label->show();
+	rpl::combine(
+		button->sizeValue(),
+		label->sizeValue()
+	) | rpl::on_next([=](QSize size, QSize labelSize) {
+		label->moveToRight(
+			st::infoRightLabelSkip,
+			(size.height() - labelSize.height()) / 2,
+			size.width());
+	}, label->lifetime());
+}
+
 [[nodiscard]] QString CoverStatus(const Data::Conversation &conversation) {
 	if (!conversation.group) {
 		return QString();
@@ -665,19 +685,6 @@ void ProfileWidget::addDetails() {
 			rows.push_back({ _info.about, u"About"_q, copy(_info.about) });
 		}
 	}
-	if (conversation && !conversation->group && !_session->isSelf(_id)) {
-		const auto session = _session;
-		const auto id = _id;
-		rows.push_back({
-			(conversation->verified == Data::VerifiedState::Verified
-				? u"Verified"_q
-				: conversation->verified == Data::VerifiedState::Unverified
-				? u"Changed since you verified it"_q
-				: u"Not verified"_q),
-			u"Safety number"_q,
-			[=] { _showBox(Box(SafetyNumberBox, session, id)); },
-		});
-	}
 	if (conversation && !conversation->left) {
 		rows.push_back({
 			(conversation->expireTimer
@@ -828,14 +835,29 @@ void ProfileWidget::addActions() {
 	const auto add = [&](
 			const QString &text,
 			const style::icon &icon,
-			Fn<void()> callback) {
+			Fn<void()> callback,
+			const style::SettingsButton &st = st::infoAttentionButton) {
 		const auto button = _sections->add(object_ptr<Ui::SettingsButton>(
 			_sections,
 			rpl::single(text),
-			st::infoAttentionButton));
+			st));
 		Ui::AddButtonIcon(button, icon);
 		button->setClickedCallback(std::move(callback));
+		return button;
 	};
+	const auto session = _session;
+	const auto id = _id;
+	const auto safety = add(u"View safety number"_q, st::infoIconSafety, [=] {
+		_showBox(Box(SafetyNumberBox, session, id));
+	}, st::infoMediaButton);
+	if (conversation->verified != Data::VerifiedState::Default) {
+		const auto verified = (conversation->verified
+			== Data::VerifiedState::Verified);
+		AddRightLabel(
+			safety,
+			verified ? u"Verified"_q : u"Changed"_q,
+			verified ? st::infoVerifiedLabel : st::infoChangedLabel);
+	}
 	const auto blocked = conversation->blocked;
 	add(
 		blocked ? u"Unblock"_q : u"Block"_q,

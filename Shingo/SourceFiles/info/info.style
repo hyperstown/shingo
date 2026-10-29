@@ -101,6 +101,14 @@ infoAttentionButton: SettingsButton(infoMediaButton) {
 infoIconBlock: icon {{ "info/info_block", attentionButtonFg }};
 infoIconReport: icon {{ "info/info_report", attentionButtonFg }};
 infoReportCheckboxPadding: margins(22px, 14px, 22px, 4px);
+infoIconSafety: icon {{ "menu/lock", windowBoldFg }};
+infoRightLabelSkip: 22px;
+infoVerifiedLabel: FlatLabel(defaultFlatLabel) {
+	textFg: windowActiveTextFg;
+}
+infoChangedLabel: FlatLabel(defaultFlatLabel) {
+	textFg: attentionButtonFg;
+}
 
 infoMembersHeaderHeight: 56px;
 infoMembersIcon: icon {{ "info/info_members", windowBoldFg }};
