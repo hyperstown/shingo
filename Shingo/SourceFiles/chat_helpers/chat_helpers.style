@@ -112,3 +112,16 @@ historyAttachEmoji: IconButton(defaultIconButton) {
 historyEmojiCircleLine: 1.5;
 historyEmojiCircleFg: historyComposeIconFg;
 historyEmojiCircleFgOver: historyComposeIconFgOver;
+
+// A language in Manage dictionaries: its name over what we have of it.
+dictionariesButton: SettingsButton(defaultSettingsButton) {
+	height: 40px;
+	padding: margins(22px, 8px, 22px, 8px);
+	style: TextStyle(defaultTextStyle) {
+		font: font(14px semibold);
+	}
+}
+dictionariesState: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+}
+dictionariesStatePosition: point(22px, 29px);

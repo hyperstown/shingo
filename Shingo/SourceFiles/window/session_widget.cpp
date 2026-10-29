@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/session_widget.h"
 
+#include "chat_helpers/spelling.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "dialogs/dialogs_widget.h"
@@ -33,6 +34,7 @@ SessionWidget::SessionWidget(
 	showBox,
 	Core::InfoPanelSetting()))
 , _separator(Ui::CreateChild<Ui::RpWidget>(this)) {
+	Spelling::Start();
 	_separator->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		QPainter(_separator).fillRect(clip, st::shadowFg);

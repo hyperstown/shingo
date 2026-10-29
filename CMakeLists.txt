@@ -45,7 +45,6 @@ set(desktop_app_skip_libs
     dispatch
     ffmpeg
     glibmm
-    hunspell
     iconv
     microtex
     minizip

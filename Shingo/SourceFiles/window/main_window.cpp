@@ -105,7 +105,10 @@ void MainWindow::setUnreadCount(int count) {
 void MainWindow::showSettings() {
 	ensureLayerCreated();
 	_layer->showBox(
-		Box(SettingsBox, _tray->available()),
+		Box(SettingsBox, _tray->available(), [=](
+				object_ptr<Ui::BoxContent> box) {
+			showBox(std::move(box));
+		}),
 		Ui::LayerOption::CloseOther,
 		anim::type::normal);
 }

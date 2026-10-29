@@ -36,6 +36,12 @@ Early. Implemented so far:
   messages, and who reacted in groups
 - Telegram's emoji panel by the composer: recent emoji, every emoji by
   category, search and skin tones (held or right-clicked)
+- Spell checking like Telegram's (its lib_spellcheck with Hunspell):
+  misspelled words underlined as you type, with suggestions, Add to
+  Dictionary and Ignore word in the field's Spelling menu. The
+  dictionaries come from LibreOffice's repository at a pinned commit and
+  are checked against its hashes: the ones for your languages download
+  by themselves (Settings), the rest from Manage dictionaries
 - Voice messages like Telegram's: hold the microphone to record, release
   to send or away from the field to cancel, or drag up to the lock to
   keep recording hands free; sent as Signal-Desktop sends them (MP3 with
@@ -135,6 +141,7 @@ scripts/install.sh uninstall
 | `core/` | Rust workspace: the Signal service layer on top of [libsignal](https://github.com/signalapp/libsignal) |
 | `Shingo/SourceFiles/` | The Qt/C++ app |
 | `Shingo/lib_*`, `Shingo/codegen`, `cmake/` | Telegram Desktop's [desktop-app](https://github.com/desktop-app) libraries, pinned to tdesktop v7.2.5 |
+| `Shingo/ThirdParty/` | What those libraries build in: Hunspell, the QR code generator and others |
 | `podman/` | The build container |
 
 The Rust core builds into `libshingocore.so`. The UI sends it commands and

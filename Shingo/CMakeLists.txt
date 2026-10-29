@@ -9,6 +9,7 @@ add_subdirectory(lib_base)
 add_subdirectory(lib_ui)
 add_subdirectory(lib_qr)
 add_subdirectory(codegen)
+include(cmake/lib_spellcheck.cmake)
 
 get_filename_component(src_loc SourceFiles REALPATH)
 get_filename_component(res_loc Resources REALPATH)
@@ -38,10 +39,14 @@ nice_target_sources(Shingo ${src_loc}
 PRIVATE
     ${style_files}
 
+    chat_helpers/dictionaries_box.cpp
+    chat_helpers/dictionaries_box.h
     chat_helpers/emoji_list.cpp
     chat_helpers/emoji_list.h
     chat_helpers/emoji_panel.cpp
     chat_helpers/emoji_panel.h
+    chat_helpers/spelling.cpp
+    chat_helpers/spelling.h
     contacts/contacts_box.cpp
     contacts/contacts_box.h
     contacts/contacts_list.cpp
@@ -166,6 +171,7 @@ PRIVATE
     desktop-app::lib_crl
     desktop-app::lib_ui
     desktop-app::lib_qr
+    desktop-app::lib_spellcheck
     desktop-app::external_qt
     desktop-app::external_qt_static_plugins
 )

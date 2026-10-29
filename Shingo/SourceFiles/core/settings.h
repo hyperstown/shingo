@@ -54,6 +54,15 @@ void SetRecentEmojiSetting(const QStringList &list);
 [[nodiscard]] QStringList EmojiVariantsSetting();
 void SetEmojiVariantsSetting(const QStringList &list);
 
+// Underlining misspelled words, with the dictionaries enabled by their
+// language ids, and downloading the ones for our languages by itself.
+[[nodiscard]] bool SpellcheckerSetting();
+void SetSpellcheckerSetting(bool enabled);
+[[nodiscard]] bool AutoDownloadDictionariesSetting();
+void SetAutoDownloadDictionariesSetting(bool enabled);
+[[nodiscard]] std::vector<int> DictionariesSetting();
+void SetDictionariesSetting(const std::vector<int> &ids);
+
 // Fires whenever one of the settings above changes.
 [[nodiscard]] rpl::producer<> SettingsChanges();
 

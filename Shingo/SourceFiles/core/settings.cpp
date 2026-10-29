@@ -139,6 +139,42 @@ void SetExportPathSetting(const QString &path) {
 	Changes().fire({});
 }
 
+bool SpellcheckerSetting() {
+	return Get(u"spellcheck/enabled"_q, true);
+}
+
+void SetSpellcheckerSetting(bool enabled) {
+	Set(u"spellcheck/enabled"_q, enabled);
+}
+
+bool AutoDownloadDictionariesSetting() {
+	return Get(u"spellcheck/auto_download"_q, true);
+}
+
+void SetAutoDownloadDictionariesSetting(bool enabled) {
+	Set(u"spellcheck/auto_download"_q, enabled);
+}
+
+std::vector<int> DictionariesSetting() {
+	auto result = std::vector<int>();
+	for (const auto &id : Settings().value(u"spellcheck/dictionaries"_q)
+			.toStringList()) {
+		if (const auto value = id.toInt()) {
+			result.push_back(value);
+		}
+	}
+	return result;
+}
+
+void SetDictionariesSetting(const std::vector<int> &ids) {
+	auto list = QStringList();
+	for (const auto id : ids) {
+		list.push_back(QString::number(id));
+	}
+	Settings().setValue(u"spellcheck/dictionaries"_q, list);
+	Changes().fire({});
+}
+
 QStringList RecentEmojiSetting() {
 	return Settings().value(u"emoji/recent"_q).toStringList();
 }

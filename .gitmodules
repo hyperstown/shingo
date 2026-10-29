@@ -28,3 +28,9 @@
 [submodule "Shingo/ThirdParty/xdg-desktop-portal"]
 	path = Shingo/ThirdParty/xdg-desktop-portal
 	url = https://github.com/flatpak/xdg-desktop-portal.git
+[submodule "Shingo/lib_spellcheck"]
+	path = Shingo/lib_spellcheck
+	url = https://github.com/desktop-app/lib_spellcheck.git
+[submodule "Shingo/ThirdParty/hunspell"]
+	path = Shingo/ThirdParty/hunspell
+	url = https://github.com/hunspell/hunspell.git

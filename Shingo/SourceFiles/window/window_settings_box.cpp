@@ -1,6 +1,8 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_settings_box.h"
 
+#include "chat_helpers/dictionaries_box.h"
+#include "chat_helpers/spelling.h"
 #include "core/settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
@@ -11,7 +13,10 @@
 
 namespace Window {
 
-void SettingsBox(not_null<Ui::GenericBox*> box, bool trayAvailable) {
+void SettingsBox(
+		not_null<Ui::GenericBox*> box,
+		bool trayAvailable,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	box->setTitle(rpl::single(u"Settings"_q));
 	box->setWidth(st::boxWideWidth);
 
@@ -57,6 +62,26 @@ void SettingsBox(not_null<Ui::GenericBox*> box, bool trayAvailable) {
 			Core::CloseToTraySetting(),
 			Core::SetCloseToTraySetting);
 	}
+	// Like Telegram's Settings > Advanced > Spell checker.
+	section(u"Spell checker"_q);
+	toggle(
+		u"Spell checker"_q,
+		Core::SpellcheckerSetting(),
+		Spelling::SetSpellcheckerEnabled);
+	toggle(
+		u"Download dictionaries automatically"_q,
+		Core::AutoDownloadDictionariesSetting(),
+		Spelling::SetAutoDownload);
+	const auto manage = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(u"Manage dictionaries"_q),
+			st::settingsToggle),
+		style::margins());
+	manage->setClickedCallback([=] {
+		showBox(Box(Spelling::ManageDictionariesBox));
+	});
+
 	box->addSkip(st::settingsBottomSkip);
 	box->addButton(rpl::single(u"Close"_q), [=] {
 		box->closeBox();

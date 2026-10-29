@@ -1,7 +1,9 @@
 // This file is part of Shingo, a native Signal client.
 #include "history/history_widget.h"
 
+#include "chat_helpers/dictionaries_box.h"
 #include "chat_helpers/emoji_panel.h"
+#include "chat_helpers/spelling.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "data/data_text.h"
@@ -402,6 +404,9 @@ void Widget::setupComposer() {
 			},
 		},
 	}));
+	Spelling::InitField(_field, [showBox = _showBox] {
+		showBox(Box(Spelling::ManageDictionariesBox));
+	});
 	_field->submits(
 	) | rpl::on_next([=] {
 		send();
