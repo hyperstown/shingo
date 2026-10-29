@@ -34,6 +34,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> memberRequests() const;
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	[[nodiscard]] rpl::producer<> commonGroupsRequests() const;
+	// The chat's colors, from Color on the open chat's profile.
+	[[nodiscard]] rpl::producer<> colorRequests() const;
 
 private:
 	void setupCover(bool chatOpen);
@@ -61,6 +63,7 @@ private:
 	rpl::event_stream<QString> _memberRequests;
 	rpl::event_stream<QString> _chatRequests;
 	rpl::event_stream<> _commonGroupsRequests;
+	rpl::event_stream<> _colorRequests;
 
 };
 

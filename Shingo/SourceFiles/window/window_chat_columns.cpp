@@ -45,6 +45,10 @@ ChatColumns::ChatColumns(
 	) | rpl::on_next([=](const Data::Attachment &attachment) {
 		_history->showMedia(attachment);
 	}, lifetime());
+	_info->chatColorRequests(
+	) | rpl::on_next([=] {
+		_history->showChooseTheme();
+	}, lifetime());
 	sizeValue(
 	) | rpl::on_next([=] {
 		updateGeometry();

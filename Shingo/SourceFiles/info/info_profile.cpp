@@ -151,10 +151,12 @@ void ActionButton::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(rect(), st::boxRadius, st::boxRadius);
 	}
 	paintRipple(p, 0, 0);
+	// Icons with more padding of their own are drawn larger.
 	_icon->paint(
 		p,
-		(width() - st::infoActionButtonIconSize) / 2,
-		st::infoActionButtonIconTop,
+		(width() - _icon->width()) / 2,
+		(st::infoActionButtonIconTop
+			+ (st::infoActionButtonIconSize - _icon->height()) / 2),
 		width());
 	const auto &font = st::infoActionButtonFont;
 	p.setPen(st::windowBoldFg);
@@ -441,6 +443,10 @@ rpl::producer<> ProfileWidget::commonGroupsRequests() const {
 	return _commonGroupsRequests.events();
 }
 
+rpl::producer<> ProfileWidget::colorRequests() const {
+	return _colorRequests.events();
+}
+
 void ProfileWidget::setupCover(bool chatOpen) {
 	const auto cover = insert(0, object_ptr<Cover>(this, _session, _id));
 	if (!chatOpen) {
@@ -478,6 +484,19 @@ void ProfileWidget::setupCover(bool chatOpen) {
 		}
 	});
 	cover->addButton(mute);
+
+	// Signal's chat color, next to the notifications like Telegram's
+	// buttons; only for the chat that's open, whose colors it shows.
+	if (chatOpen) {
+		const auto color = Ui::CreateChild<ActionButton>(
+			cover,
+			st::infoActionColor,
+			u"Color"_q);
+		color->setClickedCallback([=] {
+			_colorRequests.fire({});
+		});
+		cover->addButton(color);
+	}
 }
 
 void ProfileWidget::showMuteMenu() {

@@ -112,6 +112,10 @@ rpl::producer<Data::Attachment> Panel::mediaOpenRequests() const {
 	return _mediaOpenRequests.events();
 }
 
+rpl::producer<> Panel::chatColorRequests() const {
+	return _chatColorRequests.events();
+}
+
 void Panel::push(Page page) {
 	_stack.push_back(std::move(page));
 	showPage();
@@ -177,6 +181,8 @@ void Panel::showPage() {
 				push({ .conversationId = member });
 			});
 		}, profile->lifetime());
+		profile->colorRequests(
+		) | rpl::start_to_stream(_chatColorRequests, profile->lifetime());
 		profile->commonGroupsRequests(
 		) | rpl::on_next([=] {
 			InvokeQueued(this, [=] {

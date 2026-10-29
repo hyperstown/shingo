@@ -50,6 +50,8 @@ public:
 	void showConversation(const QString &id);
 	// Scrolls to a message of the open chat, loading older ones first.
 	void showMessage(int64 messageId);
+	// Telegram's "Select theme" under the chat, for Signal's chat color.
+	void showChooseTheme();
 	[[nodiscard]] const QString &conversationId() const;
 
 	// The chat header and its info button toggle the info column.
@@ -76,7 +78,6 @@ protected:
 private:
 	void setupTopBar();
 	void showMenu();
-	void showChooseTheme();
 	void hideChooseTheme();
 	// Bubbles and wallpaper from the chat's theme, or the one being tried.
 	void refreshTheme();
