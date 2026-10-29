@@ -1,12 +1,16 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_theme.h"
 
+#include "base/event_filter.h"
 #include "core/settings.h"
 #include "ui/image/image_prepare.h"
 #include "ui/style/style_core_palette.h"
 #include "ui/style/style_palette_colorizer.h"
 
 #include <QtCore/QFile>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QPalette>
+#include <QtGui/QStyleHints>
 
 namespace Window::Theme {
 namespace {
@@ -132,12 +136,51 @@ void Apply(bool night) {
 	style::NotifyPaletteChanged();
 }
 
+// Like Telegram's `Background::start`: the color scheme when Qt knows
+// it, otherwise whether the desktop's palette has light text on dark.
+[[nodiscard]] bool SystemDarkMode() {
+	switch (QGuiApplication::styleHints()->colorScheme()) {
+	case Qt::ColorScheme::Dark:
+		return true;
+	case Qt::ColorScheme::Light:
+		return false;
+	case Qt::ColorScheme::Unknown:
+		break;
+	}
+	const auto palette = QGuiApplication::palette();
+	return palette.windowText().color().lightness()
+		> palette.window().color().lightness();
+}
+
+void FollowSystem() {
+	if (!Core::AutoNightModeSetting()) {
+		return;
+	}
+	const auto night = SystemDarkMode();
+	if (night != NightMode.current()) {
+		Apply(night);
+	}
+}
+
 } // namespace
 
 void Start() {
-	if (Core::NightModeSetting()) {
+	if (Core::AutoNightModeSetting()
+		? SystemDarkMode()
+		: Core::NightModeSetting()) {
 		Apply(true);
 	}
+	QObject::connect(
+		QGuiApplication::styleHints(),
+		&QStyleHints::colorSchemeChanged,
+		qApp,
+		FollowSystem);
+	base::install_event_filter(qApp, [](not_null<QEvent*> e) {
+		if (e->type() == QEvent::ApplicationPaletteChange) {
+			FollowSystem();
+		}
+		return base::EventFilterResult::Continue;
+	});
 }
 
 bool IsNightMode() {
@@ -149,11 +192,24 @@ rpl::producer<bool> IsNightModeValue() {
 }
 
 void SetNightMode(bool night) {
-	if (NightMode.current() == night) {
+	if (NightMode.current() == night || AutoNightMode()) {
 		return;
 	}
 	Core::SetNightModeSetting(night);
 	Apply(night);
+}
+
+bool AutoNightMode() {
+	return Core::AutoNightModeSetting();
+}
+
+void SetAutoNightMode(bool enabled) {
+	if (!enabled) {
+		// What the desktop chose stays until switched by hand.
+		Core::SetNightModeSetting(IsNightMode());
+	}
+	Core::SetAutoNightModeSetting(enabled);
+	FollowSystem();
 }
 
 QImage ChatBackground() {

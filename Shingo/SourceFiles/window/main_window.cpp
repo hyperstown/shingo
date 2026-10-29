@@ -144,6 +144,9 @@ void MainWindow::showMainMenu() {
 			.contacts = [=] { showContacts(); },
 			.savedMessages = [=] { openSavedMessages(); },
 			.settings = [=] { showSettings(); },
+			.showBox = [=](object_ptr<Ui::BoxContent> box) {
+				showBox(std::move(box));
+			},
 		}),
 		anim::type::normal);
 }

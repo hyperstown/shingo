@@ -9,6 +9,11 @@ namespace Core {
 [[nodiscard]] bool NightModeSetting();
 void SetNightModeSetting(bool enabled);
 
+// Night mode follows the desktop's dark mode, like Telegram's
+// auto-night mode. On by default.
+[[nodiscard]] bool AutoNightModeSetting();
+void SetAutoNightModeSetting(bool enabled);
+
 [[nodiscard]] bool NotificationsSetting();
 void SetNotificationsSetting(bool enabled);
 

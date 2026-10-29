@@ -7,6 +7,7 @@
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "window/window_theme.h"
 
 #include "styles/style_layers.h"
 #include "styles/style_window.h"
@@ -40,6 +41,12 @@ void SettingsBox(
 		) | rpl::on_next(std::move(save), button->lifetime());
 		return button;
 	};
+
+	section(u"Night mode"_q);
+	toggle(
+		u"Match the system's dark mode"_q,
+		Theme::AutoNightMode(),
+		Theme::SetAutoNightMode);
 
 	section(u"Notifications"_q);
 	toggle(

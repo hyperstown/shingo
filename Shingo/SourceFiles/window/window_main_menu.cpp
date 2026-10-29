@@ -5,6 +5,7 @@
 #include "window/window_theme.h"
 #include "base/call_delayed.h"
 #include "ui/button_icon.h"
+#include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/shadow.h"
@@ -14,6 +15,7 @@
 #include "ui/userpic.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
+#include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
 
@@ -107,18 +109,56 @@ void MainMenu::setupNightMode() {
 		u"Night Mode"_q,
 		st::mainMenuNightIcon,
 		nullptr);
-	button->toggleOn(Theme::IsNightModeValue());
+	button->toggleOn(rpl::merge(
+		Theme::IsNightModeValue(),
+		_nightModeSwitches.events()));
 
 	// Switching the palette mid-animation would make the toggle jump, so
 	// the theme follows once the toggle has finished moving.
+	const auto weak = QPointer<MainMenu>(this);
+	const auto apply = [=](bool night) {
+		if (weak) {
+			base::call_delayed(
+				st::mainMenuButton.toggle.duration,
+				this,
+				[=] { Theme::SetNightMode(night); });
+		} else {
+			Theme::SetNightMode(night);
+		}
+	};
 	button->toggledChanges(
 	) | rpl::filter([=](bool night) {
 		return (night != Theme::IsNightMode());
 	}) | rpl::on_next([=](bool night) {
-		base::call_delayed(
-			st::mainMenuButton.toggle.duration,
-			this,
-			[=] { Theme::SetNightMode(night); });
+		if (!Theme::AutoNightMode()) {
+			apply(night);
+			return;
+		}
+		// Like Telegram's ToggleNightModeWithConfirmation.
+		_actions.showBox(Box([=](not_null<Ui::GenericBox*> box) {
+			const auto disabled = std::make_shared<bool>(false);
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				u"You have night mode matching the system's dark mode. "
+				"If you want to switch it yourself, you'll need to turn "
+				"that off first."_q,
+				st::boxLabel));
+			box->addButton(rpl::single(u"Turn off"_q), [=] {
+				*disabled = true;
+				Theme::SetAutoNightMode(false);
+				box->closeBox();
+				apply(night);
+			});
+			box->addButton(rpl::single(u"Cancel"_q), [=] {
+				box->closeBox();
+			});
+			box->boxClosing(
+			) | rpl::on_next([=] {
+				if (!*disabled && weak) {
+					_nightModeSwitches.fire(Theme::IsNightMode());
+				}
+			}, box->lifetime());
+		}));
 	}, button->lifetime());
 }
 

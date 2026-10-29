@@ -101,7 +101,9 @@ Early. Implemented so far:
   menu: My Profile (with your username and About line; changing your
   name and About line changes them on your phone too), Contacts (your
   Signal contacts, to open a chat with anyone in them), Saved Messages
-  (Note to Self), Settings and Night mode (Telegram's Night theme)
+  (Note to Self), Settings and Night mode (Telegram's Night theme).
+  Night mode follows the desktop's dark mode, as it changes, unless you
+  turn that off in Settings to switch it yourself
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the

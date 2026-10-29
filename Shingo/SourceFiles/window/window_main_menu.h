@@ -9,6 +9,7 @@ class Service;
 } // namespace Core
 
 namespace Ui {
+class BoxContent;
 class SettingsButton;
 class VerticalLayout;
 } // namespace Ui
@@ -22,6 +23,7 @@ struct MainMenuActions {
 	Fn<void()> contacts;
 	Fn<void()> savedMessages;
 	Fn<void()> settings;
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox;
 };
 
 // The panel that slides in from the left, like Telegram's main menu,
@@ -51,6 +53,7 @@ private:
 
 	const not_null<Core::Service*> _service;
 	const MainMenuActions _actions;
+	rpl::event_stream<bool> _nightModeSwitches;
 	Ui::Text::String _name;
 	QImage _userpic;
 	not_null<Ui::VerticalLayout*> _menu;

@@ -52,6 +52,14 @@ void SetNightModeSetting(bool enabled) {
 	Set(u"night_mode"_q, enabled);
 }
 
+bool AutoNightModeSetting() {
+	return Get(u"auto_night_mode"_q, true);
+}
+
+void SetAutoNightModeSetting(bool enabled) {
+	Set(u"auto_night_mode"_q, enabled);
+}
+
 bool NotificationsSetting() {
 	return Get(u"notifications"_q, true);
 }
