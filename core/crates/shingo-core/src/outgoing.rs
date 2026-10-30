@@ -479,6 +479,44 @@ impl Outgoing {
         .await
     }
 
+    /// Our profile key alone, so someone we call sees who we are; mirrors
+    /// Signal-Desktop's sendProfileKeyUpdate.
+    pub async fn send_profile_key(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+    ) -> Result<()> {
+        let timestamp = now_millis();
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                profile_key: Some(self.profile_key.clone()),
+                flags: Some(proto::data_message::Flags::ProfileKeyUpdate as u32),
+                timestamp: Some(timestamp),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(chat, destination, timestamp, Payload::Message(&pad(&content)), false)
+            .await
+    }
+
+    /// A 1:1 call's signaling to all of `destination`'s devices, as
+    /// Signal-Desktop's sendCallingMessage does.
+    pub async fn send_call_message(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+        message: proto::CallMessage,
+        urgent: bool,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::CallMessage(message)),
+            ..Default::default()
+        };
+        self.send_to(chat, destination, now_millis(), Payload::Message(&pad(&content)), urgent)
+            .await
+    }
+
     /// Tells `author` we read their messages sent at `timestamps`.
     pub async fn send_read_receipt(
         &self,

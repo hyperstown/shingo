@@ -582,6 +582,29 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// We share our profile with someone from now on, as when calling
+    /// them.
+    pub fn share_profile(&self, id: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET profile_sharing = 1 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Whether we talk with someone rather than them being a stranger:
+    /// we share our profile with them, have them in our contacts or wrote
+    /// to them. Calls from strangers don't ring.
+    pub fn is_accepted(&self, id: &str) -> Result<bool> {
+        Ok(self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations
+                WHERE id = ?1 AND (profile_sharing OR contact_name IS NOT NULL))
+             OR EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND outgoing)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn set_server_guid(&self, message_id: i64, guid: &str) -> Result<()> {
         self.connection().execute(
             "UPDATE messages SET server_guid = ?2 WHERE id = ?1",

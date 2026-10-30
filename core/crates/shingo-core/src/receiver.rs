@@ -6,7 +6,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use libsignal_core::{Aci, DeviceId, ServiceId};
 use libsignal_protocol::{
-    CiphertextMessageType, IdentityKey, PlaintextContent, PreKeySignalMessage, ProtocolAddress,
+    CiphertextMessageType, IdentityKey, IdentityKeyPair, PlaintextContent, PreKeySignalMessage,
+    ProtocolAddress,
     PublicKey,
     SenderKeyDistributionMessage, SignalMessage, Timestamp, group_decrypt,
     message_decrypt_prekey, message_decrypt_signal, process_sender_key_distribution_message,
@@ -60,6 +61,8 @@ pub struct Receiver {
     aci_store: ProtocolStore,
     pni: Option<(ServiceId, ProtocolStore)>,
     trust_roots: Vec<PublicKey>,
+    /// Our ACI identity key without its type byte, for calls.
+    identity_key: Vec<u8>,
 }
 
 struct GroupContext {
@@ -202,6 +205,9 @@ impl Receiver {
                 PublicKey::deserialize(&bytes).expect("valid trust root")
             })
             .collect();
+        let identity_key = IdentityKeyPair::try_from(account.aci_identity.as_slice())
+            .map(|pair| pair.identity_key().serialize()[1..].to_vec())
+            .unwrap_or_default();
         Self {
             store,
             wanted,
@@ -210,6 +216,7 @@ impl Receiver {
             aci_store,
             pni,
             trust_roots,
+            identity_key,
         }
     }
 
@@ -472,6 +479,9 @@ impl Receiver {
                 log::warn!("dropping sync message from someone else");
                 Ok(Vec::new())
             }
+            Some(Content::CallMessage(message)) => {
+                self.handle_call_message(envelope, sender, &message)
+            }
             Some(Content::ReceiptMessage(receipt)) => {
                 let status = match receipt.r#type() {
                     receipt_message::Type::Delivery => MessageStatus::Delivered,
@@ -493,6 +503,47 @@ impl Receiver {
             }
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// A 1:1 call's signaling, for the calls library. Mirrors
+    /// Signal-Desktop's `handleCallingMessage` (MessageReceiver.preload.ts
+    /// and calling.preload.ts).
+    fn handle_call_message(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        message: &proto::CallMessage,
+    ) -> Result<Vec<Event>> {
+        if sender.service_id == self.aci.service_id_string()
+            || message
+                .destination_device_id
+                .is_some_and(|device| device != u32::from(self.device_id))
+        {
+            return Ok(Vec::new());
+        }
+        let Some((call_id, signal)) = crate::calls::from_proto(message) else {
+            return Ok(Vec::new());
+        };
+        if self.is_blocked(&sender.service_id, &sender.service_id)? {
+            return Ok(Vec::new());
+        }
+        let Some((identity, _)) = self.store.identity(&sender.service_id)? else {
+            log::warn!("dropping call signaling from someone without an identity key");
+            return Ok(Vec::new());
+        };
+        self.store
+            .ensure_conversation(&sender.service_id, ConversationKind::Direct)?;
+        Ok(vec![Event::CallSignal {
+            peer: sender.service_id.clone(),
+            call_id,
+            sender_device: sender.device.into(),
+            receiver_device: self.device_id.into(),
+            age_secs: now_millis().saturating_sub(envelope.server_timestamp()) / 1000,
+            signal,
+            sender_identity_key: identity.serialize()[1..].to_vec(),
+            receiver_identity_key: self.identity_key.clone(),
+            accepted: self.store.is_accepted(&sender.service_id)?,
+        }])
     }
 
     /// The conversation a message belongs to. Groups are remembered with
@@ -1345,6 +1396,76 @@ mod tests {
         let events = deliver(&receiver, &our_address, &mut alice, &text("sorry", 3000), 3000);
         assert_eq!(added_bodies(&events), ["sorry"]);
         assert!(receiver.store.conversation(&alice_id).unwrap().unwrap().contact);
+    }
+
+    #[test]
+    fn call_signaling_goes_to_the_calls_library() {
+        use crate::calls::Signal;
+        use libsignal_protocol::IdentityKeyStore as _;
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let alice_key = futures::executor::block_on(alice.store.get_identity_key_pair())
+            .unwrap()
+            .identity_key()
+            .serialize()[1..]
+            .to_vec();
+        let offer = |id: u64, destination: Option<u32>| proto::Content {
+            content: Some(proto::content::Content::CallMessage(proto::CallMessage {
+                offer: Some(proto::call_message::Offer {
+                    id: Some(id),
+                    r#type: Some(proto::call_message::offer::Type::OfferVideoCall.into()),
+                    opaque: Some(vec![1, 2, 3]),
+                }),
+                destination_device_id: destination,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+
+        let events = deliver(&receiver, &our_address, &mut alice, &offer(u64::MAX, None), 1000);
+        let [Event::CallSignal {
+            peer,
+            call_id,
+            sender_device,
+            signal,
+            sender_identity_key,
+            receiver_identity_key,
+            accepted,
+            ..
+        }] = &events[..]
+        else {
+            panic!("expected a call signal, got {events:?}");
+        };
+        assert_eq!(peer, &alice_id);
+        assert_eq!(*call_id, -1);
+        assert_eq!(*sender_device, 1);
+        assert!(matches!(signal, Signal::Offer { video: true, .. }));
+        assert_eq!(sender_identity_key, &alice_key);
+        assert_eq!(receiver_identity_key.len(), 32);
+        // A stranger's call doesn't ring.
+        assert!(!accepted);
+        assert!(receiver.store.messages(&alice_id, None, 10).unwrap().is_empty());
+
+        // For another of our devices.
+        let events = deliver(&receiver, &our_address, &mut alice, &offer(2, Some(9)), 2000);
+        assert!(events.is_empty());
+
+        let accept = proto::sync_message::MessageRequestResponse {
+            thread_aci: Some(alice_id.clone()),
+            r#type: Some(sync_message::message_request_response::Type::Accept.into()),
+            ..Default::default()
+        };
+        receiver.handle_message_request_response(&accept).unwrap();
+        let events = deliver(&receiver, &our_address, &mut alice, &offer(3, None), 3000);
+        assert!(matches!(&events[..], [Event::CallSignal { accepted: true, .. }]));
+
+        let block = proto::sync_message::MessageRequestResponse {
+            r#type: Some(sync_message::message_request_response::Type::Block.into()),
+            ..accept
+        };
+        receiver.handle_message_request_response(&block).unwrap();
+        let events = deliver(&receiver, &our_address, &mut alice, &offer(4, None), 4000);
+        assert!(events.is_empty());
     }
 
     #[test]

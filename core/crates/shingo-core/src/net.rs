@@ -34,6 +34,8 @@ pub enum NetError {
     BadResponse(#[from] serde_json::Error),
     #[error("{0}")]
     Account(&'static str),
+    #[error("not connected")]
+    Offline,
 }
 
 pub fn user_agent() -> String {
@@ -196,6 +198,28 @@ where
     }
     let body = response.body.as_deref().filter(|body| !body.is_empty());
     Ok(serde_json::from_slice(body.unwrap_or(b"{}"))?)
+}
+
+/// Gets JSON over a chat socket.
+pub async fn get_json<C, T>(connection: &C, path: &str) -> Result<T, NetError>
+where
+    C: libsignal_bridge_types::net::chat::BridgeChatConnection + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    let request = Request {
+        method: Method::GET,
+        path: path.parse().expect("valid request path"),
+        headers: HeaderMap::new(),
+        body: None,
+    };
+    let response = connection.send(request, REQUEST_TIMEOUT).await?;
+    if !response.status.is_success() {
+        return Err(NetError::Status {
+            status: response.status,
+            body: response.body,
+        });
+    }
+    Ok(serde_json::from_slice(response.body.as_deref().unwrap_or(b"{}"))?)
 }
 
 pub fn basic_auth(username: &str, password: &str) -> HeaderValue {

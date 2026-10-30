@@ -5,6 +5,7 @@
 mod account;
 mod attachments;
 mod backup_import;
+mod calls;
 mod connection;
 mod contacts;
 #[cfg(feature = "dev")]
@@ -79,6 +80,24 @@ pub enum Command {
         given: String,
         family: String,
         note: String,
+    },
+    /// Sends a 1:1 call's signaling from the calls library to `peer`, to
+    /// `device` only if given; `call_signal_sent` tells how it went.
+    SendCallSignal {
+        peer: String,
+        call_id: i64,
+        device: Option<u32>,
+        signal: calls::Signal,
+    },
+    /// The TURN relays for a call, answered with `ice_servers`.
+    GetIceServers {
+        call_id: i64,
+    },
+    /// We're calling someone: they get our profile key and we share our
+    /// profile with them from now on, like Signal-Desktop's
+    /// ProfileKeyForCall.
+    ShareProfileForCall {
+        conversation_id: String,
     },
     /// Reports someone's latest messages as spam, blocking them too if
     /// `block`.
@@ -293,6 +312,32 @@ impl From<&Account> for AccountInfo {
 pub enum Event {
     /// Sent once at startup: whether we still have to link to a phone.
     NeedsLinking,
+    /// A 1:1 call's signaling from `peer`, for the calls library. Identity
+    /// keys are the 32 bytes without the type byte. Offers from people we
+    /// haven't `accepted` are turned down rather than ringing.
+    CallSignal {
+        peer: String,
+        call_id: i64,
+        sender_device: u32,
+        receiver_device: u32,
+        age_secs: u64,
+        signal: calls::Signal,
+        #[serde(with = "serde_bytes")]
+        sender_identity_key: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        receiver_identity_key: Vec<u8>,
+        accepted: bool,
+    },
+    CallSignalSent {
+        call_id: i64,
+        sent: bool,
+    },
+    /// The relays for a call; empty if they couldn't be fetched, then the
+    /// call can still go directly.
+    IceServers {
+        call_id: i64,
+        servers: Vec<calls::IceServer>,
+    },
     LinkUrl { url: String },
     LinkFailed { expired: bool, reason: String },
     /// The phone's message history is coming: waiting for the phone,
@@ -451,6 +496,7 @@ struct Shared {
     /// The message transfer after linking, and its stop flag.
     transfer: Mutex<Option<(JoinHandle<()>, Arc<std::sync::atomic::AtomicBool>)>>,
     wanted: Arc<Wanted>,
+    relays: calls::RelayCache,
 }
 
 const SELF_PROFILE_ITEM: &str = "self_profile";
@@ -2203,6 +2249,76 @@ impl Shared {
         }
     }
 
+    async fn send_call_signal(
+        self: Arc<Self>,
+        peer: String,
+        call_id: i64,
+        device: Option<u32>,
+        signal: calls::Signal,
+    ) {
+        let sent = async {
+            let destination = ServiceId::parse_from_service_id_string(&peer)?;
+            let outgoing = self.outgoing.lock().expect("not poisoned").clone()?;
+            let chat = self.chat.read().await.clone()?;
+            let (message, urgent) = calls::to_proto(call_id, device, &signal);
+            // Not behind the send queue: a call can't wait for an upload.
+            match outgoing
+                .send_call_message(&chat, destination, message, urgent)
+                .await
+            {
+                Ok(()) => Some(()),
+                Err(error) => {
+                    log::warn!("failed to send call signaling: {error}");
+                    None
+                }
+            }
+        }
+        .await
+        .is_some();
+        self.queue.push(Event::CallSignalSent { call_id, sent });
+    }
+
+    async fn share_profile_for_call(self: Arc<Self>, conversation_id: String) {
+        if let Err(error) = self.store.share_profile(&conversation_id) {
+            log::error!("database error: {error}");
+            return;
+        }
+        self.push_conversation(&conversation_id);
+        let Some(destination) = ServiceId::parse_from_service_id_string(&conversation_id) else {
+            return;
+        };
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        if let Err(error) = outgoing.send_profile_key(&chat, destination).await {
+            log::warn!("failed to send our profile key: {error}");
+        }
+    }
+
+    /// Mirrors Signal-Desktop's `#getIceServers` (calling.preload.ts).
+    async fn get_ice_servers(self: Arc<Self>, call_id: i64) {
+        let servers = match self.relays.get() {
+            Some(servers) => servers,
+            None => match self.fetch_relays().await {
+                Ok(relays) => self.relays.put(&relays),
+                Err(error) => {
+                    log::warn!("failed to get call relays: {error}");
+                    Vec::new()
+                }
+            },
+        };
+        self.queue.push(Event::IceServers { call_id, servers });
+    }
+
+    async fn fetch_relays(&self) -> Result<calls::Relays, net::NetError> {
+        let chat = self.chat.read().await.clone().ok_or(net::NetError::Offline)?;
+        net::get_json(&*chat, "/v2/calling/relays").await
+    }
+
     async fn sync_message_request_response(
         &self,
         conversation_id: &str,
@@ -2594,6 +2710,7 @@ impl Core {
             export: Mutex::new(None),
             transfer: Mutex::new(None),
             wanted: Arc::default(),
+            relays: calls::RelayCache::default(),
         });
         let core = Self {
             runtime,
@@ -2648,6 +2765,23 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().report_spam(conversation_id, block));
+            }
+            Command::SendCallSignal {
+                peer,
+                call_id,
+                device,
+                signal,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().send_call_signal(peer, call_id, device, signal));
+            }
+            Command::GetIceServers { call_id } => {
+                self.runtime
+                    .spawn(self.shared.clone().get_ice_servers(call_id));
+            }
+            Command::ShareProfileForCall { conversation_id } => {
+                self.runtime
+                    .spawn(self.shared.clone().share_profile_for_call(conversation_id));
             }
             Command::CancelTransfer => self.shared.cancel_transfer(),
             Command::LoadConversations => {
