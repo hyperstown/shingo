@@ -57,10 +57,17 @@ Early. Implemented so far:
   disappear on time (counting from when you read them), and you can set
   a 1:1 chat's timer from the chat info or the composer's timer button
   (a group's timer changes on the phone for now)
-- Safety numbers: compare them (or scan the code) from the chat info and
-  mark contacts verified, synced with your phone both ways; a notice
-  when a contact's safety number changes, and a prompt before sending
-  to a verified contact whose number changed
+- Safety numbers: compare them (or scan the code) from View safety number
+  in the chat info and mark contacts verified, synced with your phone
+  both ways; a notice when a contact's safety number changes, and a
+  prompt before sending to a verified contact whose number changed
+- Signal's chat settings in Telegram's chat info: Mute, Color (the chat's
+  theme and wallpaper) and Nickname buttons under the photo, groups in
+  common, and Block and Report spam (their confirm buttons count down
+  two seconds). Blocking syncs with your phone and drops the person's
+  messages; reports go to Signal with their latest messages. Nicknames
+  and notes from your phone show here; ones set here stay on this
+  computer, as Shingo doesn't change the storage service
 - Who saw your messages and when, in the message menu, like Telegram
 - Delivery and read status of the messages you send, read receipts for
   messages you read (if your account sends them), and read state synced

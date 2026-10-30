@@ -137,6 +137,13 @@ public:
 	void setBlocked(const QString &conversationId, bool blocked);
 	// Reports someone's latest messages as spam, blocking them if `block`.
 	void reportSpam(const QString &conversationId, bool block);
+	// Our nickname for someone and note about them, kept on this computer
+	// as the storage service is read only for us. Empty clears them.
+	void setNickname(
+		const QString &conversationId,
+		const QString &given,
+		const QString &family,
+		const QString &note);
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
 	// In every chat, or only in `conversationId`.

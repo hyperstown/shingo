@@ -250,6 +250,14 @@ const MIGRATIONS: &[&str] = &[
     // get, and the token it gave with someone's latest message.
     "ALTER TABLE messages ADD COLUMN server_guid TEXT;
     ALTER TABLE conversations ADD COLUMN report_spam_token BLOB;",
+    // 21: nicknames and notes, set here or on the phone; what the phone
+    // last said is kept, so that its changes come through without
+    // undoing ours.
+    "ALTER TABLE conversations ADD COLUMN nickname_given TEXT;
+    ALTER TABLE conversations ADD COLUMN nickname_family TEXT;
+    ALTER TABLE conversations ADD COLUMN note TEXT;
+    ALTER TABLE conversations ADD COLUMN phone_nickname TEXT;
+    ALTER TABLE conversations ADD COLUMN phone_note TEXT;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

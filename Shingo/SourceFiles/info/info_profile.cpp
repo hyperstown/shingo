@@ -4,6 +4,7 @@
 #include "base/timer.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "info/info_nickname_box.h"
 #include "info/info_peer_list.h"
 #include "info/info_safety_box.h"
 #include "ui/button_icon.h"
@@ -497,6 +498,23 @@ void ProfileWidget::setupCover(bool chatOpen) {
 		});
 		cover->addButton(color);
 	}
+
+	// Signal's nickname, where Telegram has Gift.
+	const auto conversation = _session->conversation(_id);
+	if (conversation && !conversation->group && !_session->isSelf(_id)) {
+		const auto nickname = Ui::CreateChild<ActionButton>(
+			cover,
+			st::infoActionNickname,
+			u"Nickname"_q);
+		nickname->setClickedCallback([=] {
+			_showBox(Box(
+				NicknameBox,
+				_session->service(),
+				_info,
+				_showBox));
+		});
+		cover->addButton(nickname);
+	}
 }
 
 void ProfileWidget::showMuteMenu() {
@@ -555,6 +573,9 @@ void ProfileWidget::addDetails() {
 		}
 		if (!_info.about.isEmpty()) {
 			rows.push_back({ _info.about, u"About"_q, copy(_info.about) });
+		}
+		if (!_info.note.isEmpty()) {
+			rows.push_back({ _info.note, u"Note"_q, copy(_info.note) });
 		}
 	}
 	if (conversation && !conversation->left) {

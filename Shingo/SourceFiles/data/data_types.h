@@ -199,6 +199,10 @@ struct GroupMember {
 struct ConversationInfo {
 	QString conversationId;
 	QString about;
+	// Our nickname for someone and note about them.
+	QString nicknameGiven;
+	QString nicknameFamily;
+	QString note;
 	QString description;
 	std::vector<GroupMember> members;
 	// The groups we're in with this person, the most active first.

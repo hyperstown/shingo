@@ -73,6 +73,13 @@ pub enum Command {
         conversation_id: String,
         blocked: bool,
     },
+    /// Our nickname for someone and note about them; empty clears them.
+    SetNickname {
+        conversation_id: String,
+        given: String,
+        family: String,
+        note: String,
+    },
     /// Reports someone's latest messages as spam, blocking them too if
     /// `block`.
     ReportSpam {
@@ -2611,6 +2618,29 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().set_blocked(conversation_id, blocked));
+            }
+            Command::SetNickname {
+                conversation_id,
+                given,
+                family,
+                note,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    match shared
+                        .store
+                        .set_nickname(&conversation_id, &given, &family, &note)
+                    {
+                        Ok(()) => {
+                            shared.push_conversation(&conversation_id);
+                            shared.push_result(
+                                shared.store.conversation_info(&conversation_id),
+                                |info| Event::Info { info },
+                            );
+                        }
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
             }
             Command::ReportSpam {
                 conversation_id,

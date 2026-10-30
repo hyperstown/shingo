@@ -160,6 +160,9 @@ namespace {
 	return {
 		.conversationId = map[u"conversation_id"_q].toString(),
 		.about = map[u"about"_q].toString(),
+		.nicknameGiven = map[u"nickname_given"_q].toString(),
+		.nicknameFamily = map[u"nickname_family"_q].toString(),
+		.note = map[u"note"_q].toString(),
 		.description = map[u"description"_q].toString(),
 		.members = std::move(members),
 		.commonGroups = std::move(commonGroups),
@@ -861,6 +864,20 @@ void Service::setBlocked(const QString &conversationId, bool blocked) {
 		{ u"type"_q, u"set_blocked"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"blocked"_q, blocked },
+	});
+}
+
+void Service::setNickname(
+		const QString &conversationId,
+		const QString &given,
+		const QString &family,
+		const QString &note) {
+	send(QCborMap{
+		{ u"type"_q, u"set_nickname"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"given"_q, given },
+		{ u"family"_q, family },
+		{ u"note"_q, note },
 	});
 }
 

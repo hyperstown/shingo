@@ -70,6 +70,7 @@ infoActionMessage: icon {{ "profile/message-23x23", windowBoldFg }};
 infoActionMute: icon {{ "profile/mute-23x23", windowBoldFg }};
 infoActionUnmute: icon {{ "profile/unmute-23x23", windowBoldFg }};
 infoActionColor: icon {{ "profile/color-28x28", windowBoldFg }};
+infoActionNickname: icon {{ "profile/nickname-28x28", windowBoldFg }};
 
 infoSectionSkip: 8px;
 infoLabeledPadding: margins(23px, 9px, 20px, 7px);

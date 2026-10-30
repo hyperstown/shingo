@@ -15,6 +15,10 @@ pub struct ConversationInfo {
     pub conversation_id: String,
     /// The profile's About line, with its emoji in front.
     pub about: Option<String>,
+    /// Our nickname for someone and note about them, Signal's.
+    pub nickname_given: Option<String>,
+    pub nickname_family: Option<String>,
+    pub note: Option<String>,
     pub description: Option<String>,
     pub members: Vec<Member>,
     /// The groups we're in with this person, the most active first.
@@ -79,11 +83,20 @@ pub struct MediaItem {
 impl Store {
     pub fn conversation_info(&self, id: &str) -> Result<ConversationInfo> {
         let connection = self.connection();
-        let (about, emoji) = connection
+        let (about, emoji, nickname_given, nickname_family, note) = connection
             .query_row(
-                "SELECT about, about_emoji FROM conversations WHERE id = ?1",
+                "SELECT about, about_emoji, nickname_given, nickname_family, note
+                 FROM conversations WHERE id = ?1",
                 [id],
-                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
             )
             .optional()?
             .unwrap_or_default();
@@ -124,6 +137,9 @@ impl Store {
         let mut info = ConversationInfo {
             conversation_id: id.to_owned(),
             about,
+            nickname_given,
+            nickname_family,
+            note,
             description,
             members,
             common_groups,

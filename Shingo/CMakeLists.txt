@@ -95,6 +95,8 @@ PRIVATE
     info/info_media.h
     info/info_my_profile.cpp
     info/info_my_profile.h
+    info/info_nickname_box.cpp
+    info/info_nickname_box.h
     info/info_panel.cpp
     info/info_panel.h
     info/info_peer_list.cpp

@@ -35,9 +35,9 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// once. 1: contacts, groups and the read receipt setting. 2: mutes.
 /// 3: verified safety numbers. 4: archived chats. 5: who is a contact.
 /// 6: our username and who sees our phone number. 7: preferred reactions.
-/// 8: pinned chats and chats marked unread.
+/// 8: pinned chats and chats marked unread. 9: nicknames and notes.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 8;
+const RECORDS_VERSION: u32 = 9;
 /// The chats the phone last said are pinned, as conversation ids.
 const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
@@ -300,14 +300,12 @@ fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> 
     if contact.profile_key.len() == 32 {
         store.set_conversation_profile_key(&id, &contact.profile_key)?;
     }
-    let nickname = contact
-        .nickname
-        .as_ref()
-        .and_then(|name| join_name(&name.given, &name.family));
-    let contact_name = nickname
-        .or_else(|| join_name(&contact.system_given_name, &contact.system_family_name))
+    let contact_name = join_name(&contact.system_given_name, &contact.system_family_name)
         .or_else(|| join_name(&contact.system_nickname, ""));
     store.set_contact_name(&id, contact_name.as_deref())?;
+    let nickname = contact.nickname.clone().unwrap_or_default();
+    store.apply_phone_nickname(&id, &nickname.given, &nickname.family)?;
+    store.apply_phone_note(&id, &contact.note)?;
     store.set_muted_until(&id, contact.muted_until_timestamp)?;
     store.apply_phone_archived(&id, contact.archived)?;
     store.apply_phone_marked_unread(&id, contact.marked_unread)?;

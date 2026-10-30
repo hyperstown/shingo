@@ -404,10 +404,13 @@ fn fallback_title(id: &str, kind: ConversationKind, e164: Option<String>) -> Str
     }
 }
 
-/// The name we show for a conversation or contact, as SQL over `c`.
+/// The name we show for a conversation or contact, as SQL over `c`: the
+/// nickname first, like Signal-Desktop's `getTitleNoDefault`.
 macro_rules! title_sql {
     () => {
-        "COALESCE(NULLIF(c.title, ''), NULLIF(c.contact_name, ''), c.profile_name)"
+        "COALESCE(
+            NULLIF(TRIM(COALESCE(c.nickname_given, '') || ' ' || COALESCE(c.nickname_family, '')), ''),
+            NULLIF(c.title, ''), NULLIF(c.contact_name, ''), c.profile_name)"
     };
 }
 const TITLE: &str = title_sql!();
@@ -777,7 +780,44 @@ impl Store {
         Ok(())
     }
 
-    /// The name from the phone's address book, or a nickname.
+    /// Our nickname for someone and a note about them, set here. The
+    /// storage service is read only for us, so they stay on this device.
+    pub fn set_nickname(&self, id: &str, given: &str, family: &str, note: &str) -> Result<()> {
+        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        self.connection().execute(
+            "UPDATE conversations SET nickname_given = ?2, nickname_family = ?3, note = ?4
+             WHERE id = ?1",
+            params![id, filled(given), filled(family), filled(note)],
+        )?;
+        Ok(())
+    }
+
+    /// The phone's nickname for someone, when it changed since it last
+    /// said, like `apply_phone_archived`.
+    pub fn apply_phone_nickname(&self, id: &str, given: &str, family: &str) -> Result<()> {
+        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let said = serde_json::to_string(&[given, family])?;
+        self.connection().execute(
+            "UPDATE conversations
+             SET nickname_given = ?2, nickname_family = ?3, phone_nickname = ?4
+             WHERE id = ?1 AND phone_nickname IS NOT ?4",
+            params![id, filled(given), filled(family), said],
+        )?;
+        Ok(())
+    }
+
+    /// Like `apply_phone_nickname`, for the note.
+    pub fn apply_phone_note(&self, id: &str, note: &str) -> Result<()> {
+        let note = Some(note.trim()).filter(|note| !note.is_empty());
+        self.connection().execute(
+            "UPDATE conversations SET note = ?2, phone_note = ?3
+             WHERE id = ?1 AND phone_note IS NOT ?3",
+            params![id, note, note.unwrap_or_default()],
+        )?;
+        Ok(())
+    }
+
+    /// The name from the phone's address book.
     pub fn set_contact_name(&self, id: &str, name: Option<&str>) -> Result<()> {
         self.connection().execute(
             "UPDATE conversations SET contact_name = ?2 WHERE id = ?1",
@@ -2048,6 +2088,32 @@ mod tests {
             expires_at: None,
             body_ranges: &[],
         }
+    }
+
+    #[test]
+    fn nicknames_come_first_and_follow_the_phone() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        store.set_contact_name("them", Some("Alice Liddell")).unwrap();
+        let title = || store.conversation("them").unwrap().unwrap().title;
+        assert_eq!(title(), "Alice Liddell");
+        store.apply_phone_nickname("them", "Ali", "").unwrap();
+        store.apply_phone_note("them", "").unwrap();
+        assert_eq!(title(), "Ali");
+        store.set_nickname("them", "Al", "L", "met at the crag").unwrap();
+        assert_eq!(title(), "Al L");
+        // The phone saying the same again doesn't undo ours...
+        store.apply_phone_nickname("them", "Ali", "").unwrap();
+        store.apply_phone_note("them", "").unwrap();
+        assert_eq!(title(), "Al L");
+        let info = store.conversation_info("them").unwrap();
+        assert_eq!(info.note.as_deref(), Some("met at the crag"));
+        // ...but a change on the phone comes through.
+        store.apply_phone_nickname("them", "Allie", "").unwrap();
+        assert_eq!(title(), "Allie");
+        store.set_nickname("them", " ", "", "").unwrap();
+        assert_eq!(title(), "Alice Liddell");
+        assert_eq!(store.conversation_info("them").unwrap().note, None);
     }
 
     #[test]

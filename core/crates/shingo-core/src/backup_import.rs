@@ -569,14 +569,12 @@ impl<'a> Importer<'a> {
         if let Some(profile_key) = contact.profile_key.as_deref().filter(|key| key.len() == 32) {
             store.set_conversation_profile_key(&id, profile_key)?;
         }
-        let nickname = contact
-            .nickname
-            .as_ref()
-            .and_then(|name| join_name(&name.given, &name.family));
-        let contact_name = nickname
-            .or_else(|| join_name(&contact.system_given_name, &contact.system_family_name))
+        let contact_name = join_name(&contact.system_given_name, &contact.system_family_name)
             .or_else(|| join_name(&contact.system_nickname, ""));
         store.set_contact_name(&id, contact_name.as_deref())?;
+        let nickname = contact.nickname.clone().unwrap_or_default();
+        store.apply_phone_nickname(&id, &nickname.given, &nickname.family)?;
+        store.apply_phone_note(&id, &contact.note)?;
         if let Some(profile_name) = join_name(
             contact.profile_given_name.as_deref().unwrap_or_default(),
             contact.profile_family_name.as_deref().unwrap_or_default(),
