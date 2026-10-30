@@ -49,6 +49,20 @@ constexpr auto kImageSize = 96;
 	}
 }
 
+// Messages that get through a chat's cooldown, like the ones Signal
+// shows for muted chats (maybeNotify.preload.ts).
+[[nodiscard]] bool AddressesUs(
+		not_null<Data::Session*> session,
+		const Data::Message &message) {
+	const auto mentionsUs = ranges::any_of(
+		message.bodyRanges,
+		[&](const Data::BodyRange &range) {
+			return session->isSelf(range.mention);
+		});
+	return mentionsUs
+		|| (message.quote && session->isSelf(message.quote->author));
+}
+
 [[nodiscard]] QString MessageText(
 		not_null<Data::Session*> session,
 		const Data::Message &message) {
@@ -126,8 +140,9 @@ Notifications::Notifications(
 
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
-		return !conversation.unread && _ids.contains(conversation.id);
+		return !conversation.unread;
 	}) | rpl::on_next([=](const Data::Conversation &conversation) {
+		_notified.remove(conversation.id);
 		close(conversation.id);
 	}, _lifetime);
 }
@@ -154,10 +169,28 @@ void Notifications::handle(const Data::Message &message) {
 	}
 	const auto conversation = _session->conversation(message.conversationId);
 	if ((conversation && (conversation->muted || !conversation->unread))
-		|| _shown() == message.conversationId) {
+		|| _shown() == message.conversationId
+		|| !takeChatTurn(message)) {
 		return;
 	}
 	show(message.conversationId, message);
+}
+
+bool Notifications::takeChatTurn(const Data::Message &message) {
+	if (!Core::NotificationCooldownSetting()) {
+		return true;
+	}
+	const auto now = crl::now();
+	const auto cooldown = Core::NotificationCooldownTimeSetting()
+		* crl::time(1000);
+	const auto i = _notified.find(message.conversationId);
+	if (i != end(_notified)
+		&& now - i->second < cooldown
+		&& !AddressesUs(_session, message)) {
+		return false;
+	}
+	_notified[message.conversationId] = now;
+	return true;
 }
 
 void Notifications::show(

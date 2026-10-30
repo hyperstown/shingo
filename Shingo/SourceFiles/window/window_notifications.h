@@ -14,6 +14,8 @@ namespace Window {
 // Desktop notifications for incoming messages, through the freedesktop.org
 // notification service: one per chat, replaced by newer messages and
 // closed once the chat is read. Plasma's inline replies send right away.
+// With the cooldown on, a busy chat notifies once per cooldown, unless a
+// message mentions us or replies to us.
 class Notifications final : public QObject {
 	Q_OBJECT
 
@@ -35,6 +37,7 @@ private Q_SLOTS:
 
 private:
 	void handle(const Data::Message &message);
+	[[nodiscard]] bool takeChatTurn(const Data::Message &message);
 	void show(const QString &conversationId, const Data::Message &message);
 	void close(const QString &conversationId);
 	[[nodiscard]] QString imagePath(const QString &peerId) const;
@@ -52,6 +55,8 @@ private:
 	// newer message that has to replace it once it's there.
 	base::flat_map<QString, std::optional<Data::Message>> _pending;
 	crl::time _lastSound = 0;
+	// When each chat last notified, while the cooldown is on.
+	base::flat_map<QString, crl::time> _notified;
 
 	rpl::event_stream<QString> _activations;
 	rpl::lifetime _lifetime;

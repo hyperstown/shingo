@@ -74,6 +74,10 @@ Early. Implemented so far:
   with your phone both ways
 - Desktop notifications with Signal's sound, inline replies on KDE
   Plasma, and chats you muted on your phone staying quiet
+- A notification cooldown (Settings, off by default): a chat that gets
+  many messages notifies for the first one and stays quiet for 30 seconds
+  to 10 minutes, or until you read it; mentions and replies to you still
+  notify
 - A taskbar badge with the unread count, and a tray icon with it if you
   turn on Show tray icon in Settings (side menu): then closing the window
   keeps Shingo running in the tray, otherwise it quits

@@ -8,6 +8,8 @@
 namespace Core {
 namespace {
 
+constexpr auto kDefaultNotificationCooldown = 60;
+
 [[nodiscard]] QSettings Settings() {
 	return QSettings(WorkingDir() + u"settings.ini"_q, QSettings::IniFormat);
 }
@@ -82,6 +84,26 @@ bool NotificationSoundSetting() {
 
 void SetNotificationSoundSetting(bool enabled) {
 	Set(u"notification_sound"_q, enabled);
+}
+
+bool NotificationCooldownSetting() {
+	return Get(u"notification_cooldown"_q, false);
+}
+
+void SetNotificationCooldownSetting(bool enabled) {
+	Set(u"notification_cooldown"_q, enabled);
+}
+
+int NotificationCooldownTimeSetting() {
+	const auto seconds = Settings().value(
+		u"notification_cooldown_time"_q,
+		kDefaultNotificationCooldown).toInt();
+	return (seconds > 0) ? seconds : kDefaultNotificationCooldown;
+}
+
+void SetNotificationCooldownTimeSetting(int seconds) {
+	Settings().setValue(u"notification_cooldown_time"_q, seconds);
+	Changes().fire({});
 }
 
 bool TrayIconSetting() {

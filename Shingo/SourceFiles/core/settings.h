@@ -25,6 +25,13 @@ void SetNotificationPreviewSetting(bool enabled);
 [[nodiscard]] bool NotificationSoundSetting();
 void SetNotificationSoundSetting(bool enabled);
 
+// A chat that gets many messages notifies for the first one and stays
+// quiet for the cooldown after it, in seconds. Off by default.
+[[nodiscard]] bool NotificationCooldownSetting();
+void SetNotificationCooldownSetting(bool enabled);
+[[nodiscard]] int NotificationCooldownTimeSetting();
+void SetNotificationCooldownTimeSetting(int seconds);
+
 // The tray icon is shown, and closing the window keeps Shingo running
 // there, like Telegram's "Show tray icon". Off by default.
 [[nodiscard]] bool TrayIconSetting();

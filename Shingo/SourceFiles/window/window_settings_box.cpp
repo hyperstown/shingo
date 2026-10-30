@@ -5,14 +5,82 @@
 #include "chat_helpers/spelling.h"
 #include "core/settings.h"
 #include "ui/layers/generic_box.h"
+#include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
+#include "ui/wrap/slide_wrap.h"
 #include "window/window_theme.h"
 
 #include "styles/style_layers.h"
 #include "styles/style_window.h"
 
 namespace Window {
+namespace {
+
+constexpr auto kCooldownOptions = { 30, 60, 120, 300, 600 };
+
+[[nodiscard]] QString CooldownText(int seconds) {
+	if (seconds < 60) {
+		return u"%1 seconds"_q.arg(seconds);
+	}
+	const auto minutes = seconds / 60;
+	return (minutes == 1) ? u"1 minute"_q : u"%1 minutes"_q.arg(minutes);
+}
+
+// A value at the right of a button, like Telegram's settings show.
+void AddRightLabel(
+		not_null<Ui::SettingsButton*> button,
+		const style::SettingsButton &st,
+		rpl::producer<QString> text) {
+	const auto label = Ui::CreateChild<Ui::FlatLabel>(
+		button.get(),
+		st.rightLabel);
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	label->show();
+	rpl::combine(
+		button->widthValue(),
+		std::move(text)
+	) | rpl::on_next([=, &st](int width, const QString &text) {
+		label->setText(text);
+		label->resizeToWidth(label->textMaxWidth());
+		label->moveToRight(st.padding.right(), st.padding.top(), width);
+	}, label->lifetime());
+}
+
+void CooldownBox(not_null<Ui::GenericBox*> box) {
+	box->setTitle(rpl::single(u"Notification cooldown"_q));
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			u"When a chat gets many messages, only the first one "
+				"notifies you. The rest stay quiet for this long, or until "
+				"you read the chat. Mentions and replies to you always "
+				"notify."_q,
+			st::boxLabel),
+		st::settingsCooldownAboutPadding);
+	const auto group = std::make_shared<Ui::RadiobuttonGroup>(
+		Core::NotificationCooldownTimeSetting());
+	for (const auto seconds : kCooldownOptions) {
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				seconds,
+				CooldownText(seconds),
+				st::defaultBoxCheckbox),
+			st::settingsCooldownOptionPadding);
+	}
+	group->setChangedCallback([=](int seconds) {
+		Core::SetNotificationCooldownTimeSetting(seconds);
+		box->closeBox();
+	});
+	box->addButton(rpl::single(u"Close"_q), [=] {
+		box->closeBox();
+	});
+}
+
+} // namespace
 
 void SettingsBox(
 		not_null<Ui::GenericBox*> box,
@@ -61,6 +129,31 @@ void SettingsBox(
 		u"Sound"_q,
 		Core::NotificationSoundSetting(),
 		Core::SetNotificationSoundSetting);
+	const auto cooldown = toggle(
+		u"Notification cooldown"_q,
+		Core::NotificationCooldownSetting(),
+		Core::SetNotificationCooldownSetting);
+	const auto cooldownTime = box->addRow(
+		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+			box,
+			object_ptr<Ui::SettingsButton>(
+				box,
+				rpl::single(u"Cooldown time"_q),
+				st::settingsToggle)),
+		style::margins());
+	cooldownTime->toggleOn(cooldown->toggledValue());
+	cooldownTime->finishAnimating();
+	AddRightLabel(
+		cooldownTime->entity(),
+		st::settingsToggle,
+		rpl::single(rpl::empty) | rpl::then(
+			Core::SettingsChanges()
+		) | rpl::map([] {
+			return CooldownText(Core::NotificationCooldownTimeSetting());
+		}));
+	cooldownTime->entity()->setClickedCallback([=] {
+		showBox(Box(CooldownBox));
+	});
 
 	if (trayAvailable) {
 		section(u"System integration"_q);
