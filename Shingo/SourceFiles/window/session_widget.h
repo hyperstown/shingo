@@ -1,10 +1,13 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "base/unique_qptr.h"
 #include "ui/rp_widget.h"
 
 namespace Calls {
+class Call;
 class Instance;
+class TopBar;
 } // namespace Calls
 
 namespace Core {
@@ -44,9 +47,11 @@ public:
 	[[nodiscard]] rpl::producer<> mainMenuRequests() const;
 	[[nodiscard]] rpl::producer<int> unreadCountValue() const;
 	void showConversation(const QString &id);
+	void startCall(const QString &id, bool video);
 
 private:
 	void updateGeometry();
+	void showCallBar(not_null<Calls::Call*> call);
 	void openInWindow(const QString &id);
 	// The chat was deleted: it closes wherever it's open.
 	void closeChat(const QString &id);
@@ -60,6 +65,7 @@ private:
 	std::vector<std::unique_ptr<ChatWindow>> _windows;
 	std::unique_ptr<Notifications> _notifications;
 	std::unique_ptr<Calls::Instance> _calls;
+	base::unique_qptr<Calls::TopBar> _callBar;
 	rpl::event_stream<> _mainMenuRequests;
 
 };

@@ -53,6 +53,7 @@ private:
 	void setScreen(bool enabled);
 	void updateVideo();
 	void callEnded(const QString &reason);
+	void record(const QString &event, crl::time duration = 0);
 	void destroyCall(int64 callId);
 	void play(const QString &sound, bool loop);
 	void stopSound();
@@ -68,6 +69,9 @@ private:
 	// The other side when trying calls without a phone, and who it is.
 	std::unique_ptr<FakePeer> _fakePeer;
 	QString _fakePeerId;
+	// Whether the offers we passed on were for video, for the history of
+	// calls that never rang.
+	base::flat_map<int64, bool> _offeredVideo;
 	rpl::lifetime _lifetime;
 
 };

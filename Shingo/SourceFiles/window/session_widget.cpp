@@ -1,7 +1,9 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/session_widget.h"
 
+#include "calls/calls_call.h"
 #include "calls/calls_instance.h"
+#include "calls/calls_top_bar.h"
 #include "chat_helpers/spelling.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
@@ -19,6 +21,7 @@
 #include "styles/style_basic.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"
+#include "styles/style_calls.h"
 
 namespace Window {
 
@@ -114,6 +117,14 @@ SessionWidget::SessionWidget(
 	) | rpl::on_next([=](bool video) {
 		_calls->startCall(history->conversationId(), video);
 	}, lifetime());
+	_calls->currentValue(
+	) | rpl::on_next([=](Calls::Call *call) {
+		_callBar = nullptr;
+		if (call) {
+			showCallBar(call);
+		}
+		updateGeometry();
+	}, lifetime());
 
 	sizeValue(
 	) | rpl::on_next([=] {
@@ -121,17 +132,41 @@ SessionWidget::SessionWidget(
 	}, lifetime());
 }
 
+void SessionWidget::showCallBar(not_null<Calls::Call*> call) {
+	_callBar = base::make_unique_q<Calls::TopBar>(this, _session.get(), call);
+	const auto bar = _callBar.get();
+	bar->panelRequests(
+	) | rpl::on_next([=] {
+		_calls->showPanel();
+	}, bar->lifetime());
+	// Like Telegram, once the call is on, not while it rings here.
+	call->stateValue(
+	) | rpl::on_next([=](Calls::Call::State state) {
+		using State = Calls::Call::State;
+		const auto ringing = call->incoming()
+			&& (state == State::Starting || state == State::Ringing);
+		bar->setVisible(!ringing && state != State::Ended);
+		updateGeometry();
+	}, bar->lifetime());
+}
+
 void SessionWidget::updateGeometry() {
 	const auto size = this->size();
 	const auto line = st::lineWidth;
 	const auto left = std::min(st::dialogsWidth, size.width() / 2);
-	_dialogs->setGeometry(0, 0, left, size.height());
-	_separator->setGeometry(left, 0, line, size.height());
+	const auto top = (_callBar && !_callBar->isHidden())
+		? st::callBarHeight
+		: 0;
+	if (_callBar) {
+		_callBar->setGeometry(0, 0, size.width(), st::callBarHeight);
+	}
+	_dialogs->setGeometry(0, top, left, size.height() - top);
+	_separator->setGeometry(left, top, line, size.height() - top);
 	_chat->setGeometry(
 		left + line,
-		0,
+		top,
 		size.width() - left - line,
-		size.height());
+		size.height() - top);
 }
 
 QString SessionWidget::activeConversation() const {
@@ -198,6 +233,10 @@ rpl::producer<> SessionWidget::mainMenuRequests() const {
 
 rpl::producer<int> SessionWidget::unreadCountValue() const {
 	return _session->unreadCountValue();
+}
+
+void SessionWidget::startCall(const QString &id, bool video) {
+	_calls->startCall(id, video);
 }
 
 void SessionWidget::showConversation(const QString &id) {

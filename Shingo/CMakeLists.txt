@@ -43,6 +43,8 @@ PRIVATE
     ${style_files}
 
     calls/calls_api.h
+    calls/calls_box.cpp
+    calls/calls_box.h
     calls/calls_button.cpp
     calls/calls_button.h
     calls/calls_call.cpp
@@ -55,6 +57,8 @@ PRIVATE
     calls/calls_media.h
     calls/calls_panel.cpp
     calls/calls_panel.h
+    calls/calls_top_bar.cpp
+    calls/calls_top_bar.h
     chat_helpers/dictionaries_box.cpp
     chat_helpers/dictionaries_box.h
     chat_helpers/emoji_list.cpp

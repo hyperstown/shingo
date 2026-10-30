@@ -161,9 +161,43 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         store.set_conversation_e164(id, number)?;
     }
     seed_group(&store, us, now)?;
+    seed_calls(&store, us, now)?;
     seed_media(&store, us, now)?;
     seed_replies(&store, us, now)?;
     seed_reactions(&store, us, now)?;
+    Ok(())
+}
+
+/// Calls with Bob: one we made that he answered, and one we missed.
+fn seed_calls(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    use crate::call_history::{CallEvent, CallEventDetails, CallMode, CallType, Direction};
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let call = |call_id, kind, direction, event, ago, duration| CallEventDetails {
+        call_id,
+        peer_id: bob.to_owned(),
+        ringer: Some(if direction == Direction::Outgoing { us } else { bob }.to_owned()),
+        mode: CallMode::Direct,
+        kind,
+        direction,
+        timestamp: now - ago,
+        event,
+        duration,
+    };
+    for event in [
+        call(101, CallType::Audio, Direction::Outgoing, CallEvent::Started, 150 * MINUTE, None),
+        call(
+            101,
+            CallType::Audio,
+            Direction::Outgoing,
+            CallEvent::Accepted,
+            150 * MINUTE,
+            Some(151 * 1000),
+        ),
+        call(102, CallType::Video, Direction::Incoming, CallEvent::Ringing, 10 * MINUTE, None),
+        call(102, CallType::Video, Direction::Incoming, CallEvent::RemoteHangup, 10 * MINUTE, None),
+    ] {
+        store.apply_call_event(&event)?;
+    }
     Ok(())
 }
 

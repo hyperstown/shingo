@@ -261,6 +261,34 @@ constexpr auto kTextStyles = std::array{
 	return result;
 }
 
+[[nodiscard]] std::optional<Data::CallItem> ParseCall(const QCborValue &value) {
+	if (!value.isMap()) {
+		return std::nullopt;
+	}
+	using Status = Data::CallItem::Status;
+	const auto map = value.toMap();
+	const auto mode = map[u"mode"_q].toString();
+	const auto status = map[u"status"_q].toString();
+	return Data::CallItem{
+		.callId = map[u"call_id"_q].toInteger(),
+		.group = (mode != u"direct"_q),
+		.video = (map[u"kind"_q].toString() == u"video"_q),
+		.incoming = (map[u"direction"_q].toString() == u"incoming"_q),
+		.status = (status == u"missed"_q)
+			? Status::Missed
+			: (status == u"declined"_q)
+			? Status::Declined
+			: (status == u"pending"_q
+				|| status == u"generic_group_call"_q
+				|| status == u"outgoing_ring"_q
+				|| status == u"ringing"_q
+				|| status == u"generic_adhoc_call"_q)
+			? Status::Pending
+			: Status::Accepted,
+		.duration = map[u"duration"_q].toInteger(),
+	};
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -284,6 +312,7 @@ constexpr auto kTextStyles = std::array{
 		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
 		.expiresAt = uint64(map[u"expires_at"_q].toInteger()),
 		.bodyRanges = ParseRanges(map[u"body_ranges"_q].toArray()),
+		.call = ParseCall(map[u"call"_q]),
 	};
 }
 
@@ -483,6 +512,19 @@ void Service::handleEvent(const QCborMap &event) {
 		});
 	} else if (type == u"group_created"_q) {
 		_groupCreated.fire(event[u"conversation_id"_q].toString());
+	} else if (type == u"calls"_q) {
+		auto calls = std::vector<Data::CallRecord>();
+		for (const auto &value : event[u"calls"_q].toArray()) {
+			const auto map = value.toMap();
+			if (const auto call = ParseCall(map[u"call"_q])) {
+				calls.push_back({
+					.peerId = map[u"peer_id"_q].toString(),
+					.timestamp = uint64(map[u"timestamp"_q].toInteger()),
+					.call = *call,
+				});
+			}
+		}
+		_callsLoaded.fire(std::move(calls));
 	} else if (type == u"call_signal"_q
 		|| type == u"call_signal_sent"_q
 		|| type == u"ice_servers"_q) {
@@ -837,6 +879,35 @@ void Service::shareProfileForCall(const QString &conversationId) {
 	});
 }
 
+void Service::loadCalls() {
+	send(QCborMap{ { u"type"_q, u"load_calls"_q } });
+}
+
+void Service::clearCallHistory() {
+	send(QCborMap{ { u"type"_q, u"clear_call_history"_q } });
+}
+
+void Service::recordCall(
+		const QString &peerId,
+		int64 callId,
+		bool video,
+		bool incoming,
+		const QString &event,
+		crl::time duration) {
+	send(QCborMap{
+		{ u"type"_q, u"record_call"_q },
+		{ u"peer_id"_q, peerId },
+		{ u"call_id"_q, callId },
+		{ u"mode"_q, u"direct"_q },
+		{ u"kind"_q, video ? u"video"_q : u"audio"_q },
+		{ u"direction"_q, incoming ? u"incoming"_q : u"outgoing"_q },
+		{ u"event"_q, event },
+		{ u"duration"_q, duration
+			? QCborValue(qint64(duration))
+			: QCborValue(QCborValue::Null) },
+	});
+}
+
 void Service::cancelExport() {
 	send(QCborMap{ { u"type"_q, u"cancel_export"_q } });
 }
@@ -998,6 +1069,11 @@ rpl::producer<QString> Service::groupCreated() const {
 
 rpl::producer<QCborMap> Service::callEvents() const {
 	return _callEvents.events();
+}
+
+auto Service::callsLoaded() const
+-> rpl::producer<std::vector<Data::CallRecord>> {
+	return _callsLoaded.events();
 }
 
 rpl::producer<QString> Service::conversationCleared() const {

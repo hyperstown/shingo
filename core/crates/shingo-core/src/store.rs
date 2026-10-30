@@ -258,6 +258,20 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE conversations ADD COLUMN note TEXT;
     ALTER TABLE conversations ADD COLUMN phone_nickname TEXT;
     ALTER TABLE conversations ADD COLUMN phone_note TEXT;",
+    // 22: call history, one row per call and chat; the message shows it.
+    "CREATE TABLE calls (
+        call_id INTEGER NOT NULL,
+        peer_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        status TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        ringer TEXT,
+        duration INTEGER,
+        message_id INTEGER,
+        PRIMARY KEY (call_id, peer_id)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";

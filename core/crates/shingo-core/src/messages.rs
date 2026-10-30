@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
 use crate::safety::VerifiedState;
+use crate::call_history::CallItem;
 use crate::text::BodyRange;
 use crate::store::{Result, Store};
 
@@ -51,7 +52,7 @@ impl MessageStatus {
         }
     }
 
-    fn column(self) -> i64 {
+    pub(crate) fn column(self) -> i64 {
         match self {
             Self::Sending => 0,
             Self::Failed => 1,
@@ -132,6 +133,8 @@ pub struct Message {
     pub expires_at: Option<u64>,
     /// Formatting and mentions; a mention covers a U+FFFC in the body.
     pub body_ranges: Vec<BodyRange>,
+    /// A call rather than something written; the body says it in words.
+    pub call: Option<CallItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -215,6 +218,8 @@ pub struct StoredMessage {
 }
 
 const KIND_GROUP_CHANGE: i64 = 1;
+/// A call, with its `CallItem` as data.
+pub(crate) const KIND_CALL: i64 = 2;
 
 pub(crate) fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -1012,6 +1017,7 @@ impl Store {
             expire_timer: 0,
             expires_at: None,
             body_ranges: Vec::new(),
+            call: None,
         }))
     }
 
@@ -1719,7 +1725,7 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection.prepare(
             "SELECT author, sent_at FROM messages
-             WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0",
+             WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0 AND kind = 0",
         )?;
         let unread = statement
             .query_map([conversation_id], |row| {
@@ -1919,7 +1925,14 @@ struct MessageRow {
 }
 
 fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
-    let service = row.get::<_, i64>(7)? == KIND_GROUP_CHANGE;
+    let kind = row.get::<_, i64>(7)?;
+    let service = kind == KIND_GROUP_CHANGE;
+    let call = if kind == KIND_CALL {
+        row.get::<_, Option<String>>(8)?
+            .and_then(|data| serde_json::from_str(&data).ok())
+    } else {
+        None
+    };
     Ok(MessageRow {
         message: Message {
             id: row.get(0)?,
@@ -1939,6 +1952,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             expire_timer: row.get(16)?,
             expires_at: row.get::<_, Option<i64>>(17)?.map(|at| at as u64),
             body_ranges: ranges_from_column(row.get(18)?),
+            call,
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {

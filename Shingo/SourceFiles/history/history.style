@@ -377,3 +377,19 @@ chatThemeEmptyPreviewTop: 16px;
 chatThemeEmojiBottom: 12px;
 chatThemeButtonMargin: margins(10px, 0px, 10px, 8px);
 chatThemeChosenWidth: 2px;
+
+// A call in the chat, Telegram's call message.
+historyCallWidth: 240px;
+historyCallHeight: 56px;
+historyCallIconPosition: point(12px, 10px);
+historyCallLeft: 16px;
+historyCallTop: 9px;
+historyCallStatusTop: 29px;
+historyCallStatusSkip: 4px;
+historyCallArrowPosition: point(-1px, 1px);
+historyCallArrowIn: icon {{ "calls/call_arrow_in", historyCallArrowInFg }};
+historyCallArrowMissedIn: icon {{ "calls/call_arrow_in", historyCallArrowMissedInFg }};
+historyCallArrowOut: icon {{ "calls/call_arrow_out", historyCallArrowOutFg }};
+historyCallIcon: icon {{ "calls/call_answer", msgFileInBg }};
+historyCallCameraIcon: icon {{ "calls/call_camera_active", msgFileInBg }};
+historyCallGroupIcon: icon {{ "calls/call_group", msgFileInBg }};

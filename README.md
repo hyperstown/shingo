@@ -81,6 +81,11 @@ Early. Implemented so far:
   calls with people outside your contacts go through Signal's relay so
   they don't learn your IP address (Settings > Always relay calls does
   that for everyone)
+- Call history like Telegram's: calls show in their chat as call
+  messages (click one to call back), a bar over the chats while a call
+  goes on, and Calls in the side menu lists them all. It syncs with your
+  phone both ways, including calls from the message history it sends
+  when linking, and clearing it clears it on your phone too
 - Desktop notifications with Signal's sound, inline replies on KDE
   Plasma, and chats you muted on your phone staying quiet
 - A notification cooldown (Settings, off by default): a chat that gets
@@ -128,8 +133,8 @@ Early. Implemented so far:
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the
 composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
-group invites, sealed sender for outgoing messages, group calls and call
-history, stories. The local database and attachments are not encrypted at
+group invites, sealed sender for outgoing messages, group calls, call
+links, stories. The local database and attachments are not encrypted at
 rest yet.
 
 ## Building

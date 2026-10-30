@@ -565,6 +565,60 @@ impl Outgoing {
         .await
     }
 
+    /// Tells our other devices how a call went here, for their call
+    /// history; mirrors Signal-Desktop's `updateRemoteCallHistory`.
+    pub async fn send_call_event_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        event: proto::sync_message::CallEvent,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::CallEvent(event)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
+    /// Tells our other devices we cleared the call history up to
+    /// `before`, like Signal-Desktop's `clearCallHistoryDataAndSync`.
+    pub async fn send_call_log_clear(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        before: u64,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::CallLogEvent(
+                    proto::sync_message::CallLogEvent {
+                        r#type: Some(proto::sync_message::call_log_event::Type::Clear.into()),
+                        timestamp: Some(before),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
     /// Tells our other devices that we verified, or unverified, a
     /// contact's key. A null message of the same size goes to the contact
     /// first, so the server can't tell, like Signal-Desktop's

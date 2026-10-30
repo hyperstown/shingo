@@ -47,6 +47,8 @@ public:
 	// A mention was clicked: the person's id.
 	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> forwardRequests() const;
+	// A call in the chat was clicked: call back, with video if it had it.
+	[[nodiscard]] rpl::producer<bool> callRequests() const;
 	// The button for any emoji in a message's reactions was clicked.
 	struct ReactionPickerRequest {
 		int64 messageId = 0;
@@ -102,6 +104,8 @@ private:
 		QRect quoteRect;
 		// One per reaction, relative to the bubble.
 		std::vector<QRect> reactionRects;
+		// A call's time and how long it was.
+		QString callStatus;
 	};
 	struct Hit {
 		int element = -1;
@@ -109,6 +113,7 @@ private:
 		bool quote = false;
 		int reaction = -1;
 		ClickHandlerPtr link; // In the text.
+		bool call = false;
 
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
@@ -143,6 +148,7 @@ private:
 	void paintBubble(QPainter &p, const Element &element) const;
 	void paintQuote(QPainter &p, const Element &element) const;
 	void paintReactions(QPainter &p, const Element &element) const;
+	void paintCall(Painter &p, const Element &element) const;
 	void toggleReaction(const Data::Message &message, const QString &emoji);
 	void paintHighlight(QPainter &p, const Element &element) const;
 	[[nodiscard]] const QImage &preparedVisual(
@@ -222,6 +228,7 @@ private:
 	rpl::event_stream<Data::Message> _replyRequests;
 	rpl::event_stream<QString> _profileRequests;
 	rpl::event_stream<Data::Message> _forwardRequests;
+	rpl::event_stream<bool> _callRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;
 

@@ -593,11 +593,11 @@ mod tests {
         })
         .unwrap();
         let (counts, _) = importer.finish().unwrap();
-        assert_eq!(counts.messages, 6);
+        assert_eq!(counts.messages, 7);
         let length = data.len() as u64 - MAC_LEN as u64;
         assert_eq!(reported.last(), Some(&(length, length)));
         let alice = Aci::from_uuid_bytes(ALICE).service_id_string();
-        assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 4);
+        assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 5);
 
         // A different key, or a changed byte, fails before anything is read.
         let other = MessageBackupKeys::derive(&[5; 32], &aci).unwrap();

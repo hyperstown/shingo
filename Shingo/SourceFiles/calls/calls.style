@@ -224,3 +224,62 @@ callTitle: WindowTitle(defaultWindowTitle) {
 		{ "title_button_close", callNameFg },
 	};
 }
+
+callBarHeight: 38px;
+callBarMuteToggle: IconButton {
+	width: 41px;
+	height: 38px;
+
+	icon: icon {{ "calls/call_record_active", callBarFg }};
+	iconPosition: point(3px, 2px);
+
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: callBarMuteRipple;
+	}
+	rippleAreaPosition: point(5px, 3px);
+	rippleAreaSize: 32px;
+}
+callBarUnmuteIcon: icon {{ "calls/call_record_muted", callBarFg }};
+callBarRightSkip: 12px;
+callBarSkip: 10px;
+callBarHangup: IconButton(callBarMuteToggle) {
+	icon: icon {{ "calls/call_discard", callBarFg }};
+	iconPosition: point(3px, 1px);
+}
+callBarLabel: FlatLabel(defaultFlatLabel) {
+	textFg: callBarFg;
+	style: TextStyle(defaultTextStyle) {
+		font: semiboldFont;
+	}
+}
+callBarInfoLabel: FlatLabel(defaultFlatLabel) {
+	maxHeight: 28px;
+	textFg: callBarFg;
+	style: TextStyle(defaultTextStyle) {
+		font: semiboldFont;
+	}
+}
+callBarLabelTop: 10px;
+
+callArrowPosition: point(-2px, 1px);
+callArrowIn: icon {{ "calls/call_arrow_in", callArrowFg }};
+callArrowOut: icon {{ "calls/call_arrow_out", callArrowFg }};
+callArrowMissed: icon {{ "calls/call_arrow_in", callArrowMissedFg }};
+callArrowSkip: 4px;
+callReDialRight: 8px;
+callReDial: IconButton {
+	width: 40px;
+	height: 56px;
+
+	icon: icon {{ "calls/call_answer", menuIconFg }};
+	iconOver: icon {{ "calls/call_answer", menuIconFgOver }};
+	iconPosition: point(-1px, -1px);
+
+	rippleAreaPosition: point(0px, 8px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimation;
+}
+callCameraReDial: IconButton(callReDial) {
+	icon: icon {{ "calls/call_camera_active", menuIconFg }};
+	iconOver: icon {{ "calls/call_camera_active", menuIconFgOver }};
+}

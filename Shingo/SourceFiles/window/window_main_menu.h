@@ -21,6 +21,7 @@ struct MainMenuActions {
 	Fn<void()> profile;
 	Fn<void()> newGroup;
 	Fn<void()> contacts;
+	Fn<void()> calls;
 	Fn<void()> savedMessages;
 	Fn<void()> settings;
 	Fn<void(object_ptr<Ui::BoxContent>)> showBox;

@@ -181,9 +181,23 @@ public:
 	void sendCallSignal(const QCborMap &signal);
 	// The TURN relays for a call, which come as an ice_servers call event.
 	void requestIceServers(int64 callId);
+	// The newest calls, as callsLoaded.
+	void loadCalls();
+	// Deletes every call from the history, here and on our other devices.
+	void clearCallHistory();
 	// We call someone: they get our profile key first, as call messages
 	// don't carry it, like Signal-Desktop's ProfileKeyForCall.
 	void shareProfileForCall(const QString &conversationId);
+	// Something happened to a call here, for the call history: "started",
+	// "ringing", "accepted", "declined", "hangup", "remote_hangup" or
+	// "missed". `duration` once it ended after going on for that long.
+	void recordCall(
+		const QString &peerId,
+		int64 callId,
+		bool video,
+		bool incoming,
+		const QString &event,
+		crl::time duration = 0);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -209,6 +223,8 @@ public:
 	// What the network says about calls, for the calls library: the
 	// call_signal, call_signal_sent and ice_servers events as they come.
 	[[nodiscard]] rpl::producer<QCborMap> callEvents() const;
+	[[nodiscard]] auto callsLoaded() const
+		-> rpl::producer<std::vector<Data::CallRecord>>;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -247,6 +263,7 @@ private:
 	rpl::event_stream<Data::ExportResult> _exportResults;
 	rpl::event_stream<QString> _groupCreated;
 	rpl::event_stream<QCborMap> _callEvents;
+	rpl::event_stream<std::vector<Data::CallRecord>> _callsLoaded;
 	rpl::event_stream<QString> _errors;
 
 };

@@ -111,4 +111,13 @@ QString FormatDurationShort(int seconds) {
 	return QString::number(count) + unit.letter;
 }
 
+QString FormatCallDuration(int seconds) {
+	if (seconds >= 3600) {
+		return u"%1 h %2 min"_q.arg(seconds / 3600).arg((seconds % 3600) / 60);
+	} else if (seconds >= 60) {
+		return u"%1 min %2 sec"_q.arg(seconds / 60).arg(seconds % 60);
+	}
+	return u"%1 sec"_q.arg(seconds);
+}
+
 } // namespace Ui

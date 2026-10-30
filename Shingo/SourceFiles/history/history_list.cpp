@@ -331,6 +331,10 @@ rpl::producer<Data::Message> ListWidget::forwardRequests() const {
 	return _forwardRequests.events();
 }
 
+rpl::producer<bool> ListWidget::callRequests() const {
+	return _callRequests.events();
+}
+
 rpl::producer<int> ListWidget::scrollToRequests() const {
 	return _scrollToRequests.events();
 }
@@ -406,6 +410,13 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	};
 	if (message.service) {
 		result.text.setText(st::msgServiceTextStyle, message.body);
+		return result;
+	} else if (const auto &call = message.call) {
+		result.callStatus = (call->duration > 0)
+			? (result.time
+				+ u", "_q
+				+ Ui::FormatCallDuration(int(call->duration / 1000)))
+			: result.time;
 		return result;
 	}
 	for (const auto &attachment : message.attachments) {
@@ -614,6 +625,24 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 	const auto bubbleMax = std::min(st::msgMaxWidth, available);
 	const auto textMax = bubbleMax - padding.left() - padding.right();
 	top += element.attachedTop ? st::msgMarginAttached : margin.top();
+
+	if (element.data.call) {
+		const auto bubbleWidth = std::min(st::historyCallWidth, bubbleMax);
+		const auto left = element.data.outgoing
+			? (width - margin.left() - bubbleWidth)
+			: inLeft;
+		element.bubble = QRect(
+			left,
+			top,
+			bubbleWidth,
+			st::historyCallHeight);
+		top += st::historyCallHeight;
+		if (!element.attachedBottom) {
+			top += margin.bottom();
+		}
+		element.bottom = top;
+		return;
+	}
 
 	const auto hasText = !element.text.isEmpty();
 	const auto showName = element.showName && !element.sticker;
@@ -953,6 +982,9 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 		return {};
 	}
 	const auto index = int(i - begin(_elements));
+	if (i->data.call) {
+		return { .element = index, .call = true };
+	}
 	const auto local = point - i->bubble.topLeft();
 	if (i->quoteRect.contains(local)) {
 		return { index, -1, true };
@@ -1056,7 +1088,8 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 		setCursor((media(over)
 				|| over.quote
 				|| over.reaction >= 0
-				|| over.link)
+				|| over.link
+				|| over.call)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -1073,7 +1106,12 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton || pressed != hitTest(e->pos())) {
 		return;
 	}
-	if (pressed.link) {
+	if (pressed.call) {
+		const auto &call = _elements[pressed.element].data.call;
+		if (call && !call->group) {
+			_callRequests.fire_copy(call->video);
+		}
+	} else if (pressed.link) {
 		activate(pressed);
 	} else if (pressed.reaction >= 0) {
 		const auto &message = _elements[pressed.element].data;
@@ -1096,6 +1134,13 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	}
 	const auto message = _elements[hit.element].data;
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	if (message.call) {
+		_menu->addAction(u"Delete"_q, [=] {
+			_deleteRequests.fire_copy(message);
+		}, &st::historyMenuIconDelete);
+		_menu->popup(e->globalPos());
+		return;
+	}
 	const auto failed = message.outgoing
 		&& (message.status == Status::Failed
 			|| message.status == Status::Sending);
@@ -1413,6 +1458,66 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 		st::normalFont->elided(QuoteText(quote), available));
 }
 
+// Mirrors Telegram Desktop's HistoryView::Call::draw.
+void ListWidget::paintCall(Painter &p, const Element &element) const {
+	const auto &call = *element.data.call;
+	const auto outgoing = element.data.outgoing;
+	const auto bubble = element.bubble;
+	const auto left = bubble.x() + st::historyCallLeft;
+	const auto &icon = call.group
+		? st::historyCallGroupIcon
+		: call.video
+		? st::historyCallCameraIcon
+		: st::historyCallIcon;
+	const auto iconLeft = bubble.x()
+		+ bubble.width()
+		- st::historyCallIconPosition.x()
+		- icon.width();
+	const auto available = iconLeft - left;
+	p.setFont(st::semiboldFont);
+	p.setPen(outgoing
+		? outColor(st::historyFileNameOutFg, &BubbleColors::text)
+		: st::historyFileNameInFg->c);
+	p.drawTextLeft(
+		left,
+		bubble.y() + st::historyCallTop,
+		width(),
+		st::semiboldFont->elided(element.data.body, available));
+
+	using Status = Data::CallItem::Status;
+	const auto missed = call.incoming
+		&& (call.status == Status::Missed || call.status == Status::Declined);
+	const auto &arrow = missed
+		? st::historyCallArrowMissedIn
+		: call.incoming
+		? st::historyCallArrowIn
+		: st::historyCallArrowOut;
+	const auto statusTop = bubble.y() + st::historyCallStatusTop;
+	arrow.paint(
+		p,
+		left + st::historyCallArrowPosition.x(),
+		statusTop + st::historyCallArrowPosition.y(),
+		width());
+	const auto statusLeft = left + arrow.width() + st::historyCallStatusSkip;
+	p.setFont(st::normalFont);
+	p.setPen(outgoing
+		? outColor(st::msgOutDateFg, &BubbleColors::date)
+		: st::msgInDateFg->c);
+	p.drawTextLeft(
+		statusLeft,
+		statusTop,
+		width(),
+		st::normalFont->elided(element.callStatus, iconLeft - statusLeft));
+	icon.paint(
+		p,
+		iconLeft,
+		bubble.y() + st::historyCallIconPosition.y(),
+		width(),
+		outgoing
+			? outColor(st::msgFileOutBg, &BubbleColors::fileBg)
+			: st::msgFileInBg->c);
+}
+
 void ListWidget::paintReactions(QPainter &p, const Element &element) const {
 	const auto outgoing = element.data.outgoing;
 	const auto &reactions = element.data.reactions;
@@ -1507,6 +1612,10 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	}
 	if (!element.sticker) {
 		paintBubble(p, element);
+	}
+	if (element.data.call) {
+		paintCall(p, element);
+		return;
 	}
 
 	const auto &padding = st::msgPadding;

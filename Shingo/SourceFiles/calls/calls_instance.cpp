@@ -203,7 +203,18 @@ void Instance::handleCoreEvent(const QCborMap &event) {
 	if (type == u"call_signal"_q) {
 		const auto signal = event[u"signal"_q].toMap();
 		const auto offer = (signal[u"kind"_q].toString() == u"offer"_q);
+		const auto callId = event[u"call_id"_q].toInteger();
+		const auto video = signal[u"video"_q].toBool();
+		if (offer) {
+			_offeredVideo[callId] = video;
+		}
 		if (offer && !event[u"accepted"_q].toBool()) {
+			_session->service()->recordCall(
+				event[u"peer"_q].toString(),
+				callId,
+				video,
+				true,
+				u"missed"_q);
 			// Like Signal-Desktop, strangers learn we have to accept them
 			// first rather than our phone ringing.
 			const auto device = event[u"sender_device"_q];
@@ -255,6 +266,7 @@ void Instance::handleEvent(const QCborMap &event) {
 			return;
 		}
 		_call->setId(callId);
+		record(u"started"_q);
 		requestIceServers(callId);
 	} else if (type == u"incoming_call"_q) {
 		const auto peerId = event[u"peer"_q].toString();
@@ -268,6 +280,14 @@ void Instance::handleEvent(const QCborMap &event) {
 				{ u"type"_q, u"ignore"_q },
 				{ u"call_id"_q, callId },
 			});
+			if (conversation && !conversation->blocked) {
+				_session->service()->recordCall(
+					peerId,
+					callId,
+					event[u"video"_q].toBool(),
+					true,
+					u"missed"_q);
+			}
 			return;
 		}
 		createCall(peerId, true, event[u"video"_q].toBool());
@@ -281,6 +301,7 @@ void Instance::handleEvent(const QCborMap &event) {
 		if (state == u"ringing"_q) {
 			_call->setState(Call::State::Ringing);
 			if (_call->incoming()) {
+				record(u"ringing"_q);
 				play(u"ringtone_minimal"_q, true);
 				showPanel();
 			}
@@ -290,12 +311,31 @@ void Instance::handleEvent(const QCborMap &event) {
 				: Call::State::Connecting);
 		} else if (state == u"connected"_q) {
 			stopSound();
+			const auto first = !_call->establishedAt();
 			_call->setState(Call::State::Established);
+			if (first) {
+				record(u"accepted"_q);
+			}
 		}
 	} else if (type == u"call_ended"_q) {
 		if (ours) {
 			callEnded(event[u"reason"_q].toString());
 		}
+	} else if (type == u"call_rejected"_q) {
+		// Offers we didn't take, as while in another call: missed, like
+		// Signal-Desktop's handleRejectedIncomingCallRequest. Crossing our
+		// own call to them isn't one.
+		const auto peerId = event[u"peer"_q].toString();
+		if (_call && _call->peerId() == peerId) {
+			return;
+		}
+		const auto i = _offeredVideo.find(callId);
+		_session->service()->recordCall(
+			peerId,
+			callId,
+			(i != end(_offeredVideo)) && i->second,
+			true,
+			u"missed"_q);
 	} else if (type == u"remote_audio"_q) {
 		if (_call) {
 			_call->setRemoteAudio(event[u"enabled"_q].toBool());
@@ -429,8 +469,28 @@ void Instance::updateVideo() {
 	});
 }
 
+void Instance::record(const QString &event, crl::time duration) {
+	_session->service()->recordCall(
+		_call->peerId(),
+		_call->id(),
+		_call->video(),
+		_call->incoming(),
+		event,
+		duration);
+}
+
 void Instance::callEnded(const QString &reason) {
 	const auto reasonValue = ParseEndReason(reason);
+	// Mirrors Signal-Desktop's endedReasonToEvent.
+	const auto established = _call->establishedAt();
+	record((reason == u"LocalHangup"_q)
+			? u"hangup"_q
+			: (reason == u"RemoteHangup"_q)
+			? u"remote_hangup"_q
+			: (reason == u"RemoteHangupAccepted"_q)
+			? u"accepted"_q
+			: u"missed"_q,
+		established ? (crl::now() - established) : 0);
 	const auto wasRinging = _call->incoming()
 		&& _call->state() == Call::State::Ringing;
 	_call->end(reasonValue);
@@ -449,6 +509,7 @@ void Instance::callEnded(const QString &reason) {
 }
 
 void Instance::destroyCall(int64 callId) {
+	_offeredVideo.remove(callId);
 	if (!_call || _call->id() != callId) {
 		return;
 	}

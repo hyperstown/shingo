@@ -150,6 +150,30 @@ struct Quote {
 	QString thumbnail;
 };
 
+// A call as its chat shows it, from the call history.
+struct CallItem {
+	enum class Status {
+		Pending,
+		Accepted,
+		Missed,
+		Declined,
+	};
+	int64 callId = 0;
+	bool group = false;
+	bool video = false;
+	bool incoming = false;
+	Status status = Status::Pending;
+	// How long it went on here, 0 if we don't know.
+	crl::time duration = 0;
+};
+
+// A call in the list of all calls.
+struct CallRecord {
+	QString peerId;
+	uint64 timestamp = 0;
+	CallItem call;
+};
+
 struct Message {
 	int64 id = 0;
 	QString conversationId;
@@ -169,6 +193,8 @@ struct Message {
 	int expireTimer = 0;
 	uint64 expiresAt = 0; // Once its countdown started.
 	std::vector<BodyRange> bodyRanges;
+	// A call rather than something written.
+	std::optional<CallItem> call;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

@@ -645,9 +645,11 @@ void Widget::confirmDelete(const Data::Message &message) {
 	const auto age = QDateTime::currentMSecsSinceEpoch()
 		- int64(message.sentAt);
 	const auto conversation = _session->conversation(_id);
+	// Calls are deleted from the call history on our devices only.
 	const auto everyone = message.outgoing
 		&& !never
 		&& !message.deleted
+		&& !message.call
 		&& !_session->isSelf(_id)
 		&& (age <= kDeleteForEveryoneMaxAge);
 	const auto everyoneLabel = (!conversation || conversation->group)
@@ -655,6 +657,8 @@ void Widget::confirmDelete(const Data::Message &message) {
 		: u"Also delete for %1"_q.arg(conversation->title);
 	const auto text = never
 		? u"This message wasn't sent, so it will just disappear."_q
+		: message.call
+		? u"Are you sure you want to delete this call from the history?"_q
 		: u"Are you sure you want to delete this message?"_q;
 	const auto service = _session->service();
 	const auto id = message.id;
@@ -1010,6 +1014,8 @@ void Widget::createList() {
 	}, _list->lifetime());
 	_list->profileRequests(
 	) | rpl::start_to_stream(_profileRequests, _list->lifetime());
+	_list->callRequests(
+	) | rpl::start_to_stream(_callRequests, _list->lifetime());
 	_list->forwardRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		chooseForwardTarget(message);

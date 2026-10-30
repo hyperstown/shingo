@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/main_window.h"
 
+#include "calls/calls_box.h"
 #include "contacts/contacts_box.h"
 #include "contacts/new_group_box.h"
 #include "core/core_service.h"
@@ -142,6 +143,7 @@ void MainWindow::showMainMenu() {
 			.profile = [=] { showMyProfile(); },
 			.newGroup = [=] { showNewGroup(); },
 			.contacts = [=] { showContacts(); },
+			.calls = [=] { showCalls(); },
 			.savedMessages = [=] { openSavedMessages(); },
 			.settings = [=] { showSettings(); },
 			.showBox = [=](object_ptr<Ui::BoxContent> box) {
@@ -179,6 +181,27 @@ void MainWindow::showContacts() {
 		[=](const QString &id) {
 			if (const auto strong = weak.data()) {
 				strong->showConversation(id);
+			}
+		}));
+}
+
+void MainWindow::showCalls() {
+	const auto session = _session.data();
+	if (!session) {
+		return;
+	}
+	const auto weak = _session;
+	showBox(Box(
+		Calls::CallsBox,
+		session->session(),
+		[=](const QString &id) {
+			if (const auto strong = weak.data()) {
+				strong->showConversation(id);
+			}
+		},
+		[=](const QString &id, bool video) {
+			if (const auto strong = weak.data()) {
+				strong->startCall(id, video);
 			}
 		}));
 }

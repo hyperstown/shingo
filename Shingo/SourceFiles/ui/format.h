@@ -21,5 +21,7 @@ namespace Ui {
 [[nodiscard]] QString FormatDuration(int seconds);
 // "1w", "8h", for the auto-delete button.
 [[nodiscard]] QString FormatDurationShort(int seconds);
+// "35 sec", "2 min 31 sec", "1 h 5 min", like Telegram's call messages.
+[[nodiscard]] QString FormatCallDuration(int seconds);
 
 } // namespace Ui

@@ -1254,6 +1254,7 @@ mod tests {
             expire_timer: 0,
             expires_at: None,
             body_ranges: Vec::new(),
+            call: None,
         }
     }
 

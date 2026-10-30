@@ -837,6 +837,11 @@ impl<'a> Importer<'a> {
                 reactions = &message.reactions;
             }
             Item::RemoteDeletedMessage(_) | Item::AdminDeletedMessage(_) => deleted = true,
+            Item::UpdateMessage(backups::ChatUpdateMessage {
+                update: Some(backups::chat_update_message::Update::IndividualCall(call)),
+            }) => {
+                return self.individual_call(&conversation_id, call);
+            }
             Item::UpdateMessage(update) => {
                 return self.notice(&conversation_id, &author, item.date_sent, update);
             }
@@ -929,6 +934,50 @@ impl<'a> Importer<'a> {
                 .and_then(|attachment| attachment.file_name.clone())
                 .filter(|file_name| !file_name.is_empty()),
         })
+    }
+
+    /// A 1:1 call, for the call history; mirrors Signal-Desktop's import of
+    /// `individualCall`.
+    fn individual_call(&mut self, conversation_id: &str, call: &backups::IndividualCall) -> Result<()> {
+        use backups::individual_call::{Direction, State, Type};
+        use crate::call_history::{self, CallStatus};
+        if call.started_call_timestamp == 0 {
+            self.counts.skipped += 1;
+            return Ok(());
+        }
+        let direction = match Direction::try_from(call.direction) {
+            Ok(Direction::Outgoing) => call_history::Direction::Outgoing,
+            _ => call_history::Direction::Incoming,
+        };
+        let status = match State::try_from(call.state) {
+            Ok(State::NotAccepted) => CallStatus::Declined,
+            Ok(State::Missed | State::MissedNotificationProfile) => CallStatus::Missed,
+            _ => CallStatus::Accepted,
+        };
+        let details = call_history::CallEventDetails {
+            // Calls without an id get one, as Signal-Desktop's do.
+            call_id: call.call_id.filter(|id| *id != 0).unwrap_or_else(rand::random) as i64,
+            peer_id: conversation_id.to_owned(),
+            ringer: Some(match direction {
+                call_history::Direction::Outgoing => self.local_aci.clone(),
+                call_history::Direction::Incoming => conversation_id.to_owned(),
+            }),
+            mode: call_history::CallMode::Direct,
+            kind: if Type::try_from(call.r#type) == Ok(Type::VideoCall) {
+                call_history::CallType::Video
+            } else {
+                call_history::CallType::Audio
+            },
+            direction,
+            timestamp: call.started_call_timestamp,
+            event: call_history::CallEvent::Started,
+            duration: None,
+        };
+        self.touch(conversation_id, call.started_call_timestamp);
+        if self.store.import_call(&details, status, call.read)? {
+            self.counts.messages += 1;
+        }
+        Ok(())
     }
 
     /// The notices we show: group changes, timer changes and safety
@@ -1231,6 +1280,24 @@ pub(crate) mod sample {
             })),
             frame(FrameItem::ChatItem(edited)),
             incoming(10, 2, now - 5_000, true, Item::RemoteDeletedMessage(Default::default())),
+            incoming(
+                10,
+                2,
+                now - 4_500,
+                true,
+                Item::UpdateMessage(backups::ChatUpdateMessage {
+                    update: Some(backups::chat_update_message::Update::IndividualCall(
+                        backups::IndividualCall {
+                            call_id: Some(77),
+                            r#type: backups::individual_call::Type::VideoCall.into(),
+                            direction: backups::individual_call::Direction::Incoming.into(),
+                            state: backups::individual_call::State::Missed.into(),
+                            started_call_timestamp: now - 4_500,
+                            read: true,
+                        },
+                    )),
+                }),
+            ),
             incoming(10, 2, now - 4_000, false, Item::Poll(Default::default())),
             frame(FrameItem::ChatItem(backups::ChatItem {
                 chat_id: 11,
@@ -1322,11 +1389,11 @@ pub(crate) mod tests {
         assert_eq!(chat.pinned, 1);
         assert!(chat.muted);
         assert_eq!(chat.unread, 0);
-        assert_eq!(chat.last_activity, NOW - 5_000);
+        assert_eq!(chat.last_activity, NOW - 4_500);
 
         let messages = store.messages(&alice, None, 50).unwrap();
         let bodies: Vec<&str> = messages.iter().map(|message| message.body.as_str()).collect();
-        assert_eq!(bodies, ["hello there", "look", "fixed", ""]);
+        assert_eq!(bodies, ["hello there", "look", "fixed", "", "Missed video call"]);
         let first = &messages[0];
         assert_eq!(first.body_ranges[0].style, Some(TextStyle::Bold));
         assert_eq!(first.reactions[0].emoji, "👍");
@@ -1347,6 +1414,8 @@ pub(crate) mod tests {
         assert!(edited.edited);
         assert_eq!(edited.sent_at, NOW - 7_000);
         assert!(messages[3].deleted);
+        let call = messages[4].call.as_ref().unwrap();
+        assert_eq!((call.call_id, call.status), (77, crate::call_history::CallStatus::Missed));
 
         let group = store
             .conversations()
@@ -1364,7 +1433,7 @@ pub(crate) mod tests {
 
         // Importing again changes nothing.
         let (again, _) = import(&store, sample());
-        assert_eq!((counts.messages, again.messages), (6, 0));
-        assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 4);
+        assert_eq!((counts.messages, again.messages), (7, 0));
+        assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 5);
     }
 }

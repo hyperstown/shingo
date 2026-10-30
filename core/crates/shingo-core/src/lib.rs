@@ -5,6 +5,7 @@
 mod account;
 mod attachments;
 mod backup_import;
+mod call_history;
 mod calls;
 mod connection;
 mod contacts;
@@ -89,6 +90,21 @@ pub enum Command {
         device: Option<u32>,
         signal: calls::Signal,
     },
+    /// Something happened to a call here, for its history; how long it
+    /// went on, in milliseconds, once it ended.
+    RecordCall {
+        peer_id: String,
+        call_id: i64,
+        mode: call_history::CallMode,
+        kind: call_history::CallType,
+        direction: call_history::Direction,
+        event: call_history::CallEvent,
+        duration: Option<u64>,
+    },
+    /// The newest calls, answered with `calls`.
+    LoadCalls,
+    /// Deletes every call from the history, on our other devices too.
+    ClearCallHistory,
     /// The TURN relays for a call, answered with `ice_servers`.
     GetIceServers {
         call_id: i64,
@@ -332,6 +348,9 @@ pub enum Event {
         call_id: i64,
         sent: bool,
     },
+    Calls {
+        calls: Vec<call_history::CallRecord>,
+    },
     /// The relays for a call; empty if they couldn't be fetched, then the
     /// call can still go directly.
     IceServers {
@@ -511,6 +530,9 @@ const PROFILE_OPEN_AGE: u64 = 60 * 60 * 1000;
 const DELETE_FOR_EVERYONE_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
 const EDIT_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
 const MAX_EDITS: u32 = 10;
+
+/// How many calls the list of calls shows.
+const CALLS_LIMIT: u32 = 200;
 
 /// How many of a chat's newest messages a chat delete names, from
 /// Signal-Desktop's `destroyMessagesInner`.
@@ -1590,6 +1612,15 @@ impl Shared {
         let chat = self.chat.read().await.clone();
         let mut synced = Vec::new();
         for id in ids {
+            // A call leaves the call history, on our other devices too.
+            match self.store.call_for_message(id) {
+                Ok(Some(call)) => {
+                    self.clone().record_call(call).await;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => log::error!("database error: {error}"),
+            }
             let message = match self.store.stored_message(id) {
                 Ok(Some(message)) => message,
                 Ok(None) => continue,
@@ -2278,6 +2309,87 @@ impl Shared {
         self.queue.push(Event::CallSignalSent { call_id, sent });
     }
 
+    /// Applies a call event from here to the history, and tells our other
+    /// devices when that's something they keep too.
+    async fn record_call(self: Arc<Self>, details: call_history::CallEventDetails) {
+        let update = match self.store.apply_call_event(&details) {
+            Ok(update) => update,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        self.push_call_update(&details.peer_id, &update);
+        let Some(sync) = update.sync else {
+            return;
+        };
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        if let Err(error) = outgoing.send_call_event_sync(&chat, sync).await {
+            log::warn!("failed to sync a call to our devices: {error}");
+        }
+    }
+
+    fn push_call_update(&self, peer_id: &str, update: &call_history::CallUpdate) {
+        if let Some(message) = &update.added {
+            self.queue.push(Event::MessageAdded {
+                message: message.clone(),
+            });
+        }
+        if let Some(message) = &update.updated {
+            self.queue.push(Event::MessageUpdated {
+                message: message.clone(),
+            });
+        }
+        if let Some(message_id) = update.removed {
+            self.queue.push(Event::MessageRemoved {
+                conversation_id: peer_id.to_owned(),
+                message_id,
+            });
+        }
+        if update.added.is_some() || update.updated.is_some() || update.removed.is_some() {
+            self.push_conversation(peer_id);
+        }
+    }
+
+    async fn clear_call_history(self: Arc<Self>) {
+        let before = now_millis();
+        let removed = match self.store.clear_call_history(before, None) {
+            Ok(removed) => removed,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        let mut chats = Vec::new();
+        for (conversation_id, message_id) in removed {
+            self.queue.push(Event::MessageRemoved {
+                conversation_id: conversation_id.clone(),
+                message_id,
+            });
+            if !chats.contains(&conversation_id) {
+                chats.push(conversation_id);
+            }
+        }
+        for id in chats {
+            self.push_conversation(&id);
+        }
+        self.queue.push(Event::Calls { calls: Vec::new() });
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        if let Err(error) = outgoing.send_call_log_clear(&chat, before).await {
+            log::warn!("failed to sync clearing the call history: {error}");
+        }
+    }
+
     async fn share_profile_for_call(self: Arc<Self>, conversation_id: String) {
         if let Err(error) = self.store.share_profile(&conversation_id) {
             log::error!("database error: {error}");
@@ -2774,6 +2886,45 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().send_call_signal(peer, call_id, device, signal));
+            }
+            Command::RecordCall {
+                peer_id,
+                call_id,
+                mode,
+                kind,
+                direction,
+                event,
+                duration,
+            } => {
+                let local_aci = self.shared.store.local_aci();
+                let details = call_history::CallEventDetails {
+                    call_id,
+                    ringer: Some(match direction {
+                        call_history::Direction::Incoming => peer_id.clone(),
+                        call_history::Direction::Outgoing => local_aci,
+                    }),
+                    peer_id,
+                    mode,
+                    kind,
+                    direction,
+                    timestamp: now_millis(),
+                    event,
+                    duration,
+                };
+                self.runtime
+                    .spawn(self.shared.clone().record_call(details));
+            }
+            Command::LoadCalls => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    shared.push_result(shared.store.recent_calls(CALLS_LIMIT), |calls| {
+                        Event::Calls { calls }
+                    });
+                });
+            }
+            Command::ClearCallHistory => {
+                self.runtime
+                    .spawn(self.shared.clone().clear_call_history());
             }
             Command::GetIceServers { call_id } => {
                 self.runtime

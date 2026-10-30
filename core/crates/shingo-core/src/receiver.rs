@@ -444,6 +444,12 @@ impl Receiver {
                     Some(sync_message::Content::MessageRequestResponse(response)) => {
                         events.extend(self.handle_message_request_response(response)?);
                     }
+                    Some(sync_message::Content::CallEvent(event)) => {
+                        events.extend(self.handle_call_event(event)?);
+                    }
+                    Some(sync_message::Content::CallLogEvent(event)) => {
+                        events.extend(self.handle_call_log_event(event)?);
+                    }
                     Some(sync_message::Content::Contacts(contacts)) => {
                         // Downloaded by the contacts worker, off this thread.
                         if let Some(blob) = &contacts.blob {
@@ -544,6 +550,108 @@ impl Receiver {
             receiver_identity_key: self.identity_key.clone(),
             accepted: self.store.is_accepted(&sender.service_id)?,
         }])
+    }
+
+    /// A call as it went on another of our devices, for the history here.
+    /// Mirrors Signal-Desktop's `updateCallHistoryFromRemoteEvent`.
+    fn handle_call_event(&self, event: &proto::sync_message::CallEvent) -> Result<Vec<Event>> {
+        let Some(details) = crate::call_history::from_sync(event) else {
+            log::warn!("dropping a call event we can't read");
+            return Ok(Vec::new());
+        };
+        match details.mode {
+            crate::call_history::CallMode::Direct => self
+                .store
+                .ensure_conversation(&details.peer_id, ConversationKind::Direct)?,
+            _ if self.store.conversation(&details.peer_id)?.is_none() => {
+                return Ok(Vec::new());
+            }
+            _ => {}
+        }
+        let update = self.store.apply_call_event(&details)?;
+        Ok(self.call_update_events(&details.peer_id, update)?)
+    }
+
+    fn call_update_events(
+        &self,
+        peer_id: &str,
+        update: crate::call_history::CallUpdate,
+    ) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        let changed = update.added.is_some() || update.updated.is_some() || update.removed.is_some();
+        if let Some(message) = update.added {
+            events.push(Event::MessageAdded { message });
+        }
+        if let Some(message) = update.updated {
+            events.push(Event::MessageUpdated { message });
+        }
+        if let Some(message_id) = update.removed {
+            events.push(Event::MessageRemoved {
+                conversation_id: peer_id.to_owned(),
+                message_id,
+            });
+        }
+        if changed && let Some(conversation) = self.store.conversation(peer_id)? {
+            events.push(Event::ConversationUpdated { conversation });
+        }
+        Ok(events)
+    }
+
+    /// Call history cleared or read on another of our devices. Mirrors
+    /// Signal-Desktop's `onCallLogEventSync`.
+    fn handle_call_log_event(
+        &self,
+        event: &proto::sync_message::CallLogEvent,
+    ) -> Result<Vec<Event>> {
+        use proto::sync_message::call_log_event::Type;
+        let before = event.timestamp();
+        // 16 bytes are a person's ACI, 32 a group's id or a call link's room.
+        let peer = event.conversation_id.as_deref().map(|bytes| {
+            if let Some(aci) = Aci::parse_from_service_id_binary(bytes) {
+                ServiceId::from(aci).service_id_string()
+            } else {
+                let group = crate::groups::conversation_id_of(bytes);
+                match self.store.conversation(&group) {
+                    Ok(Some(_)) => group,
+                    _ => hex::encode(bytes),
+                }
+            }
+        });
+        let mut events = Vec::new();
+        match event.r#type() {
+            Type::Clear | Type::ClearInConversation => {
+                let peer = (event.r#type() == Type::ClearInConversation)
+                    .then_some(peer)
+                    .flatten();
+                let removed = self.store.clear_call_history(before, peer.as_deref())?;
+                let mut chats = Vec::new();
+                for (conversation_id, message_id) in removed {
+                    events.push(Event::MessageRemoved {
+                        conversation_id: conversation_id.clone(),
+                        message_id,
+                    });
+                    if !chats.contains(&conversation_id) {
+                        chats.push(conversation_id);
+                    }
+                }
+                for id in chats {
+                    if let Some(conversation) = self.store.conversation(&id)? {
+                        events.push(Event::ConversationUpdated { conversation });
+                    }
+                }
+            }
+            Type::MarkedAsRead | Type::MarkedAsReadInConversation => {
+                let peer = (event.r#type() == Type::MarkedAsReadInConversation)
+                    .then_some(peer)
+                    .flatten();
+                for id in self.store.mark_calls_read(before, peer.as_deref())? {
+                    if let Some(conversation) = self.store.conversation(&id)? {
+                        events.push(Event::ConversationUpdated { conversation });
+                    }
+                }
+            }
+        }
+        Ok(events)
     }
 
     /// The conversation a message belongs to. Groups are remembered with

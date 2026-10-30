@@ -68,8 +68,7 @@ void MainMenu::setupMenu() {
 		style::margins(0, st::mainMenuSkip, 0, st::mainMenuSkip));
 	addButton(u"New Group"_q, st::mainMenuGroupsIcon, _actions.newGroup);
 	addButton(u"Contacts"_q, st::mainMenuContactsIcon, _actions.contacts);
-	// Nothing to open until Shingo has calls.
-	addButton(u"Calls"_q, st::mainMenuCallsIcon, nullptr);
+	addButton(u"Calls"_q, st::mainMenuCallsIcon, _actions.calls);
 	addButton(
 		u"Saved Messages"_q,
 		st::mainMenuSavedIcon,
