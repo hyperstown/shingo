@@ -153,6 +153,18 @@ void PressKey(const QString &name) {
 	return nullptr;
 }
 
+// A chat or call window of its own, other than the main one.
+[[nodiscard]] QWidget *OtherWindow(not_null<QWidget*> window) {
+	for (const auto widget : QApplication::topLevelWidgets()) {
+		if (widget != window.get()
+			&& widget->isVisible()
+			&& dynamic_cast<Ui::RpWindow*>(widget)) {
+			return widget;
+		}
+	}
+	return nullptr;
+}
+
 void Step(not_null<QWidget*> window, const QString &step) {
 	if (step.startsWith(u"menu:"_q)) {
 		PickMenuItem(step.mid(5));
@@ -162,6 +174,14 @@ void Step(not_null<QWidget*> window, const QString &step) {
 			const auto x = coordinates[0].toInt();
 			const auto y = coordinates[1].toInt();
 			Click(menu, QPoint(x, y), 8);
+		}
+	} else if (step.startsWith(u"w:"_q)) {
+		const auto coordinates = step.mid(2).split(',');
+		const auto other = OtherWindow(window);
+		if (other && coordinates.size() == 2) {
+			const auto x = coordinates[0].toInt();
+			const auto y = coordinates[1].toInt();
+			Click(other, QPoint(x, y));
 		}
 	} else if (step.startsWith(u"key:"_q)) {
 		PressKey(step.mid(4));

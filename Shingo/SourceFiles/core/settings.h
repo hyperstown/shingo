@@ -32,6 +32,11 @@ void SetNotificationCooldownSetting(bool enabled);
 [[nodiscard]] int NotificationCooldownTimeSetting();
 void SetNotificationCooldownTimeSetting(int seconds);
 
+// Calls go through Signal's relay even with our contacts, so they don't
+// learn our IP address, like Signal's "Always relay calls". Off by default.
+[[nodiscard]] bool AlwaysRelayCallsSetting();
+void SetAlwaysRelayCallsSetting(bool enabled);
+
 // The tray icon is shown, and closing the window keeps Shingo running
 // there, like Telegram's "Show tray icon". Off by default.
 [[nodiscard]] bool TrayIconSetting();

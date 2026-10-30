@@ -155,6 +155,20 @@ void SettingsBox(
 		showBox(Box(CooldownBox));
 	});
 
+	// Signal's Settings > Privacy > Advanced.
+	section(u"Calls"_q);
+	toggle(
+		u"Always relay calls"_q,
+		Core::AlwaysRelayCallsSetting(),
+		Core::SetAlwaysRelayCallsSetting);
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			u"Calls go through Signal's server, so even your contacts "
+				"don't learn your IP address. The quality is lower."_q,
+			st::boxDividerLabel),
+		st::settingsAboutPadding);
+
 	if (trayAvailable) {
 		section(u"System integration"_q);
 		toggle(

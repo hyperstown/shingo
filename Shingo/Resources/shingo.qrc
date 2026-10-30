@@ -6,5 +6,7 @@
     <file>art/background.tgv</file>
     <file>linux/shingo.desktop</file>
     <file>sounds/notification.ogg</file>
+    <file>sounds/ringtone_minimal.ogg</file>
+    <file>sounds/navigation-cancel.ogg</file>
   </qresource>
 </RCC>

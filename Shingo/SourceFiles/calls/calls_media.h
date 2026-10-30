@@ -1,0 +1,58 @@
+// This file is part of Shingo, a native Signal client.
+#pragma once
+
+#include "base/timer.h"
+
+#include <QtMultimedia/QMediaCaptureSession>
+#include <QtMultimedia/QVideoSink>
+
+class QCamera;
+class QScreenCapture;
+class QVideoFrame;
+struct ShingoCalls;
+
+namespace Calls {
+
+// The video of a call: our camera or screen going to the calls library,
+// the way Signal-Desktop's GumVideoCapturer feeds RingRTC, and the other
+// side's frames taken from it like its CanvasVideoRenderer does.
+class Media final {
+public:
+	explicit Media(not_null<ShingoCalls*> calls);
+	~Media();
+
+	void setCamera(bool enabled);
+	// On Wayland the desktop portal asks which screen or window.
+	void setScreen(bool enabled);
+	// The screen capture stopped by itself, as when the portal was
+	// cancelled.
+	[[nodiscard]] rpl::producer<> screenStopped() const;
+
+	// What we send, for the preview.
+	[[nodiscard]] rpl::producer<QImage> localFrames() const;
+	// Takes the other side's frames while `receiving`.
+	void setReceiving(bool receiving);
+	[[nodiscard]] rpl::producer<QImage> remoteFrames() const;
+
+private:
+	void send(const QVideoFrame &frame, crl::time interval);
+	void receive();
+
+	const not_null<ShingoCalls*> _calls;
+	QMediaCaptureSession _cameraSession;
+	QMediaCaptureSession _screenSession;
+	QVideoSink _cameraSink;
+	QVideoSink _screenSink;
+	std::unique_ptr<QCamera> _camera;
+	std::unique_ptr<QScreenCapture> _screen;
+	crl::time _lastSent = 0;
+	rpl::event_stream<QImage> _localFrames;
+	rpl::event_stream<> _screenStopped;
+
+	base::Timer _receiveTimer;
+	std::vector<uchar> _receiveBuffer;
+	rpl::event_stream<QImage> _remoteFrames;
+
+};
+
+} // namespace Calls

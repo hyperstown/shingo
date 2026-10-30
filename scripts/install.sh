@@ -29,9 +29,11 @@ case "${1:-Release}" in
 			echo "No build in $build, run scripts/build.sh $1 first." >&2
 			exit 1
 		fi
-		# The binary finds libshingocore.so next to itself.
+		# The binary finds libshingocore.so and libshingocalls.so next to
+		# itself.
 		install -Dm755 "$build/shingo" "$prefix/lib/shingo/shingo"
 		install -Dm755 "$build/libshingocore.so" "$prefix/lib/shingo/libshingocore.so"
+		install -Dm755 "$build/libshingocalls.so" "$prefix/lib/shingo/libshingocalls.so"
 		mkdir -p "$prefix/bin"
 		ln -sf "$prefix/lib/shingo/shingo" "$prefix/bin/shingo"
 		install -Dm644 "$resources/art/shingo.svg" \

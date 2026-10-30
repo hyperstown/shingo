@@ -483,6 +483,10 @@ void Service::handleEvent(const QCborMap &event) {
 		});
 	} else if (type == u"group_created"_q) {
 		_groupCreated.fire(event[u"conversation_id"_q].toString());
+	} else if (type == u"call_signal"_q
+		|| type == u"call_signal_sent"_q
+		|| type == u"ice_servers"_q) {
+		_callEvents.fire_copy(event);
 	} else if (type == u"conversation_cleared"_q) {
 		_conversationCleared.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"search_results"_q) {
@@ -809,6 +813,30 @@ void Service::setProfile(
 	});
 }
 
+void Service::sendCallSignal(const QCborMap &signal) {
+	send(QCborMap{
+		{ u"type"_q, u"send_call_signal"_q },
+		{ u"peer"_q, signal[u"peer"_q] },
+		{ u"call_id"_q, signal[u"call_id"_q] },
+		{ u"device"_q, signal[u"device"_q] },
+		{ u"signal"_q, signal[u"signal"_q] },
+	});
+}
+
+void Service::requestIceServers(int64 callId) {
+	send(QCborMap{
+		{ u"type"_q, u"get_ice_servers"_q },
+		{ u"call_id"_q, callId },
+	});
+}
+
+void Service::shareProfileForCall(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"share_profile_for_call"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
 void Service::cancelExport() {
 	send(QCborMap{ { u"type"_q, u"cancel_export"_q } });
 }
@@ -966,6 +994,10 @@ rpl::producer<Data::ExportResult> Service::exportResults() const {
 
 rpl::producer<QString> Service::groupCreated() const {
 	return _groupCreated.events();
+}
+
+rpl::producer<QCborMap> Service::callEvents() const {
+	return _callEvents.events();
 }
 
 rpl::producer<QString> Service::conversationCleared() const {

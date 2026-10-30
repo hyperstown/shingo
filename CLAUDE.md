@@ -7,7 +7,10 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 
 - Everything builds in podman: `scripts/build.sh` (Debug). Don't install
   build dependencies on the host; add them to `podman/Containerfile`.
-- Rust tests: `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`
+- Rust tests: `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`;
+  the calls library the same way with `-w $PWD/calls` and
+  `--target-dir $PWD/build/Debug/calls-cargo` (its test places a real
+  call between two endpoints in one process).
 - UI without a phone: seed sample chats (including a group, photos, a
   sticker and files) with
   `cargo run --example seed --features dev -- <dir>/Shingo` (same podman
@@ -20,8 +23,14 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   click, open a context menu, pick a menu item or press a key first
   (a single character like `key:a` also types it); `m:x,y` clicks inside
   the open menu, `d:x,y`, `v:x,y` and `u:x,y` press, move and release a
-  held mouse button. `SHINGO_FAKE_MICROPHONE=1` records a tone instead
-  of the microphone
+  held mouse button; `w:x,y` clicks inside another window, such as a
+  chat or call window. `SHINGO_FAKE_MICROPHONE=1` records a tone instead
+  of the microphone. Calls without a phone: `SHINGO_FAKE_CALL_PEER=1`
+  answers our calls with a moving test picture, `=ringing` never
+  answers, `=incoming:<chat id>` (or `incoming-video:`) calls us. Run
+  call tests with `PULSE_SERVER=unix:/nonexistent
+  PIPEWIRE_REMOTE=/nonexistent` so nothing rings out loud or opens the
+  microphone, and don't turn on the camera or screen sharing
   (window coordinates, the title bar is about 32px). UI settings live in
   `<data dir>/Shingo/settings.ini`.
 - Reference sources for reading only live in `ref/` (gitignored):
@@ -38,6 +47,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - libsignal store traits are `?Send`. Protocol operations run inside
   `spawn_blocking` + `futures::executor::block_on`, holding
   `Store::protocol_lock()`; never hold that lock across network calls.
+- Calls are a second cdylib, `calls/` (RingRTC on Signal's prebuilt
+  WebRTC, downloaded into `build/webrtc`). WebRTC carries an unprefixed
+  BoringSSL, so it must never share a library with libsignal. Keep the
+  RingRTC tag at Signal-Desktop's (`package.json`). The call `Signal`
+  enum exists in both `core/.../calls.rs` and `calls/src/messages.rs`;
+  the UI passes it through, so keep them alike.
 - UI ↔ core: commands and events are CBOR maps with a `type` field
   (`core/crates/shingo-core/src/lib.rs` ↔ `core/core_service.cpp`). Keep
   both sides in sync when changing either.

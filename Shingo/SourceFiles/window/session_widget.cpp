@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/session_widget.h"
 
+#include "calls/calls_instance.h"
 #include "chat_helpers/spelling.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
@@ -108,6 +109,12 @@ SessionWidget::SessionWidget(
 		showConversation(id);
 	}, lifetime());
 
+	_calls = std::make_unique<Calls::Instance>(_session.get());
+	history->callRequests(
+	) | rpl::on_next([=](bool video) {
+		_calls->startCall(history->conversationId(), video);
+	}, lifetime());
+
 	sizeValue(
 	) | rpl::on_next([=] {
 		updateGeometry();
@@ -159,6 +166,10 @@ void SessionWidget::openInWindow(const QString &id) {
 				_windows.erase(i);
 			}
 		});
+	}, raw->lifetime());
+	raw->callRequests(
+	) | rpl::on_next([=](bool video) {
+		_calls->startCall(raw->conversationId(), video);
 	}, raw->lifetime());
 	raw->show();
 	Activate(raw);

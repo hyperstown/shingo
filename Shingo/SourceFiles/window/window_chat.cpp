@@ -61,6 +61,10 @@ rpl::producer<> ChatWindow::closeRequests() const {
 	return _closeRequests.events();
 }
 
+rpl::producer<bool> ChatWindow::callRequests() const {
+	return _chat->history()->callRequests();
+}
+
 void ChatWindow::closeEvent(QCloseEvent *e) {
 	RpWindow::closeEvent(e);
 	if (e->isAccepted()) {

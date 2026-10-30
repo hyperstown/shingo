@@ -17,8 +17,10 @@ get_filename_component(res_loc Resources REALPATH)
 include(${submodules_loc}/lib_ui/cmake/generate_styles.cmake)
 include(cmake/generate_emoji_sprites.cmake)
 include(cmake/shingo_core.cmake)
+include(cmake/shingo_calls.cmake)
 
 set(style_files
+    calls/calls.style
     chat_helpers/chat_helpers.style
     contacts/contacts.style
     dialogs/dialogs.style
@@ -33,12 +35,26 @@ set(style_files
 generate_styles(Shingo ${src_loc} "${style_files}" ${submodules_loc}/lib_ui/ui/colors.palette)
 generate_emoji_sprites(Shingo)
 add_shingo_core(Shingo)
+add_shingo_calls(Shingo)
 
 target_precompile_headers(Shingo PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${src_loc}/shingo_pch.h>)
 nice_target_sources(Shingo ${src_loc}
 PRIVATE
     ${style_files}
 
+    calls/calls_api.h
+    calls/calls_button.cpp
+    calls/calls_button.h
+    calls/calls_call.cpp
+    calls/calls_call.h
+    calls/calls_fake_peer.cpp
+    calls/calls_fake_peer.h
+    calls/calls_instance.cpp
+    calls/calls_instance.h
+    calls/calls_media.cpp
+    calls/calls_media.h
+    calls/calls_panel.cpp
+    calls/calls_panel.h
     chat_helpers/dictionaries_box.cpp
     chat_helpers/dictionaries_box.h
     chat_helpers/emoji_list.cpp
@@ -169,7 +185,7 @@ PRIVATE
 target_include_directories(Shingo PRIVATE ${src_loc})
 target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}")
 
-# Recording voice messages.
+# Recording voice messages, call sounds, the camera and the screen.
 find_package(Qt6 COMPONENTS Multimedia REQUIRED)
 
 target_link_libraries(Shingo

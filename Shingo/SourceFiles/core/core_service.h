@@ -177,6 +177,13 @@ public:
 		const QString &givenName,
 		const QString &familyName,
 		const QString &about);
+	// Sends a 1:1 call's signaling: the calls library's send_signal event.
+	void sendCallSignal(const QCborMap &signal);
+	// The TURN relays for a call, which come as an ice_servers call event.
+	void requestIceServers(int64 callId);
+	// We call someone: they get our profile key first, as call messages
+	// don't carry it, like Signal-Desktop's ProfileKeyForCall.
+	void shareProfileForCall(const QString &conversationId);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -199,6 +206,9 @@ public:
 		-> rpl::producer<Data::ExportProgress>;
 	[[nodiscard]] rpl::producer<Data::ExportResult> exportResults() const;
 	[[nodiscard]] rpl::producer<QString> groupCreated() const;
+	// What the network says about calls, for the calls library: the
+	// call_signal, call_signal_sent and ice_servers events as they come.
+	[[nodiscard]] rpl::producer<QCborMap> callEvents() const;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -236,6 +246,7 @@ private:
 	rpl::event_stream<Data::ExportProgress> _exportProgress;
 	rpl::event_stream<Data::ExportResult> _exportResults;
 	rpl::event_stream<QString> _groupCreated;
+	rpl::event_stream<QCborMap> _callEvents;
 	rpl::event_stream<QString> _errors;
 
 };

@@ -72,6 +72,15 @@ Early. Implemented so far:
 - Delivery and read status of the messages you send, read receipts for
   messages you read (if your account sends them), and read state synced
   with your phone both ways
+- Voice and video calls with your contacts, through Signal's own calling
+  library (RingRTC), in a call window like Telegram's: the phone button
+  in a chat's header, or Video call in its menu. Mute, camera and
+  sharing your screen (on Wayland the desktop asks which screen or
+  window); calls answered or declined on your phone stop ringing here.
+  Calls from people you haven't accepted don't ring, like in Signal, and
+  calls with people outside your contacts go through Signal's relay so
+  they don't learn your IP address (Settings > Always relay calls does
+  that for everyone)
 - Desktop notifications with Signal's sound, inline replies on KDE
   Plasma, and chats you muted on your phone staying quiet
 - A notification cooldown (Settings, off by default): a chat that gets
@@ -119,7 +128,8 @@ Early. Implemented so far:
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the
 composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
-group invites, sealed sender for outgoing messages, calls, stories. The local database and attachments are not encrypted at
+group invites, sealed sender for outgoing messages, group calls and call
+history, stories. The local database and attachments are not encrypted at
 rest yet.
 
 ## Building
@@ -138,6 +148,9 @@ scripts/build.sh image      # rebuild the container image
 ```
 
 The first build compiles libsignal and BoringSSL and takes several minutes.
+Calls use Signal's [RingRTC](https://github.com/signalapp/ringrtc), whose
+build downloads Signal's prebuilt WebRTC (checked against its checksum)
+into `build/webrtc`.
 
 Run it on the host with `build/Debug/shingo`. Data lives in
 `~/.local/share/Shingo`. Like Telegram Desktop, Shingo writes a
@@ -158,6 +171,7 @@ scripts/install.sh uninstall
 | Path | What |
 |---|---|
 | `core/` | Rust workspace: the Signal service layer on top of [libsignal](https://github.com/signalapp/libsignal) |
+| `calls/` | Rust library for calls: RingRTC and WebRTC, apart from the core because WebRTC has a BoringSSL of its own |
 | `Shingo/SourceFiles/` | The Qt/C++ app |
 | `Shingo/lib_*`, `Shingo/codegen`, `cmake/` | Telegram Desktop's [desktop-app](https://github.com/desktop-app) libraries, pinned to tdesktop v7.2.5 |
 | `Shingo/ThirdParty/` | What those libraries build in: Hunspell, the QR code generator and others |
@@ -165,7 +179,10 @@ scripts/install.sh uninstall
 
 The Rust core builds into `libshingocore.so`. The UI sends it commands and
 receives events, both as CBOR, through five C functions (see
-`Shingo/SourceFiles/core/core_api.h`). The protocol code follows
+`Shingo/SourceFiles/core/core_api.h`). Calls build into
+`libshingocalls.so`, which works the same way
+(`Shingo/SourceFiles/calls/calls_api.h`); the UI passes call signaling
+between the two, as Signal Desktop does between libsignal and RingRTC. The protocol code follows
 [Signal-Desktop](https://github.com/signalapp/Signal-Desktop), which is the
 reference for anything the official clients do.
 

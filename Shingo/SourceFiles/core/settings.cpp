@@ -106,6 +106,14 @@ void SetNotificationCooldownTimeSetting(int seconds) {
 	Changes().fire({});
 }
 
+bool AlwaysRelayCallsSetting() {
+	return Get(u"always_relay_calls"_q, false);
+}
+
+void SetAlwaysRelayCallsSetting(bool enabled) {
+	Set(u"always_relay_calls"_q, enabled);
+}
+
 bool TrayIconSetting() {
 	return Get(u"close_to_tray"_q, false);
 }

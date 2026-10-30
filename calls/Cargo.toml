@@ -1,0 +1,34 @@
+# Voice and video calls: Signal's RingRTC with its prebuilt WebRTC, built
+# into libshingocalls.so. It is apart from the core because WebRTC brings
+# its own BoringSSL, which must not meet libsignal's in one library.
+
+[package]
+name = "shingo-calls"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+rust-version = "1.93.1"
+
+[lib]
+name = "shingocalls"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Keep at the version Signal-Desktop uses (its package.json).
+ringrtc = { git = "https://github.com/signalapp/ringrtc", tag = "v2.72.1", features = ["prebuilt_webrtc"] }
+
+anyhow = "1.0.100"
+ciborium = "0.2"
+env_logger = "0.11.7"
+log = "0.4.29"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+
+# Crypto and codecs in unoptimized dependencies are painfully slow.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+overflow-checks = true
+# WebRTC comes with its debug info, which would be most of the library.
+strip = "debuginfo"

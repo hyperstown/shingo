@@ -28,6 +28,8 @@ public:
 	[[nodiscard]] const QString &conversationId() const;
 	// It was closed and can go.
 	[[nodiscard]] rpl::producer<> closeRequests() const;
+	// The chat's call button, or a video call from its menu.
+	[[nodiscard]] rpl::producer<bool> callRequests() const;
 
 protected:
 	void closeEvent(QCloseEvent *e) override;

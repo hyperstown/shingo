@@ -1,0 +1,4 @@
+[env]
+# Where RingRTC's build script downloads and unpacks Signal's prebuilt
+# WebRTC, shared by all build types.
+OUTPUT_DIR = { value = "../build/webrtc", relative = true }

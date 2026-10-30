@@ -111,6 +111,9 @@ Widget::Widget(
 , _searchButton(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarSearch))
+, _callButton(Ui::CreateChild<Ui::IconButton>(
+	_topBar.get(),
+	st::historyTopBarCall))
 , _menuToggle(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarMenu))
@@ -208,6 +211,9 @@ void Widget::setupTopBar() {
 	_menuToggle->setClickedCallback([=] {
 		showMenu();
 	});
+	_callButton->setClickedCallback([=] {
+		_callRequests.fire(false);
+	});
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_topBar->setCursor(style::cur_pointer);
@@ -247,6 +253,11 @@ void Widget::showMenu() {
 	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu.get());
 	const auto service = _session->service();
 	const auto id = _id;
+	if (!_callButton->isHidden()) {
+		addAction(u"Video call"_q, [=] {
+			_callRequests.fire(true);
+		}, &st::historyMenuIconVideoCall);
+	}
 	if (_session->isSelf(id)) {
 	} else if (conversation->muted) {
 		addAction(u"Unmute notifications"_q, [=] {
@@ -913,6 +924,10 @@ rpl::producer<> Widget::closeRequests() const {
 	return _closeRequests.events();
 }
 
+rpl::producer<bool> Widget::callRequests() const {
+	return _callRequests.events();
+}
+
 rpl::producer<> Widget::searchRequests() const {
 	return _searchRequests.events();
 }
@@ -1031,6 +1046,10 @@ void Widget::updateTitle() {
 	const auto sending = canSend();
 	const auto timer = conversation ? conversation->expireTimer : 0;
 	_unblock->setVisible(conversation && conversation->blocked);
+	_callButton->setVisible(conversation
+		&& !conversation->group
+		&& !conversation->blocked
+		&& !_session->isSelf(_id));
 	_field->setVisible(sending);
 	_send->setVisible(sending);
 	_attach->setVisible(sending);
@@ -1126,9 +1145,15 @@ void Widget::updateGeometry() {
 	_searchButton->moveToRight(
 		_menuToggle->width() + _infoToggle->width(),
 		0);
+	_callButton->moveToRight(
+		_menuToggle->width()
+			+ _infoToggle->width()
+			+ (_searchButton->isHidden() ? 0 : _searchButton->width()),
+		0);
 	const auto titleRight = _menuToggle->width()
 		+ _infoToggle->width()
-		+ (_searchButton->isHidden() ? 0 : _searchButton->width());
+		+ (_searchButton->isHidden() ? 0 : _searchButton->width())
+		+ (_callButton->isHidden() ? 0 : _callButton->width());
 	_title->resizeToWidth(std::max(
 		std::min(
 			_title->textMaxWidth(),

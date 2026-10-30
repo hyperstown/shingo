@@ -1,0 +1,226 @@
+// This file is part of Shingo, a native Signal client.
+//
+// Metrics follow Telegram Desktop's calls/calls.style.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+CallButton {
+	button: IconButton;
+	bg: color;
+	bgSize: pixels;
+	bgPosition: point;
+	angle: double;
+	label: FlatLabel;
+}
+
+callWidthMin: 380px;
+callHeightMin: 520px;
+callWidth: 720px;
+callHeight: 540px;
+
+callPhotoSize: 160px;
+callPhotoTop: 21px;
+callNameTop: 221px;
+callStatusTop: 254px;
+callRemoteMutedTop: 284px;
+callBodyHeight: 284px;
+callBottomControlsHeight: 87px;
+callInnerPadding: 12px;
+callTopShadowHeight: 96px;
+callOutgoingSize: size(160px, 110px);
+callOutgoingRadius: 8px;
+
+callName: FlatLabel(defaultFlatLabel) {
+	minWidth: 260px;
+	maxHeight: 30px;
+	textFg: callNameFg;
+	align: align(top);
+	style: TextStyle(defaultTextStyle) {
+		font: font(21px semibold);
+	}
+}
+callStatus: FlatLabel(defaultFlatLabel) {
+	minWidth: 260px;
+	maxHeight: 60px;
+	textFg: callStatusFg;
+	align: align(top);
+	style: TextStyle(defaultTextStyle) {
+		font: font(14px);
+	}
+}
+
+callButton: IconButton {
+	width: 68px;
+	height: 79px;
+
+	iconPosition: point(-1px, 16px);
+
+	rippleAreaPosition: point(12px, 12px);
+	rippleAreaSize: 44px;
+	ripple: defaultRippleAnimation;
+}
+callButtonLabel: FlatLabel(defaultFlatLabel) {
+	textFg: callNameFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(11px);
+	}
+	maxHeight: 16px;
+}
+
+callAnswer: CallButton {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/call_answer", callIconFg }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callAnswerRipple;
+		}
+	}
+	bg: callAnswerBg;
+	bgSize: 44px;
+	bgPosition: point(12px, 12px);
+	angle: 135.;
+	label: callButtonLabel;
+}
+callHangup: CallButton(callAnswer) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/call_discard", callIconFg }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callHangupRipple;
+		}
+	}
+	bg: callHangupBg;
+}
+callMicrophoneMute: CallButton(callAnswer) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/call_record_active", callIconFg }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callMuteRipple;
+		}
+	}
+	bg: callIconBg;
+}
+callMicrophoneUnmute: CallButton(callMicrophoneMute) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/call_record_muted", callIconFgActive }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callIconActiveRipple;
+		}
+	}
+	bg: callIconBgActive;
+}
+callCameraMute: CallButton(callMicrophoneMute) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/call_camera_active", callIconFg }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callMuteRipple;
+		}
+	}
+}
+callCameraUnmute: CallButton(callMicrophoneUnmute) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/call_camera_muted", callIconFgActive }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callIconActiveRipple;
+		}
+	}
+}
+callScreencastOn: CallButton(callMicrophoneMute) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/calls_present", callIconFg }};
+		iconPosition: point(-1px, 22px);
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callMuteRipple;
+		}
+	}
+}
+callScreencastOff: CallButton(callMicrophoneUnmute) {
+	button: IconButton(callButton) {
+		icon: icon {{ "calls/calls_present", callIconFgActive }};
+		iconPosition: point(-1px, 22px);
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callIconActiveRipple;
+		}
+	}
+}
+
+callTitleButton: IconButton(windowTitleButton) {
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: callMuteRipple;
+	}
+}
+callTitle: WindowTitle(defaultWindowTitle) {
+	bg: callBgOpaque;
+	bgActive: callBgOpaque;
+	fg: callStatusFg;
+	fgActive: callNameFg;
+	shadow: false;
+	minimize: IconButton(callTitleButton) {
+		icon: icon {
+			{ windowTitleButtonSize, callBgOpaque },
+			{ "title_button_minimize", callStatusFg },
+		};
+		iconOver: icon {
+			{ windowTitleButtonSize, callBgOpaque },
+			{ "title_button_minimize", callNameFg },
+		};
+	}
+	minimizeIconActive: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_minimize", callStatusFg },
+	};
+	minimizeIconActiveOver: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_minimize", callNameFg },
+	};
+	maximize: IconButton(callTitleButton) {
+		icon: icon {
+			{ windowTitleButtonSize, callBgOpaque },
+			{ "title_button_maximize", callStatusFg },
+		};
+		iconOver: icon {
+			{ windowTitleButtonSize, callBgOpaque },
+			{ "title_button_maximize", callNameFg },
+		};
+	}
+	maximizeIconActive: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_maximize", callStatusFg },
+	};
+	maximizeIconActiveOver: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_maximize", callNameFg },
+	};
+	restoreIcon: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_restore", callStatusFg },
+	};
+	restoreIconOver: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_restore", callNameFg },
+	};
+	restoreIconActive: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_restore", callStatusFg },
+	};
+	restoreIconActiveOver: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_restore", callNameFg },
+	};
+	close: IconButton(callTitleButton) {
+		icon: icon {
+			{ windowTitleButtonSize, callBgOpaque },
+			{ "title_button_close", callStatusFg },
+		};
+		iconOver: icon {
+			{ windowTitleButtonSize, callHangupBg },
+			{ "title_button_close", callNameFg },
+		};
+	}
+	closeIconActive: icon {
+		{ windowTitleButtonSize, callBgOpaque },
+		{ "title_button_close", callStatusFg },
+	};
+	closeIconActiveOver: icon {
+		{ windowTitleButtonSize, callHangupBg },
+		{ "title_button_close", callNameFg },
+	};
+}

@@ -3,6 +3,10 @@
 
 #include "ui/rp_widget.h"
 
+namespace Calls {
+class Instance;
+} // namespace Calls
+
 namespace Core {
 class Service;
 } // namespace Core
@@ -55,6 +59,7 @@ private:
 	not_null<Ui::RpWidget*> _separator;
 	std::vector<std::unique_ptr<ChatWindow>> _windows;
 	std::unique_ptr<Notifications> _notifications;
+	std::unique_ptr<Calls::Instance> _calls;
 	rpl::event_stream<> _mainMenuRequests;
 
 };

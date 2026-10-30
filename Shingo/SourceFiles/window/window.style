@@ -55,6 +55,7 @@ settingsToggle: SettingsButton(defaultSettingsButton) {
 }
 settingsBottomSkip: 8px;
 settingsCooldownAboutPadding: margins(22px, 0px, 22px, 8px);
+settingsAboutPadding: margins(22px, 0px, 22px, 8px);
 settingsCooldownOptionPadding: margins(22px, 8px, 22px, 8px);
 
 mainMenuFooterLeft: 25px;

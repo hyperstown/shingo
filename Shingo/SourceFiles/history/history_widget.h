@@ -58,6 +58,8 @@ public:
 	[[nodiscard]] rpl::producer<> infoToggleRequests() const;
 	// The search button: search messages in this chat.
 	[[nodiscard]] rpl::producer<> searchRequests() const;
+	// The call button, or a video call from the menu.
+	[[nodiscard]] rpl::producer<bool> callRequests() const;
 	// The chat a search is limited to, which keeps our button pressed.
 	void setSearchInChat(const QString &id);
 	// Without a chat list next to it there is nowhere to search.
@@ -125,9 +127,11 @@ private:
 	not_null<Ui::FlatLabel*> _status;
 	not_null<Ui::IconButton*> _infoToggle;
 	not_null<Ui::IconButton*> _searchButton;
+	not_null<Ui::IconButton*> _callButton;
 	not_null<Ui::IconButton*> _menuToggle;
 	rpl::event_stream<> _infoToggleRequests;
 	rpl::event_stream<> _searchRequests;
+	rpl::event_stream<bool> _callRequests;
 	rpl::event_stream<> _closeRequests;
 	QString _searchInChat;
 	rpl::event_stream<QString> _profileRequests;
