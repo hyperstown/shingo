@@ -4,10 +4,13 @@
 #include "calls/calls_devices.h"
 #include "chat_helpers/dictionaries_box.h"
 #include "chat_helpers/spelling.h"
+#include "core/core_service.h"
 #include "core/settings.h"
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
+#include "ui/painter.h"
 #include "ui/qt_object_factory.h"
+#include "ui/userpic.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -162,46 +165,84 @@ void AddAbout(not_null<Ui::GenericBox*> box, const QString &text) {
 		st::settingsAboutPadding);
 }
 
-// Telegram's settings top bar: back to the list of categories on a
-// page, the title, and closing all of the settings.
-void SetupHeader(
-		not_null<Ui::GenericBox*> box,
-		const QString &title,
-		bool back) {
-	box->setStyle(st::settingsBox);
-	box->setNoContentMargin(true);
-	box->setWidth(st::settingsBoxWidth);
-	auto header = object_ptr<Ui::RpWidget>(box);
-	const auto raw = header.data();
-	raw->resize(st::settingsBoxWidth, st::settingsHeaderHeight);
-	auto left = st::settingsHeaderTitleLeft;
-	if (back) {
-		const auto button = Ui::CreateChild<Ui::IconButton>(
-			raw,
-			st::settingsHeaderBack);
-		button->setClickedCallback([=] {
-			box->closeBox();
-		});
-		left = button->width();
-	}
-	const auto label = Ui::CreateChild<Ui::FlatLabel>(
-		raw,
-		title,
-		st::boxTitle);
-	label->moveToLeft(left, st::settingsHeaderTitleTop);
-	box->setPinnedToTopContent(std::move(header));
-	box->addTopButton(st::settingsHeaderClose, [=] {
-		box->getDelegate()->hideLayer();
-	});
-}
-
 // A page of the settings, which goes back to their list.
 void SetupPage(not_null<Ui::GenericBox*> box, const QString &title) {
-	SetupHeader(box, title, true);
+	SetupSettingsHeader(box, title, true);
 }
 
 void FinishPage(not_null<Ui::GenericBox*> box) {
 	box->addSkip(st::settingsBottomSkip);
+}
+
+// Telegram's cover over the settings: our picture, name, number and
+// username, which open our profile.
+void AddCover(
+		not_null<Ui::GenericBox*> box,
+		not_null<Core::Service*> service,
+		Fn<void()> showProfile) {
+	const auto cover = box->addRow(
+		object_ptr<Ui::AbstractButton>(box),
+		style::margins());
+	cover->resize(st::settingsBoxWidth, st::settingsCoverHeight);
+	if (showProfile) {
+		cover->setClickedCallback(showProfile);
+	} else {
+		cover->setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+	const auto name = Ui::CreateChild<Ui::FlatLabel>(
+		cover,
+		st::settingsCoverName);
+	const auto status = Ui::CreateChild<Ui::FlatLabel>(
+		cover,
+		st::settingsCoverStatus);
+	for (const auto label : { name, status }) {
+		label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+	struct State {
+		QImage userpic;
+	};
+	const auto state = cover->lifetime().make_state<State>();
+	const auto title = [=] {
+		const auto &profile = service->selfProfile();
+		return profile.name.isEmpty()
+			? service->account().number
+			: profile.name;
+	};
+	cover->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(cover);
+		const auto size = st::settingsCoverPhotoSize;
+		Ui::PaintUserpic(
+			p,
+			QRect(st::settingsCoverPhotoPosition, QSize(size, size)),
+			state->userpic,
+			service->account().aci,
+			title());
+	}, cover->lifetime());
+	const auto refresh = [=] {
+		const auto &profile = service->selfProfile();
+		state->userpic = profile.avatar.isNull()
+			? QImage()
+			: Ui::PrepareUserpic(profile.avatar, st::settingsCoverPhotoSize);
+		auto details = QStringList{ service->account().number };
+		if (!profile.username.isEmpty()) {
+			details.push_back(u"@"_q + profile.username);
+		}
+		name->setText(title());
+		status->setText(details.join(u" \u2022 "_q));
+		const auto left = st::settingsCoverTextLeft;
+		const auto available = cover->width()
+			- left
+			- st::settingsCoverTextRight;
+		name->resizeToWidth(std::min(available, name->textMaxWidth()));
+		status->resizeToWidth(std::min(available, status->textMaxWidth()));
+		name->moveToLeft(left, st::settingsCoverNameTop);
+		status->moveToLeft(left, st::settingsCoverStatusTop);
+		cover->update();
+	};
+	refresh();
+	service->selfProfileChanges(
+	) | rpl::on_next(refresh, cover->lifetime());
 }
 
 void NotificationsPage(
@@ -387,9 +428,16 @@ void AdvancedPage(not_null<Ui::GenericBox*> box) {
 void SettingsBox(
 		not_null<Ui::GenericBox*> box,
 		bool trayAvailable,
+		Core::Service *service,
 		Calls::Devices *devices,
 		SettingsActions actions) {
-	SetupHeader(box, u"Settings"_q, false);
+	SetupSettingsHeader(box, u"Settings"_q, false);
+	if (service) {
+		AddCover(box, service, actions.showProfile);
+		box->addRow(
+			object_ptr<Ui::BoxContentDivider>(box),
+			style::margins());
+	}
 	box->addSkip(st::settingsCategoriesSkip);
 
 	const auto showBox = actions.showBox;
@@ -426,6 +474,37 @@ void SettingsBox(
 	}
 
 	box->addSkip(st::settingsCategoriesSkip);
+}
+
+void SetupSettingsHeader(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		bool back) {
+	box->setStyle(st::settingsBox);
+	box->setNoContentMargin(true);
+	box->setWidth(st::settingsBoxWidth);
+	auto header = object_ptr<Ui::RpWidget>(box);
+	const auto raw = header.data();
+	raw->resize(st::settingsBoxWidth, st::settingsHeaderHeight);
+	auto left = st::settingsHeaderTitleLeft;
+	if (back) {
+		const auto button = Ui::CreateChild<Ui::IconButton>(
+			raw,
+			st::settingsHeaderBack);
+		button->setClickedCallback([=] {
+			box->closeBox();
+		});
+		left = button->width();
+	}
+	const auto label = Ui::CreateChild<Ui::FlatLabel>(
+		raw,
+		title,
+		st::boxTitle);
+	label->moveToLeft(left, st::settingsHeaderTitleTop);
+	box->setPinnedToTopContent(std::move(header));
+	box->addTopButton(st::settingsHeaderClose, [=] {
+		box->getDelegate()->hideLayer();
+	});
 }
 
 } // namespace Window

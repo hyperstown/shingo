@@ -2,6 +2,7 @@
 #include "info/info_my_profile.h"
 
 #include "core/core_service.h"
+#include "window/window_settings_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -13,6 +14,7 @@
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
+#include "styles/style_window.h"
 
 namespace Info {
 namespace {
@@ -33,14 +35,20 @@ constexpr auto kAboutLimit = 140;
 void MyProfileBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Core::Service*> service,
+		bool fromSettings,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
-	box->setTitle(rpl::single(u"My Profile"_q));
-	box->setWidth(st::boxWideWidth);
+	Window::SetupSettingsHeader(
+		box,
+		fromSettings ? u"My Account"_q : u"My Profile"_q,
+		fromSettings);
+	box->addTopButton(st::settingsHeaderEdit, [=] {
+		showBox(Box(EditProfileBox, service));
+	});
 
 	const auto cover = box->addRow(
 		object_ptr<Ui::RpWidget>(box),
 		style::margins());
-	cover->resize(st::boxWideWidth, st::infoMyProfileCoverHeight);
+	cover->resize(st::settingsBoxWidth, st::infoMyProfileCoverHeight);
 	const auto name = Ui::CreateChild<Ui::FlatLabel>(
 		cover,
 		QString(),
@@ -108,18 +116,11 @@ void MyProfileBox(
 			add(u"@"_q + profile.username, u"Username"_q);
 		}
 		add(AboutText(profile), u"About"_q);
-		rows->resizeToWidth(st::boxWideWidth);
+		rows->resizeToWidth(st::settingsBoxWidth);
 	};
 	refresh();
 	service->selfProfileChanges(
 	) | rpl::on_next(refresh, box->lifetime());
-
-	box->addButton(rpl::single(u"Edit"_q), [=] {
-		showBox(Box(EditProfileBox, service));
-	});
-	box->addButton(rpl::single(u"Close"_q), [=] {
-		box->closeBox();
-	});
 }
 
 void EditProfileBox(

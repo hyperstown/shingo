@@ -122,13 +122,15 @@ void MainWindow::showSettings() {
 	ensureLayerCreated();
 	_layer->showBox(
 		Box(SettingsBox, _tray->available(), _session
+			? _service.get()
+			: nullptr, _session
 			? _session->calls()->devices().get()
 			: nullptr, SettingsActions{
 			.showBox = [=](object_ptr<Ui::BoxContent> box) {
 				showBox(std::move(box));
 			},
 			.showProfile = _session
-				? Fn<void()>([=] { showMyProfile(); })
+				? Fn<void()>([=] { showMyProfile(true); })
 				: nullptr,
 		}),
 		Ui::LayerOption::CloseOther,
@@ -160,8 +162,8 @@ void MainWindow::showMainMenu() {
 		anim::type::normal);
 }
 
-void MainWindow::showMyProfile() {
-	showBox(Box(Info::MyProfileBox, _service, [=](
+void MainWindow::showMyProfile(bool fromSettings) {
+	showBox(Box(Info::MyProfileBox, _service, fromSettings, [=](
 			object_ptr<Ui::BoxContent> box) {
 		showBox(std::move(box));
 	}));

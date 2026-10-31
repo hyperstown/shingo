@@ -116,6 +116,30 @@ settingsHeaderClose: IconButton(boxTitleClose) {
 	rippleAreaPosition: point(7px, 7px);
 }
 settingsDividerSkip: 8px;
+// Telegram's pencil in the top bar, as on our profile.
+settingsHeaderEdit: IconButton(settingsHeaderClose) {
+	icon: icon {{ "menu/edit", boxTitleCloseFg }};
+	iconOver: icon {{ "menu/edit", boxTitleCloseFgOver }};
+}
+// Our picture and name over the settings, like Telegram's cover.
+settingsCoverHeight: 96px;
+settingsCoverPhotoSize: 64px;
+settingsCoverPhotoPosition: point(22px, 12px);
+settingsCoverTextLeft: 102px;
+settingsCoverTextRight: 22px;
+settingsCoverNameTop: 23px;
+settingsCoverStatusTop: 49px;
+settingsCoverName: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	maxHeight: 22px;
+	style: TextStyle(defaultTextStyle) {
+		font: font(16px semibold);
+	}
+}
+settingsCoverStatus: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	maxHeight: 20px;
+}
 settingsCategoriesSkip: 6px;
 settingsCategoryButton: SettingsButton(defaultSettingsButton) {
 	style: boxTextStyle;

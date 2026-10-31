@@ -15,10 +15,12 @@ class GenericBox;
 namespace Info {
 
 // Telegram's "My Profile": our picture, name, number, username and
-// About line, with a way to change the name and the About line.
+// About line, with the pencil changing the name and the About line. From
+// Settings it's their My Account, with back to them.
 void MyProfileBox(
 	not_null<Ui::GenericBox*> box,
 	not_null<Core::Service*> service,
+	bool fromSettings,
 	Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
 // Our name and About line, which change on every device.

@@ -35,7 +35,8 @@ private:
 	void openSavedMessages();
 	void showContacts();
 	void showCalls();
-	void showMyProfile();
+	// From Settings it goes back to them.
+	void showMyProfile(bool fromSettings = false);
 	void showNewGroup();
 	void setUnreadCount(int count);
 	void quit();
