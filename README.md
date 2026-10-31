@@ -96,10 +96,10 @@ Early. Implemented so far:
   call, and links made on your phone show in Calls too
 - Settings in Telegram's categories, with this device's name as your
   phone has it (renaming it there shows here). Speakers and Camera has
-  Signal's
-  call settings: turning incoming calls and calling sounds off, and the
-  speakers, microphone and camera calls use; the arrows on a call's mute
-  and camera buttons switch them during the call, like Telegram's
+  Signal's call settings: turning incoming calls and calling sounds off,
+  and the speakers, microphone and camera calls use; the arrows on a
+  call's mute and camera buttons switch them during the call, like
+  Telegram's
 - Call history like Telegram's: calls show in their chat as call
   messages (click one to call back), a bar over the chats while a call
   goes on, and Calls in the side menu lists them all. It syncs with your
