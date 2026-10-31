@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_settings_box.h"
 
+#include "calls/calls_devices.h"
 #include "chat_helpers/dictionaries_box.h"
 #include "chat_helpers/spelling.h"
 #include "core/settings.h"
@@ -28,7 +29,8 @@ constexpr auto kCooldownOptions = { 30, 60, 120, 300, 600 };
 	return (minutes == 1) ? u"1 minute"_q : u"%1 minutes"_q.arg(minutes);
 }
 
-// A value at the right of a button, like Telegram's settings show.
+// A value at the right of a button, like Telegram's settings show, cut
+// short to fit half of it.
 void AddRightLabel(
 		not_null<Ui::SettingsButton*> button,
 		const style::SettingsButton &st,
@@ -42,10 +44,49 @@ void AddRightLabel(
 		button->widthValue(),
 		std::move(text)
 	) | rpl::on_next([=, &st](int width, const QString &text) {
-		label->setText(text);
+		const auto &font = st.rightLabel.style.font;
+		label->setText(font->elided(text, width / 2));
 		label->resizeToWidth(label->textMaxWidth());
 		label->moveToRight(st.padding.right(), st.padding.top(), width);
 	}, label->lifetime());
+}
+
+// Telegram's ChooseMediaDeviceBox: the devices as radio buttons, the
+// system's default first.
+void ChooseDeviceBox(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		std::vector<QString> names,
+		int chosen,
+		Fn<void(int index)> choose) {
+	box->setTitle(rpl::single(title));
+	box->setWidth(st::boxWideWidth);
+	if (names.empty()) {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				u"No devices available."_q,
+				st::boxLabel),
+			st::settingsCooldownAboutPadding);
+	}
+	const auto group = std::make_shared<Ui::RadiobuttonGroup>(chosen);
+	for (auto i = 0; i != int(names.size()); ++i) {
+		box->addRow(
+			object_ptr<Ui::Radiobutton>(
+				box,
+				group,
+				i,
+				names[i],
+				st::defaultBoxCheckbox),
+			st::settingsCooldownOptionPadding);
+	}
+	group->setChangedCallback([=](int index) {
+		choose(index);
+		box->closeBox();
+	});
+	box->addButton(rpl::single(u"Close"_q), [=] {
+		box->closeBox();
+	});
 }
 
 void CooldownBox(not_null<Ui::GenericBox*> box) {
@@ -85,6 +126,7 @@ void CooldownBox(not_null<Ui::GenericBox*> box) {
 void SettingsBox(
 		not_null<Ui::GenericBox*> box,
 		bool trayAvailable,
+		Calls::Devices *devices,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	box->setTitle(rpl::single(u"Settings"_q));
 	box->setWidth(st::boxWideWidth);
@@ -155,8 +197,70 @@ void SettingsBox(
 		showBox(Box(CooldownBox));
 	});
 
-	// Signal's Settings > Privacy > Advanced.
+	// Signal-Desktop's Settings > Calls, with Telegram's device buttons.
 	section(u"Calls"_q);
+	toggle(
+		u"Enable incoming calls"_q,
+		Core::IncomingCallsSetting(),
+		Core::SetIncomingCallsSetting);
+	toggle(
+		u"Play calling sounds"_q,
+		Core::CallSoundsSetting(),
+		Core::SetCallSoundsSetting);
+	if (devices) {
+		struct Kind {
+			QString title;
+			Fn<std::vector<QString>()> names;
+			Fn<int()> chosen;
+			Fn<void(int)> choose;
+		};
+		const auto device = [&](Kind kind) {
+			const auto button = box->addRow(
+				object_ptr<Ui::SettingsButton>(
+					box,
+					rpl::single(kind.title),
+					st::settingsToggle),
+				style::margins());
+			AddRightLabel(
+				button,
+				st::settingsToggle,
+				rpl::single(rpl::empty) | rpl::then(
+					devices->changes()
+				) | rpl::map([=] {
+					const auto names = kind.names();
+					const auto index = kind.chosen();
+					return (index >= 0 && index < int(names.size()))
+						? names[index]
+						: u"None"_q;
+				}));
+			button->setClickedCallback([=] {
+				showBox(Box(
+					ChooseDeviceBox,
+					kind.title,
+					kind.names(),
+					kind.chosen(),
+					kind.choose));
+			});
+		};
+		device({
+			.title = u"Speakers"_q,
+			.names = [=] { return devices->speakers(); },
+			.chosen = [=] { return devices->speaker(); },
+			.choose = [=](int index) { devices->chooseSpeaker(index); },
+		});
+		device({
+			.title = u"Microphone"_q,
+			.names = [=] { return devices->microphones(); },
+			.chosen = [=] { return devices->microphone(); },
+			.choose = [=](int index) { devices->chooseMicrophone(index); },
+		});
+		device({
+			.title = u"Camera"_q,
+			.names = [=] { return devices->cameras(); },
+			.chosen = [=] { return devices->camera(); },
+			.choose = [=](int index) { devices->chooseCamera(index); },
+		});
+	}
 	toggle(
 		u"Always relay calls"_q,
 		Core::AlwaysRelayCallsSetting(),

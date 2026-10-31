@@ -2,11 +2,13 @@
 #include "calls/calls_panel.h"
 
 #include "calls/calls_button.h"
+#include "calls/calls_device_menu.h"
 #include "calls/calls_media.h"
 #include "data/data_session.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/toast/toast.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/userpic.h"
 #include "ui/widgets/labels.h"
 #include "styles/palette.h"
@@ -70,10 +72,12 @@ constexpr auto kCameraFailureDuration = crl::time(5000);
 Panel::Panel(
 	not_null<Data::Session*> session,
 	not_null<Call*> call,
-	not_null<Media*> media)
+	not_null<Media*> media,
+	not_null<Devices*> devices)
 : _session(session)
 , _call(call)
 , _media(media)
+, _devices(devices)
 , _name(Ui::CreateChild<Ui::FlatLabel>(
 	body().get(),
 	_session->name(call->peerId()),
@@ -122,9 +126,25 @@ Panel::Panel(
 	}, lifetime());
 
 	initControls();
+	initDeviceToggles();
 }
 
 Panel::~Panel() = default;
+
+void Panel::initDeviceToggles() {
+	const auto audio = _mute->addCornerButton(
+		st::callCornerButton,
+		&st::callCornerButtonInactive);
+	const auto camera = _camera->addCornerButton(
+		st::callCornerButton,
+		&st::callCornerButtonInactive);
+	audio->setClickedCallback([=] {
+		_devicesMenu = ShowDevicesMenu(audio, _devices, false);
+	});
+	camera->setClickedCallback([=] {
+		_devicesMenu = ShowDevicesMenu(camera, _devices, true);
+	});
+}
 
 void Panel::initControls() {
 	_decline->setText(rpl::single(u"Decline"_q));

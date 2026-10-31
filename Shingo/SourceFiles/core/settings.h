@@ -37,6 +37,33 @@ void SetNotificationCooldownTimeSetting(int seconds);
 [[nodiscard]] bool AlwaysRelayCallsSetting();
 void SetAlwaysRelayCallsSetting(bool enabled);
 
+// Signal's "Enable incoming calls": when off, calls to us are ignored.
+// On by default.
+[[nodiscard]] bool IncomingCallsSetting();
+void SetIncomingCallsSetting(bool enabled);
+
+// Signal's "Play calling sounds": the ringtone and the end of calls. On
+// by default.
+[[nodiscard]] bool CallSoundsSetting();
+void SetCallSoundsSetting(bool enabled);
+
+// A microphone or speakers for calls as Signal-Desktop remembers them:
+// where they were in the calls library's list, whose first is the
+// system's default, and what they are, to find them again there.
+struct CallAudioDevice {
+	int index = 0;
+	QString name;
+	QString id;
+};
+[[nodiscard]] CallAudioDevice CallMicrophoneSetting();
+void SetCallMicrophoneSetting(const CallAudioDevice &device);
+[[nodiscard]] CallAudioDevice CallSpeakerSetting();
+void SetCallSpeakerSetting(const CallAudioDevice &device);
+
+// The camera's id from Qt Multimedia, empty for the system's default.
+[[nodiscard]] QByteArray CallCameraSetting();
+void SetCallCameraSetting(const QByteArray &id);
+
 // The tray icon is shown, and closing the window keeps Shingo running
 // there, like Telegram's "Show tray icon". Off by default.
 [[nodiscard]] bool TrayIconSetting();

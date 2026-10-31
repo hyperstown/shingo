@@ -49,6 +49,10 @@ PRIVATE
     calls/calls_button.h
     calls/calls_call.cpp
     calls/calls_call.h
+    calls/calls_device_menu.cpp
+    calls/calls_device_menu.h
+    calls/calls_devices.cpp
+    calls/calls_devices.h
     calls/calls_fake_peer.cpp
     calls/calls_fake_peer.h
     calls/calls_group_call.cpp

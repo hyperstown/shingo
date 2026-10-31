@@ -412,13 +412,24 @@ impl GroupUpdateHandler for Reporter {
     }
 }
 
-/// Lists devices again when they come and go.
-#[derive(Debug)]
-struct DeviceObserver;
+/// Tells the UI to list devices again when they come and go.
+struct DeviceObserver {
+    reporter: Reporter,
+}
+
+impl std::fmt::Debug for DeviceObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceObserver")
+    }
+}
 
 impl AudioDeviceObserver for DeviceObserver {
-    fn output_changed(&self, _devices: Vec<Option<pcf::AudioDevice>>) {}
-    fn input_changed(&self, _devices: Vec<Option<pcf::AudioDevice>>) {}
+    fn output_changed(&self, _devices: Vec<Option<pcf::AudioDevice>>) {
+        let _ = self.reporter.send(Event::AudioDevicesChanged);
+    }
+    fn input_changed(&self, _devices: Vec<Option<pcf::AudioDevice>>) {
+        let _ = self.reporter.send(Event::AudioDevicesChanged);
+    }
 }
 
 /// The newest frame from each remote video, until the UI takes it.
@@ -467,7 +478,9 @@ impl Endpoint {
             &pcf::AudioConfig::default(),
             false,
             "",
-            Some(Box::new(DeviceObserver)),
+            Some(Box::new(DeviceObserver {
+                reporter: reporter.clone(),
+            })),
         )?;
         let audio_track = factory.create_outgoing_audio_track()?;
         audio_track.set_enabled(false);

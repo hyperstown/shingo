@@ -57,6 +57,7 @@ private:
 	rpl::event_stream<QImage> _localFrames;
 	rpl::event_stream<> _screenStopped;
 	rpl::event_stream<QString> _cameraFailures;
+	rpl::lifetime _lifetime;
 
 	base::Timer _receiveTimer;
 	std::vector<uchar> _receiveBuffer;

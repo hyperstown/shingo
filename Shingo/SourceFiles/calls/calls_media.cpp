@@ -2,6 +2,8 @@
 #include "calls/calls_media.h"
 
 #include "calls/calls_api.h"
+#include "calls/calls_devices.h"
+#include "core/settings.h"
 
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
@@ -71,6 +73,14 @@ Media::Media(not_null<ShingoCalls*> calls)
 				send(frame, kScreenInterval);
 			}
 		});
+	// Another camera chosen while ours is on takes its place.
+	Core::SettingsChanges(
+	) | rpl::filter([=] {
+		return _camera && (_camera->cameraDevice() != ChosenCamera());
+	}) | rpl::on_next([=] {
+		setCamera(false);
+		setCamera(true);
+	}, _lifetime);
 }
 
 Media::~Media() = default;
@@ -93,7 +103,7 @@ void Media::setCamera(bool enabled) {
 			_cameraFailures.fire_copy(text);
 		});
 	};
-	const auto device = QMediaDevices::defaultVideoInput();
+	const auto device = ChosenCamera();
 	if (device.isNull()) {
 		qWarning() << "Calls: no camera";
 		fail(u"No camera could be found. Please make sure that your "

@@ -6,10 +6,12 @@
 #include "calls/calls_instance.h"
 
 #include "base/call_delayed.h"
+#include "calls/calls_devices.h"
 #include "calls/calls_group_call.h"
 #include "calls/calls_group_panel.h"
 #include "calls/calls_media.h"
 #include "core/core_service.h"
+#include "core/settings.h"
 #include "data/data_session.h"
 
 #include <QtCore/QCborArray>
@@ -220,7 +222,12 @@ void Instance::createGroupCall(
 	) | rpl::on_next([=] {
 		updateGroupVideo();
 	}, raw->lifetime());
-	_groupPanel = std::make_unique<GroupPanel>(_session, raw, _media.get());
+	_devices->apply();
+	_groupPanel = std::make_unique<GroupPanel>(
+		_session,
+		raw,
+		_media.get(),
+		_devices.get());
 	_currentGroup = raw;
 }
 
@@ -554,7 +561,7 @@ void Instance::groupRingUpdate(const QCborMap &event) {
 			});
 			recordGroupCall(conversationId, ringId, ringerId, u"started"_q);
 			return;
-		} else if (conversation->muted) {
+		} else if (conversation->muted || !Core::IncomingCallsSetting()) {
 			recordGroupCall(conversationId, ringId, ringerId, u"started"_q);
 			return;
 		}

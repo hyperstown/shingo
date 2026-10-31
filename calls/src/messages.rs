@@ -421,10 +421,13 @@ pub enum Event {
         peer: String,
         recovered: bool,
     },
+    /// The first of each list is the system's default, as "default (…)".
     AudioDevices {
         inputs: Vec<AudioDevice>,
         outputs: Vec<AudioDevice>,
     },
+    /// A device came or went; `list_audio_devices` lists them again.
+    AudioDevicesChanged,
     /// The core should send this group call message to someone, as
     /// CallMessage.opaque; `urgent` ones should wake their phone.
     SendCallMessage {

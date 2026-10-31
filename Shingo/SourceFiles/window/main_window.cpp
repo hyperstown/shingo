@@ -2,6 +2,7 @@
 #include "window/main_window.h"
 
 #include "calls/calls_box.h"
+#include "calls/calls_instance.h"
 #include "contacts/contacts_box.h"
 #include "contacts/new_group_box.h"
 #include "core/core_service.h"
@@ -120,8 +121,9 @@ void MainWindow::setUnreadCount(int count) {
 void MainWindow::showSettings() {
 	ensureLayerCreated();
 	_layer->showBox(
-		Box(SettingsBox, _tray->available(), [=](
-				object_ptr<Ui::BoxContent> box) {
+		Box(SettingsBox, _tray->available(), _session
+			? _session->calls()->devices().get()
+			: nullptr, [=](object_ptr<Ui::BoxContent> box) {
 			showBox(std::move(box));
 		}),
 		Ui::LayerOption::CloseOther,

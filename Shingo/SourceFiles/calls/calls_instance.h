@@ -16,6 +16,7 @@ class Session;
 namespace Calls {
 
 class Call;
+class Devices;
 class FakePeer;
 class GroupCall;
 class GroupPanel;
@@ -32,6 +33,8 @@ public:
 
 	// False when WebRTC couldn't start.
 	[[nodiscard]] bool available() const;
+	// The microphone, speakers and camera calls use.
+	[[nodiscard]] not_null<Devices*> devices() const;
 	// Calls someone, or joins a group's call, or shows the call there
 	// already is.
 	void startCall(const QString &peerId, bool video);
@@ -177,6 +180,7 @@ private:
 
 	const not_null<Data::Session*> _session;
 	ShingoCalls *_calls = nullptr;
+	std::unique_ptr<Devices> _devices;
 	std::unique_ptr<Call> _call;
 	rpl::variable<Call*> _current = nullptr;
 	std::unique_ptr<Media> _media;

@@ -36,6 +36,23 @@ void Set(const QString &key, bool value) {
 		conversationId.toUtf8().toHex());
 }
 
+[[nodiscard]] CallAudioDevice GetAudioDevice(const QString &key) {
+	auto settings = Settings();
+	return {
+		.index = settings.value(key + u"/index"_q, 0).toInt(),
+		.name = settings.value(key + u"/name"_q).toString(),
+		.id = settings.value(key + u"/id"_q).toString(),
+	};
+}
+
+void SetAudioDevice(const QString &key, const CallAudioDevice &device) {
+	auto settings = Settings();
+	settings.setValue(key + u"/index"_q, device.index);
+	settings.setValue(key + u"/name"_q, device.name);
+	settings.setValue(key + u"/id"_q, device.id);
+	Changes().fire({});
+}
+
 [[nodiscard]] QString WallpaperKey(const QString &conversationId) {
 	return ChatKey(u"wallpapers"_q, conversationId);
 }
@@ -112,6 +129,47 @@ bool AlwaysRelayCallsSetting() {
 
 void SetAlwaysRelayCallsSetting(bool enabled) {
 	Set(u"always_relay_calls"_q, enabled);
+}
+
+bool IncomingCallsSetting() {
+	return Get(u"calls/incoming"_q, true);
+}
+
+void SetIncomingCallsSetting(bool enabled) {
+	Set(u"calls/incoming"_q, enabled);
+}
+
+bool CallSoundsSetting() {
+	return Get(u"calls/sounds"_q, true);
+}
+
+void SetCallSoundsSetting(bool enabled) {
+	Set(u"calls/sounds"_q, enabled);
+}
+
+CallAudioDevice CallMicrophoneSetting() {
+	return GetAudioDevice(u"calls/microphone"_q);
+}
+
+void SetCallMicrophoneSetting(const CallAudioDevice &device) {
+	SetAudioDevice(u"calls/microphone"_q, device);
+}
+
+CallAudioDevice CallSpeakerSetting() {
+	return GetAudioDevice(u"calls/speaker"_q);
+}
+
+void SetCallSpeakerSetting(const CallAudioDevice &device) {
+	SetAudioDevice(u"calls/speaker"_q, device);
+}
+
+QByteArray CallCameraSetting() {
+	return Settings().value(u"calls/camera"_q).toByteArray();
+}
+
+void SetCallCameraSetting(const QByteArray &id) {
+	Settings().setValue(u"calls/camera"_q, id);
+	Changes().fire({});
 }
 
 bool TrayIconSetting() {

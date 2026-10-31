@@ -12,6 +12,8 @@ CallButton {
 	bgPosition: point;
 	angle: double;
 	label: FlatLabel;
+	cornerButtonPosition: point;
+	cornerButtonBorder: pixels;
 }
 
 callWidthMin: 380px;
@@ -80,6 +82,8 @@ callAnswer: CallButton {
 	bgPosition: point(12px, 12px);
 	angle: 135.;
 	label: callButtonLabel;
+	cornerButtonPosition: point(0px, 0px);
+	cornerButtonBorder: 0px;
 }
 callHangup: CallButton(callAnswer) {
 	button: IconButton(callButton) {
@@ -98,6 +102,8 @@ callMicrophoneMute: CallButton(callAnswer) {
 		}
 	}
 	bg: callIconBg;
+	cornerButtonPosition: point(40px, 4px);
+	cornerButtonBorder: 2px;
 }
 callMicrophoneUnmute: CallButton(callMicrophoneMute) {
 	button: IconButton(callButton) {
@@ -119,6 +125,35 @@ callCameraMute: CallButton(callMicrophoneMute) {
 callCameraUnmute: CallButton(callMicrophoneUnmute) {
 	button: IconButton(callButton) {
 		icon: icon {{ "calls/call_camera_muted", callIconFgActive }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callIconActiveRipple;
+		}
+	}
+}
+// The arrow on mute and camera that picks the device, like Telegram's.
+callCornerButtonInner: IconButton {
+	width: 20px;
+	height: 20px;
+
+	iconPosition: point(-1px, -1px);
+
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 20px;
+	ripple: defaultRippleAnimation;
+}
+callCornerButton: CallButton(callMicrophoneMute) {
+	button: IconButton(callCornerButtonInner) {
+		icon: icon {{ "calls/mini_calls_arrow", callIconFg }};
+		ripple: RippleAnimation(defaultRippleAnimation) {
+			color: callMuteRipple;
+		}
+	}
+	bgSize: 20px;
+	bgPosition: point(0px, 0px);
+}
+callCornerButtonInactive: CallButton(callMicrophoneUnmute, callCornerButton) {
+	button: IconButton(callCornerButtonInner) {
+		icon: icon {{ "calls/mini_calls_arrow", callIconFgActive }};
 		ripple: RippleAnimation(defaultRippleAnimation) {
 			color: callIconActiveRipple;
 		}
@@ -422,3 +457,54 @@ callsBoxSectionTitle: FlatLabel(defaultFlatLabel) {
 	}
 }
 callsBoxSectionTitlePadding: margins(22px, 12px, 22px, 2px);
+
+// The menu of devices from a call, after Telegram's group call menus.
+groupCallMenu: Menu(defaultMenu) {
+	itemBg: groupCallMenuBg;
+	itemBgOver: groupCallMenuBgOver;
+	itemFg: groupCallMembersFg;
+	itemFgOver: groupCallMembersFg;
+	itemFgDisabled: groupCallMemberNotJoinedStatus;
+	itemFgShortcut: groupCallMemberNotJoinedStatus;
+	itemFgShortcutOver: groupCallMemberNotJoinedStatus;
+	itemFgShortcutDisabled: groupCallMemberNotJoinedStatus;
+
+	separator: MenuSeparator(defaultMenuSeparator) {
+		padding: margins(0px, 4px, 0px, 4px);
+		fg: groupCallMenuBgOver;
+	}
+
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: groupCallMenuBgRipple;
+	}
+}
+groupCallPanelAnimation: PanelAnimation(defaultPanelAnimation) {
+	fadeBg: groupCallMenuBg;
+}
+groupCallPopupMenu: PopupMenu(defaultPopupMenu) {
+	shadowFallback: groupCallMenuBg;
+	menu: groupCallMenu;
+	animation: groupCallPanelAnimation;
+}
+groupCallRadio: Radio(defaultRadio) {
+	untoggledFg: groupCallMemberNotJoinedStatus;
+	toggledFg: groupCallActiveFg;
+}
+groupCallCheckbox: Checkbox(defaultBoxCheckbox) {
+	textFg: groupCallMembersFg;
+	textFgActive: groupCallMembersFg;
+	rippleBg: groupCallMembersBgRipple;
+	rippleBgActive: groupCallMembersBgRipple;
+}
+callDeviceSelectionLabel: FlatLabel(defaultSubsectionTitle) {
+	textFg: groupCallActiveFg;
+	minWidth: 200px;
+	maxHeight: 20px;
+}
+callDeviceSelectionMenu: PopupMenu(groupCallPopupMenu) {
+	scrollPadding: margins(0px, 3px, 0px, 8px);
+	menu: Menu(groupCallMenu) {
+		widthMin: 300px;
+		itemPadding: margins(17px, 8px, 17px, 7px);
+	}
+}

@@ -28,6 +28,11 @@ public:
 	// From the first style (0) to the second (1).
 	void setProgress(float64 progress);
 	void setText(rpl::producer<QString> text);
+	// A small button over the corner, cut out of this one, which follows
+	// its progress.
+	not_null<Button*> addCornerButton(
+		const style::CallButton &stFrom,
+		const style::CallButton *stTo = nullptr);
 
 private:
 	void paintEvent(QPaintEvent *e) override;
@@ -48,6 +53,7 @@ private:
 
 	not_null<const style::CallButton*> _stFrom;
 	const style::CallButton *_stTo = nullptr;
+	Button *_corner = nullptr;
 	float64 _progress = 0.;
 	rpl::variable<QString> _text;
 	object_ptr<Ui::FlatLabel> _label = { nullptr };

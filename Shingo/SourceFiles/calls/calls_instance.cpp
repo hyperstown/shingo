@@ -4,6 +4,7 @@
 #include "base/call_delayed.h"
 #include "calls/calls_api.h"
 #include "calls/calls_call.h"
+#include "calls/calls_devices.h"
 #include "calls/calls_fake_peer.h"
 #include "calls/calls_group_call.h"
 #include "calls/calls_group_panel.h"
@@ -65,6 +66,9 @@ Instance::Instance(not_null<Data::Session*> session)
 		applyCallLinks(std::move(links));
 	}, _lifetime);
 	_session->service()->loadCallLinks();
+	_devices = std::make_unique<Devices>(_calls
+		? Fn<void(QCborMap)>([=](QCborMap command) { send(command); })
+		: nullptr);
 	if (!_calls) {
 		return;
 	}
@@ -131,6 +135,10 @@ Instance::~Instance() {
 
 bool Instance::available() const {
 	return _calls != nullptr;
+}
+
+not_null<Devices*> Instance::devices() const {
+	return _devices.get();
 }
 
 void Instance::Wake(void *context) {
@@ -231,7 +239,12 @@ void Instance::createCall(
 	) | rpl::on_next([=](bool enabled) {
 		_media->setReceiving(enabled);
 	}, _call->lifetime());
-	_panel = std::make_unique<Panel>(_session, _call.get(), _media.get());
+	_devices->apply();
+	_panel = std::make_unique<Panel>(
+		_session,
+		_call.get(),
+		_media.get(),
+		_devices.get());
 	_current = _call.get();
 }
 
@@ -248,7 +261,10 @@ void Instance::handleCoreEvent(const QCborMap &event) {
 		if (offer) {
 			_offeredVideo[callId] = video;
 		}
-		if (offer && !event[u"accepted"_q].toBool()) {
+		// Like Signal-Desktop with incoming calls turned off.
+		if (offer && !Core::IncomingCallsSetting()) {
+			return;
+		} else if (offer && !event[u"accepted"_q].toBool()) {
 			_session->service()->recordCall(
 				event[u"peer"_q].toString(),
 				callId,
@@ -294,6 +310,12 @@ void Instance::handleCoreEvent(const QCborMap &event) {
 void Instance::handleEvent(const QCborMap &event) {
 	const auto type = event[u"type"_q].toString();
 	if (handleLinkEvent(type, event) || handleGroupEvent(type, event)) {
+		return;
+	} else if (type == u"audio_devices"_q) {
+		_devices->applyAudioDevices(event);
+		return;
+	} else if (type == u"audio_devices_changed"_q) {
+		_devices->refresh();
 		return;
 	}
 	const auto callId = event[u"call_id"_q].toInteger();
@@ -564,11 +586,14 @@ void Instance::destroyCall(int64 callId) {
 }
 
 void Instance::play(const QString &sound, bool loop) {
-	if (!_player) {
+	if (!Core::CallSoundsSetting()) {
+		return;
+	} else if (!_player) {
 		_audioOutput = std::make_unique<QAudioOutput>();
 		_player = std::make_unique<QMediaPlayer>();
 		_player->setAudioOutput(_audioOutput.get());
 	}
+	_audioOutput->setDevice(_devices->soundOutput());
 	_player->stop();
 	_player->setSource(QUrl(u"qrc:/gui/sounds/"_q + sound + u".ogg"_q));
 	_player->setLoops(loop ? QMediaPlayer::Infinite : 1);

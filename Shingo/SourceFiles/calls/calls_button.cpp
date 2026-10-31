@@ -4,6 +4,7 @@
 
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
 #include "ui/widgets/labels.h"
 #include "ui/ui_utility.h"
 #include "styles/style_calls.h"
@@ -41,7 +42,24 @@ void Button::setText(rpl::producer<QString> text) {
 
 void Button::setProgress(float64 progress) {
 	_progress = progress;
+	if (_corner) {
+		_corner->setProgress(progress);
+	}
 	update();
+}
+
+not_null<Button*> Button::addCornerButton(
+		const style::CallButton &stFrom,
+		const style::CallButton *stTo) {
+	Expects(!_corner);
+
+	_corner = Ui::CreateChild<Button>(this, stFrom, stTo);
+	_corner->move(_stFrom->cornerButtonPosition);
+	_corner->setProgress(_progress);
+	_corner->show();
+	init();
+	update();
+	return _corner;
 }
 
 void Button::init() {
@@ -50,6 +68,14 @@ void Button::init() {
 	const auto size = QSize(_stFrom->bgSize, _stFrom->bgSize);
 	_bgMask = Ui::RippleAnimation::MaskByDrawer(size, false, [&](QPainter &p) {
 		p.drawEllipse(0, 0, size.width(), size.height());
+		if (_corner) {
+			const auto position = _corner->pos() - _stFrom->bgPosition;
+			const auto border = _stFrom->cornerButtonBorder;
+			p.setCompositionMode(QPainter::CompositionMode_Source);
+			p.setBrush(Qt::transparent);
+			p.drawEllipse(QRect(position, _corner->size()).marginsAdded(
+				{ border, border, border, border }));
+		}
 	});
 	_bgFrom = Ui::PixmapFromImage(style::colorizeImage(_bgMask, _stFrom->bg));
 	if (_stTo) {
