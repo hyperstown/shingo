@@ -41,6 +41,11 @@ TopBar::TopBar(
 : TopBar(parent, session, Source{
 	.peerId = call->conversationId(),
 	.group = true,
+	.title = [=] {
+		const auto link = call->callLink();
+		return link ? CallLinkTitle(*link) : QString();
+	},
+	.titleChanges = call->callLinkChanges(),
 	.muted = [=] { return call->muted(); },
 	.mutedValue = call->mutedValue(),
 	.setMuted = [=](bool muted) { call->setMuted(muted); },
@@ -65,7 +70,6 @@ TopBar::TopBar(
 , _info(Ui::CreateChild<Ui::AbstractButton>(this))
 , _name(Ui::CreateChild<Ui::FlatLabel>(
 	this,
-	session->name(_source.peerId),
 	st::callBarInfoLabel))
 , _hangup(Ui::CreateChild<Ui::IconButton>(this, st::callBarHangup))
 , _durationTimer([=] { updateDuration(); }) {
@@ -98,11 +102,18 @@ TopBar::TopBar(
 		}
 		updateDuration();
 	}, lifetime());
-	session->conversationsChanged(
-	) | rpl::on_next([=] {
-		_name->setText(session->name(_source.peerId));
+	const auto refreshName = [=] {
+		const auto title = _source.title ? _source.title() : QString();
+		_name->setText(title.isEmpty()
+			? session->name(_source.peerId)
+			: title);
 		updateControlsGeometry();
-	}, lifetime());
+	};
+	rpl::merge(
+		session->conversationsChanged(),
+		std::move(_source.titleChanges)
+	) | rpl::on_next(refreshName, lifetime());
+	refreshName();
 
 	paintRequest(
 	) | rpl::on_next([=](QRect clip) {

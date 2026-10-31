@@ -149,3 +149,25 @@ fn signals_survive_cbor() {
     let back: Signal = ciborium::from_reader(bytes.as_slice()).unwrap();
     assert_eq!(back, signal);
 }
+
+#[test]
+fn call_link_keys_go_through_their_links() {
+    use crate::links::{Query, answer};
+    let made = answer(Query::GenerateCallLink);
+    assert_eq!(made.admin_key.as_ref().map(|key| key.len()), Some(16));
+    let parsed = answer(Query::ParseCallLink {
+        key: made.key.clone().unwrap(),
+    });
+    assert_eq!(parsed.root_key, made.root_key);
+    assert_eq!(parsed.room_id, made.room_id);
+    assert!(answer(Query::ParseCallLink { key: "bcdf".into() }).root_key.is_none());
+
+    // The core derives room ids itself, for links our other devices made.
+    let old = answer(Query::FormatCallLink {
+        root_key: ByteBuf::from((1..=16).collect::<Vec<u8>>()),
+    });
+    assert_eq!(
+        old.room_id.as_deref(),
+        Some("f165a23fb6c55fe43a2df7968ee10d67195ee8486929681a30aa06e891d2c6d4")
+    );
+}

@@ -8,6 +8,7 @@
 
 mod endpoint;
 mod http;
+mod links;
 mod messages;
 #[cfg(test)]
 mod tests;
@@ -105,6 +106,26 @@ pub unsafe extern "C" fn shingo_calls_send(calls: *mut ShingoCalls, data: *const
     if let Err(error) = calls.endpoint.lock().unwrap().handle(command) {
         log::error!("calls command failed: {error}");
     }
+}
+
+/// Answers a call link query (`links::Query`) right away, as a CBOR map;
+/// free it with `shingo_calls_buffer_free`. Needs no endpoint.
+///
+/// # Safety
+/// `data` must point to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shingo_calls_query(data: *const u8, len: usize) -> ShingoBuffer {
+    let data = unsafe { std::slice::from_raw_parts(data, len) };
+    let reply = match ciborium::from_reader(data) {
+        Ok(query) => links::answer(query),
+        Err(error) => {
+            log::error!("malformed calls query: {error}");
+            links::Reply::default()
+        }
+    };
+    let mut out = Vec::new();
+    ciborium::into_writer(&reply, &mut out).expect("serializing to memory");
+    into_buffer(out)
 }
 
 /// The events since the last call, as a CBOR array; free it with

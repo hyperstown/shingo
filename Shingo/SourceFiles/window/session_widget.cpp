@@ -4,9 +4,11 @@
 #include "calls/calls_call.h"
 #include "calls/calls_group_call.h"
 #include "calls/calls_instance.h"
+#include "calls/calls_link_box.h"
 #include "calls/calls_top_bar.h"
 #include "chat_helpers/spelling.h"
 #include "core/core_service.h"
+#include "core/integrations.h"
 #include "data/data_session.h"
 #include "dialogs/dialogs_widget.h"
 #include "history/history_widget.h"
@@ -17,6 +19,7 @@
 #include "window/window_tray.h"
 #include "ui/layers/box_content.h"
 #include "ui/qt_object_factory.h"
+#include "ui/toast/toast.h"
 #include <QtGui/QShortcut>
 #include "styles/palette.h"
 #include "styles/style_basic.h"
@@ -25,6 +28,14 @@
 #include "styles/style_calls.h"
 
 namespace Window {
+namespace {
+
+// The app's own, set in main.cpp.
+[[nodiscard]] Core::UiIntegration &UrlIntegration() {
+	return static_cast<Core::UiIntegration&>(Ui::Integration::Instance());
+}
+
+} // namespace
 
 SessionWidget::SessionWidget(
 	QWidget *parent,
@@ -114,6 +125,23 @@ SessionWidget::SessionWidget(
 	}, lifetime());
 
 	_calls = std::make_unique<Calls::Instance>(_session.get());
+	// Signal's call links clicked in chats open here, not in the browser.
+	UrlIntegration().setUrlHandler([=](const QString &url) {
+		if (!Calls::Instance::IsCallLinkUrl(url)) {
+			return false;
+		}
+		Calls::OpenCallLink(
+			_session.get(),
+			_calls.get(),
+			url,
+			crl::guard(this, [=](object_ptr<Ui::BoxContent> box) {
+				showBox(std::move(box));
+			}),
+			crl::guard(this, [=](const QString &text) {
+				Ui::Toast::Show(window(), text);
+			}));
+		return true;
+	});
 	history->callRequests(
 	) | rpl::on_next([=](bool video) {
 		_calls->startCall(history->conversationId(), video);
@@ -259,7 +287,9 @@ void SessionWidget::closeChat(const QString &id) {
 	}
 }
 
-SessionWidget::~SessionWidget() = default;
+SessionWidget::~SessionWidget() {
+	UrlIntegration().setUrlHandler(nullptr);
+}
 
 not_null<Data::Session*> SessionWidget::session() const {
 	return _session.get();
@@ -271,6 +301,10 @@ rpl::producer<> SessionWidget::mainMenuRequests() const {
 
 rpl::producer<int> SessionWidget::unreadCountValue() const {
 	return _session->unreadCountValue();
+}
+
+not_null<Calls::Instance*> SessionWidget::calls() const {
+	return _calls.get();
 }
 
 void SessionWidget::startCall(const QString &id, bool video) {

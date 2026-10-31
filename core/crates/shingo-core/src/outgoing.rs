@@ -589,6 +589,37 @@ impl Outgoing {
         .await
     }
 
+    /// Tells our other devices about a call link we made, like
+    /// Signal-Desktop's `sendCallLinkUpdateSync`.
+    pub async fn send_call_link_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        root_key: Vec<u8>,
+        admin_key: Option<Vec<u8>>,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::CallLinkUpdate(
+                    proto::sync_message::CallLinkUpdate {
+                        root_key: Some(root_key),
+                        admin_passkey: admin_key,
+                        r#type: Some(proto::sync_message::call_link_update::Type::Update.into()),
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
     /// Tells our other devices we cleared the call history up to
     /// `before`, like Signal-Desktop's `clearCallHistoryDataAndSync`.
     pub async fn send_call_log_clear(

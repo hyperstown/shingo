@@ -3,6 +3,7 @@
 // Metrics follow Telegram Desktop's calls/calls.style.
 using "ui/basic.style";
 using "ui/widgets/widgets.style";
+using "ui/layers/layers.style";
 
 CallButton {
 	button: IconButton;
@@ -311,3 +312,113 @@ groupCallTileMutedIcon: icon {{ "calls/video_mini_mute", groupCallVideoTextFg }}
 groupCallTileMutedSkip: 6px;
 groupCallTileMutedLine: 2px;
 groupCallTileSpeakingWidth: 2px;
+
+// Who waits to be let into a call link's call, over its tiles.
+groupCallPendingHeight: 52px;
+groupCallPendingRadius: 10px;
+groupCallPendingPhotoSize: 36px;
+groupCallPendingPadding: margins(8px, 8px, 8px, 8px);
+groupCallPendingSkip: 10px;
+groupCallPendingLabel: FlatLabel(defaultFlatLabel) {
+	maxHeight: 20px;
+	textFg: groupCallMembersFg;
+}
+groupCallPendingApprove: RoundButton(defaultActiveButton) {
+	width: -24px;
+	height: 32px;
+	textTop: 7px;
+}
+groupCallPendingDeny: RoundButton(groupCallPendingApprove) {
+	textFg: groupCallMembersFg;
+	textFgOver: groupCallMembersFg;
+	textBg: groupCallMembersBgOver;
+	textBgOver: groupCallMembersBgRipple;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: groupCallMenuBgRipple;
+	}
+}
+
+// Call links, after Telegram's conference call link box.
+callLinkButton: RoundButton(defaultActiveButton) {
+	height: 42px;
+	textTop: 12px;
+	style: semiboldTextStyle;
+}
+// Copy and Share share a row, sized by the box, with room for the footer
+// to join the call: a line, or two for a link just made.
+callLinkBox: Box(defaultBox) {
+	buttonPadding: margins(12px, 11px, 24px, 72px);
+	buttonHeight: 42px;
+	button: callLinkButton;
+	shadowIgnoreTopSkip: true;
+}
+callLinkBoxCreated: Box(callLinkBox) {
+	buttonPadding: margins(12px, 11px, 24px, 96px);
+}
+callLinkJoinBox: Box(callLinkBox) {
+	buttonPadding: margins(24px, 24px, 24px, 24px);
+	buttonWide: true;
+}
+callLinkCopyButton: RoundButton(callLinkButton) {
+	icon: icon {{ "info/edit/links_copy", activeButtonFg }};
+	iconOver: icon {{ "info/edit/links_copy", activeButtonFgOver }};
+	iconPosition: point(-1px, 5px);
+}
+callLinkShareButton: RoundButton(callLinkCopyButton) {
+	icon: icon {{ "info/edit/links_share", activeButtonFg }};
+	iconOver: icon {{ "info/edit/links_share", activeButtonFgOver }};
+}
+callLinkLogo: icon {{ "info/edit/links_link", windowFgActive }};
+callLinkLogoPadding: margins(14px, 14px, 14px, 14px);
+callLinkHeaderIconPadding: margins(0px, 32px, 0px, 10px);
+callLinkTitlePadding: margins(0px, 0px, 0px, 12px);
+callLinkCenteredText: FlatLabel(defaultFlatLabel) {
+	align: align(top);
+	minWidth: 40px;
+}
+callLinkFooterOr: FlatLabel(callLinkCenteredText) {
+	textFg: windowSubTextFg;
+}
+callLinkFooterOrTop: 12px;
+callLinkFooterOrSkip: 8px;
+callLinkFooterOrLineTop: 9px;
+callLinkPreviewHeight: 40px;
+callLinkPreviewTextTop: 11px;
+callLinkPreviewSkip: 12px;
+callLinkPreviewStyle: TextStyle(defaultTextStyle) {
+	font: font(13px);
+}
+callLinkPreviewPadding: margins(24px, 12px, 24px, 6px);
+callLinkSettingsPadding: margins(0px, 4px, 0px, 4px);
+callLinkSettingsToggle: SettingsButton(defaultSettingsButton) {
+	padding: margins(24px, 10px, 24px, 8px);
+}
+callLinkNamePadding: margins(24px, 8px, 24px, 8px);
+
+// The Calls box's button to make one, after Telegram's "Start New Call".
+callLinkCreateButton: SettingsButton(defaultSettingsButton) {
+	textFg: lightButtonFg;
+	textFgOver: lightButtonFgOver;
+	textBg: windowBg;
+	textBgOver: windowBgOver;
+	style: TextStyle(defaultTextStyle) {
+		font: font(14px semibold);
+	}
+	height: 20px;
+	padding: margins(74px, 8px, 8px, 9px);
+	ripple: defaultRippleAnimation;
+}
+callLinkCreateIcon: icon {{ "info/edit/group_manage_links", lightButtonFg }};
+callLinkCreateIconPosition: point(23px, 2px);
+callLinkCreateAboutPadding: margins(22px, 8px, 22px, 8px);
+// A call link's picture in lists, as Signal shows them.
+callLinkUserpicIcon: icon {{ "info/edit/links_link", windowFgActive }};
+callLinkMenuIconEdit: icon {{ "menu/edit", menuIconColor }};
+callLinkMenuIconDelete: icon {{ "menu/delete", menuIconAttentionColor }};
+callsBoxSectionTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowActiveTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(14px semibold);
+	}
+}
+callsBoxSectionTitlePadding: margins(22px, 12px, 22px, 2px);

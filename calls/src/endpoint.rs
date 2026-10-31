@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use ringrtc::common::{CallConfig, CallId, CallMediaType, DeviceId};
-use ringrtc::core::call_manager::{CallManager, CreateGroupCallParams};
+use ringrtc::core::call_manager::{CallManager, CreateCallLinkCallParams, CreateGroupCallParams};
 use ringrtc::core::group_call::{self, GroupId, RingId};
 use ringrtc::core::signaling;
-use ringrtc::lite::http;
 use ringrtc::lite::sfu::{self, DemuxId, UserId};
+use ringrtc::lite::{call_links, http};
 use ringrtc::native::{
     CallState, CallStateHandler, GroupUpdate, GroupUpdateHandler, NativeCallContext,
     NativePlatform, RejectReason, SignalingSender,
@@ -140,13 +140,19 @@ impl SignalingSender for Reporter {
 
     fn send_call_message_to_adhoc_group(
         &self,
-        _message: Vec<u8>,
-        _urgency: group_call::SignalingMessageUrgency,
+        message: Vec<u8>,
+        urgency: group_call::SignalingMessageUrgency,
         _expiration: u64,
-        _recipients_to_endorsements: HashMap<UserId, Vec<u8>>,
+        recipients_to_endorsements: HashMap<UserId, Vec<u8>>,
     ) -> ringrtc::common::Result<()> {
-        log::warn!("call link messages aren't supported yet");
-        Ok(())
+        self.send(Event::SendCallMessageToAdhocGroup {
+            message: ByteBuf::from(message),
+            urgent: urgency == group_call::SignalingMessageUrgency::HandleImmediately,
+            recipients: recipients_to_endorsements
+                .into_keys()
+                .map(ByteBuf::from)
+                .collect(),
+        })
     }
 }
 
@@ -283,6 +289,7 @@ fn peek_info(info: sfu::PeekInfo) -> PeekInfo {
         creator: info.creator.map(ByteBuf::from),
         era_id: info.era_id,
         max_devices: info.max_devices,
+        call_link: info.call_link_state.map(crate::links::state),
     }
 }
 
@@ -598,6 +605,229 @@ impl Endpoint {
         Ok(())
     }
 
+    /// Call links on the call server, like electron.rs's.
+    fn handle_link(&mut self, command: Command) -> Result<()> {
+        let reporter = self.reporter.clone();
+        let answer = move |request_id: u32| {
+            let reporter = reporter.clone();
+            Box::new(move |result| {
+                let (status, state) = crate::links::result(result);
+                let _ = reporter.send(Event::CallLinkResult {
+                    request_id,
+                    status,
+                    state,
+                });
+            })
+        };
+        let invalid = |request_id: u32| {
+            self.reporter.send(Event::CallLinkResult {
+                request_id,
+                status: http::ResponseStatus::CALL_LINK_INVALID.code,
+                state: None,
+            })
+        };
+        let client = self.call_manager.http_client();
+        match command {
+            Command::ReadCallLink {
+                request_id,
+                sfu_url,
+                auth,
+                root_key,
+            } => match crate::links::root_key(&root_key) {
+                Some(root_key) => call_links::read_call_link(
+                    client,
+                    &sfu_url,
+                    root_key,
+                    &auth,
+                    answer(request_id),
+                ),
+                None => invalid(request_id)?,
+            },
+            Command::CreateCallLink {
+                request_id,
+                sfu_url,
+                presentation,
+                root_key,
+                admin_key,
+                public_params,
+                restrictions,
+            } => match crate::links::root_key(&root_key) {
+                Some(root_key) => call_links::create_call_link(
+                    client,
+                    &sfu_url,
+                    root_key,
+                    &presentation,
+                    &admin_key,
+                    &public_params,
+                    crate::links::restrictions(&restrictions),
+                    answer(request_id),
+                ),
+                None => invalid(request_id)?,
+            },
+            Command::UpdateCallLink {
+                request_id,
+                sfu_url,
+                auth,
+                root_key,
+                admin_key,
+                name,
+                restrictions,
+                revoked,
+            } => match crate::links::root_key(&root_key) {
+                Some(root_key) => {
+                    let encrypted_name = name.map(|name| {
+                        if name.is_empty() {
+                            Vec::new()
+                        } else {
+                            root_key.encrypt(
+                                name.as_bytes(),
+                                rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+                            )
+                        }
+                    });
+                    call_links::update_call_link(
+                        client,
+                        &sfu_url,
+                        root_key,
+                        &auth,
+                        &call_links::CallLinkUpdateRequest {
+                            admin_passkey: &admin_key,
+                            encrypted_name: encrypted_name.as_deref(),
+                            restrictions: restrictions
+                                .as_deref()
+                                .and_then(crate::links::restrictions),
+                            revoked,
+                        },
+                        answer(request_id),
+                    )
+                }
+                None => invalid(request_id)?,
+            },
+            Command::DeleteCallLink {
+                request_id,
+                sfu_url,
+                auth,
+                root_key,
+                admin_key,
+            } => match crate::links::root_key(&root_key) {
+                Some(root_key) => {
+                    let reporter = self.reporter.clone();
+                    call_links::delete_call_link(
+                        client,
+                        &sfu_url,
+                        root_key,
+                        &auth,
+                        &call_links::CallLinkDeleteRequest {
+                            admin_passkey: &admin_key,
+                        },
+                        Box::new(move |result| {
+                            let _ = reporter.send(Event::CallLinkResult {
+                                request_id,
+                                status: result.map_or_else(|status| status.code, |_| 200),
+                                state: None,
+                            });
+                        }),
+                    )
+                }
+                None => invalid(request_id)?,
+            },
+            Command::PeekCallLinkCall {
+                request_id,
+                sfu_url,
+                auth,
+                root_key,
+            } => {
+                let Some(root_key) = crate::links::root_key(&root_key) else {
+                    return Ok(self.reporter.send(Event::PeekResult {
+                        request_id,
+                        status: http::ResponseStatus::CALL_LINK_INVALID.code,
+                        info: None,
+                    })?);
+                };
+                let reporter = self.reporter.clone();
+                sfu::peek(
+                    client,
+                    &sfu_url,
+                    sfu::PeekArgs {
+                        room_id_header: None,
+                        auth_header: call_links::auth_header_from_auth_credential(&auth),
+                        member_resolver: Arc::new(call_links::CallLinkMemberResolver::from(
+                            &root_key,
+                        )),
+                        call_link_root_key: Some(root_key),
+                    },
+                    Box::new(move |result| {
+                        let _ = reporter.send(match result {
+                            Ok(info) => Event::PeekResult {
+                                request_id,
+                                status: 200,
+                                info: Some(peek_info(info)),
+                            },
+                            Err(status) => Event::PeekResult {
+                                request_id,
+                                status: status.code,
+                                info: None,
+                            },
+                        });
+                    }),
+                );
+            }
+            Command::CreateCallLinkCall {
+                sfu_url,
+                endorsement_key,
+                auth,
+                root_key,
+                admin_key,
+            } => {
+                let Some(root_key) = crate::links::root_key(&root_key) else {
+                    anyhow::bail!("can't join a call link with a malformed key");
+                };
+                self.video_source.adapt_output_format(
+                    GROUP_CALL_MAX_VIDEO_WIDTH,
+                    GROUP_CALL_MAX_VIDEO_HEIGHT,
+                    MAX_VIDEO_FPS,
+                );
+                let client_id =
+                    self.call_manager
+                        .create_call_link_call_client(CreateCallLinkCallParams {
+                            sfu_url,
+                            endorsement_public_key: &endorsement_key,
+                            auth_presentation: &auth,
+                            root_key,
+                            admin_passkey: admin_key.map(ByteBuf::into_vec),
+                            hkdf_extra_info: Vec::new(),
+                            audio_levels_interval: Some(AUDIO_LEVELS_INTERVAL),
+                            dred_duration: 0,
+                            svc_config: None,
+                            peer_connection_factory: Some(self.factory.clone()),
+                            outgoing_audio_track: self.audio_track.clone(),
+                            outgoing_video_track: self.video_track.clone(),
+                            incoming_video_sink: Some(Box::new(self.incoming_video.clone())),
+                        })?;
+                self.reporter.send(Event::GroupCallCreated {
+                    group_id: ByteBuf::from(root_key.derive_room_id()),
+                    client_id,
+                })?;
+            }
+            Command::ApproveUser { client_id, user_id } => {
+                self.call_manager.approve_user(client_id, user_id.into_vec())
+            }
+            Command::DenyUser { client_id, user_id } => {
+                self.call_manager.deny_user(client_id, user_id.into_vec())
+            }
+            Command::RemoveClient {
+                client_id,
+                demux_id,
+            } => self.call_manager.remove_client(client_id, demux_id),
+            Command::BlockClient {
+                client_id,
+                demux_id,
+            } => self.call_manager.block_client(client_id, demux_id),
+            _ => unreachable!("only call link commands come here"),
+        }
+        Ok(())
+    }
+
     /// Group calls and call links, after RingRTC's Electron endpoint.
     fn handle_group(&mut self, command: Command) -> Result<()> {
         let cm = &mut self.call_manager;
@@ -753,7 +983,7 @@ impl Endpoint {
                     })
                     .collect(),
             ),
-            _ => unreachable!("1:1 commands are handled before"),
+            command => self.handle_link(command)?,
         }
         Ok(())
     }

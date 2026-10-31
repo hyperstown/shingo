@@ -194,14 +194,10 @@ void MainWindow::showCalls() {
 	showBox(Box(
 		Calls::CallsBox,
 		session->session(),
+		session->calls(),
 		[=](const QString &id) {
 			if (const auto strong = weak.data()) {
 				strong->showConversation(id);
-			}
-		},
-		[=](const QString &id, bool video) {
-			if (const auto strong = weak.data()) {
-				strong->startCall(id, video);
 			}
 		}));
 }

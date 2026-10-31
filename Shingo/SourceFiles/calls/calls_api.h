@@ -14,6 +14,7 @@ void shingo_calls_free(ShingoCalls *calls);
 void shingo_calls_send(ShingoCalls *calls, const uint8_t *data, size_t len);
 ShingoBuffer shingo_calls_take_events(ShingoCalls *calls);
 void shingo_calls_buffer_free(ShingoBuffer buffer);
+ShingoBuffer shingo_calls_query(const uint8_t *data, size_t len);
 void shingo_calls_send_video_frame(
 	ShingoCalls *calls,
 	uint32_t width,

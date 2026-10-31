@@ -48,6 +48,16 @@ void UiIntegration::touchCounterIncrement() {
 	++_touchCounter;
 }
 
+bool UiIntegration::handleUrlClick(
+		const QString &url,
+		const QVariant &context) {
+	return _urlHandler && _urlHandler(url);
+}
+
+void UiIntegration::setUrlHandler(Fn<bool(const QString &url)> handler) {
+	_urlHandler = std::move(handler);
+}
+
 int UiIntegration::touchCounterNow() {
 	return _touchCounter;
 }

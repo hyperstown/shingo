@@ -11,13 +11,16 @@ class GenericBox;
 
 namespace Calls {
 
-// Telegram's "Calls" from the side menu, Signal's Calls tab: the newest
-// calls, grouped like Telegram when the same person called the same way
-// on the same day. A row opens its chat and its button calls back.
+class Instance;
+
+// Telegram's "Calls" from the side menu, Signal's Calls tab: making a call
+// link, our call links and the newest calls, grouped like Telegram when the
+// same person called the same way on the same day. A row opens its chat or
+// its link, and its button calls back or joins.
 void CallsBox(
 	not_null<Ui::GenericBox*> box,
 	not_null<Data::Session*> session,
-	Fn<void(QString conversationId)> openChat,
-	Fn<void(QString conversationId, bool video)> call);
+	not_null<Instance*> calls,
+	Fn<void(QString conversationId)> openChat);
 
 } // namespace Calls

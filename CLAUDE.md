@@ -29,7 +29,9 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   answers our calls with a moving test picture, `=ringing` never
   answers, `=incoming:<chat id>` (or `incoming-video:`) calls us;
   `=group` makes group calls join without a call server, with a few
-  contacts in them, and `=group-ring:<group chat id>` rings that group. Run
+  contacts in them (call links are made and joined without it too, with
+  someone waiting to be let in), and `=group-ring:<group chat id>` rings
+  that group. Run
   call tests with `PULSE_SERVER=unix:/nonexistent
   PIPEWIRE_REMOTE=/nonexistent` so nothing rings out loud or opens the
   microphone, and don't turn on the camera or screen sharing
@@ -59,6 +61,11 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (ureq on rustls, `calls/src/http.rs`); the core gives it the members
   and the token from /v2/groups/token. Group call messages
   (CallMessage.opaque) fan out to each member like other group messages.
+- Call links: the calls library makes and parses their keys
+  (`shingo_calls_query`, answered at once) and talks to the call server;
+  the core makes the zkgroup presentations, keeps them in `call_links`
+  and syncs new ones with CallLinkUpdate. Their calls are group calls
+  whose conversation id is `link:<room id in hex>`.
 - UI ↔ core: commands and events are CBOR maps with a `type` field
   (`core/crates/shingo-core/src/lib.rs` ↔ `core/core_service.cpp`). Keep
   both sides in sync when changing either.

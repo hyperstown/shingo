@@ -2,13 +2,21 @@
 // Mirrors Telegram Desktop's calls/calls_box_controller.cpp.
 #include "calls/calls_box.h"
 
+#include "calls/calls_group_call.h"
+#include "calls/calls_instance.h"
+#include "calls/calls_link_box.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "ui/format.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
+#include "ui/widgets/box_content_divider.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
 #include "styles/palette.h"
 #include "styles/style_calls.h"
 #include "styles/style_contacts.h"
@@ -17,9 +25,15 @@
 namespace Calls {
 namespace {
 
+constexpr auto kStatusOk = 200;
+
 struct Row {
+	// A chat, or a call link's room id.
 	QString peerId;
 	bool group = false;
+	// A call link's call, or with `link` the call link itself.
+	bool adhoc = false;
+	bool link = false;
 	bool video = false;
 	bool incoming = false;
 	bool missed = false;
@@ -37,6 +51,7 @@ struct Row {
 		auto row = Row{
 			.peerId = record.peerId,
 			.group = call.group,
+			.adhoc = call.adhoc,
 			.video = call.video,
 			.incoming = call.incoming,
 			.missed = call.incoming
@@ -60,7 +75,17 @@ struct Row {
 	return result;
 }
 
+[[nodiscard]] std::vector<Row> LinkRows(
+		const std::vector<Data::CallLink> &links) {
+	return links | ranges::views::transform([](const Data::CallLink &link) {
+		return Row{ .peerId = link.roomId, .adhoc = true, .link = true };
+	}) | ranges::to_vector;
+}
+
 [[nodiscard]] QString StatusText(const Row &row) {
+	if (row.link) {
+		return u"Call link"_q;
+	}
 	const auto time = Ui::FormatTime(row.timestamp);
 	const auto date = Ui::TimestampDate(row.timestamp);
 	const auto today = QDate::currentDate();
@@ -76,10 +101,13 @@ struct Row {
 
 class List final : public Ui::RpWidget {
 public:
-	List(QWidget *parent, not_null<Data::Session*> session);
+	List(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		not_null<Instance*> calls);
 
 	void setRows(std::vector<Row> rows);
-	[[nodiscard]] rpl::producer<QString> openRequests() const;
+	[[nodiscard]] rpl::producer<Row> openRequests() const;
 	[[nodiscard]] rpl::producer<Row> callRequests() const;
 
 protected:
@@ -99,24 +127,60 @@ private:
 	};
 	[[nodiscard]] Hit hitTest(QPoint position) const;
 	[[nodiscard]] QRect actionRect(int row) const;
+	[[nodiscard]] QString name(const Row &row) const;
+	void paintUserpic(QPainter &p, const Row &row, QRect rect) const;
 
 	const not_null<Data::Session*> _session;
+	const not_null<Instance*> _calls;
 	std::vector<Row> _rows;
 	Hit _over;
 	Hit _pressed;
-	rpl::event_stream<QString> _openRequests;
+	rpl::event_stream<Row> _openRequests;
 	rpl::event_stream<Row> _callRequests;
 
 };
 
-List::List(QWidget *parent, not_null<Data::Session*> session)
+List::List(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	not_null<Instance*> calls)
 : RpWidget(parent)
-, _session(session) {
+, _session(session)
+, _calls(calls) {
 	setMouseTracking(true);
-	_session->conversationsChanged(
+	rpl::merge(
+		_session->conversationsChanged(),
+		_calls->callLinksChanges()
 	) | rpl::on_next([=] {
 		update();
 	}, lifetime());
+}
+
+QString List::name(const Row &row) const {
+	if (!row.adhoc) {
+		return _session->name(row.peerId);
+	} else if (const auto link = _calls->callLink(row.peerId)) {
+		return CallLinkTitle(*link);
+	}
+	return CallLinkTitle({});
+}
+
+void List::paintUserpic(QPainter &p, const Row &row, QRect rect) const {
+	if (!row.adhoc) {
+		Ui::PaintUserpic(
+			p,
+			rect,
+			_session->userpic(row.peerId, rect.width()),
+			row.peerId,
+			name(row));
+		return;
+	}
+	// Signal shows call links as a round link icon.
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::windowBgActive);
+	p.drawEllipse(rect);
+	st::callLinkUserpicIcon.paintInCenter(p, rect);
 }
 
 void List::setRows(std::vector<Row> rows) {
@@ -126,7 +190,7 @@ void List::setRows(std::vector<Row> rows) {
 	update();
 }
 
-rpl::producer<QString> List::openRequests() const {
+rpl::producer<Row> List::openRequests() const {
 	return _openRequests.events();
 }
 
@@ -187,39 +251,41 @@ void List::paintEvent(QPaintEvent *e) {
 			p.fillRect(0, top, width(), height, st::contactsBgOver);
 		}
 		const auto size = st::peerListPhotoSize;
-		Ui::PaintUserpic(
+		paintUserpic(
 			p,
-			QRect(st::peerListPhotoPosition + QPoint(0, top), QSize(size, size)),
-			_session->userpic(row.peerId, size),
-			row.peerId,
-			_session->name(row.peerId));
+			row,
+			QRect(st::peerListPhotoPosition + QPoint(0, top), QSize(size, size)));
 
 		const auto action = actionRect(i);
-		const auto &name = st::peerListNamePosition;
-		const auto available = action.x() - name.x();
+		const auto &position = st::peerListNamePosition;
+		const auto available = action.x() - position.x();
 		p.setFont(st::semiboldFont);
 		p.setPen(st::contactsNameFg);
 		p.drawTextLeft(
-			name.x(),
-			top + name.y(),
+			position.x(),
+			top + position.y(),
 			width(),
-			st::semiboldFont->elided(_session->name(row.peerId), available));
+			st::semiboldFont->elided(name(row), available));
 
+		const auto &status = st::peerListStatusPosition;
 		const auto &arrow = row.missed
 			? st::callArrowMissed
 			: row.incoming
 			? st::callArrowIn
 			: st::callArrowOut;
-		const auto &status = st::peerListStatusPosition;
-		arrow.paint(
-			p,
-			status.x() + st::callArrowPosition.x(),
-			top + status.y() + st::callArrowPosition.y(),
-			width());
-		const auto statusLeft = status.x()
-			+ st::callArrowPosition.x()
-			+ arrow.width()
-			+ st::callArrowSkip;
+		if (!row.link) {
+			arrow.paint(
+				p,
+				status.x() + st::callArrowPosition.x(),
+				top + status.y() + st::callArrowPosition.y(),
+				width());
+		}
+		const auto statusLeft = row.link
+			? status.x()
+			: (status.x()
+				+ st::callArrowPosition.x()
+				+ arrow.width()
+				+ st::callArrowSkip);
 		p.setFont(st::normalFont);
 		p.setPen((_over.row == i)
 			? st::contactsStatusFgOver
@@ -230,7 +296,10 @@ void List::paintEvent(QPaintEvent *e) {
 			width(),
 			st::normalFont->elided(StatusText(row), action.x() - statusLeft));
 
-		const auto &button = row.video ? st::callCameraReDial : st::callReDial;
+		// Call links' calls are video calls, as Signal starts them.
+		const auto &button = (row.video || row.adhoc)
+			? st::callCameraReDial
+			: st::callReDial;
 		const auto over = (_over == Hit{ i, true });
 		(over ? button.iconOver : button.icon).paintInCenter(p, action);
 	}
@@ -262,7 +331,7 @@ void List::mouseReleaseEvent(QMouseEvent *e) {
 	if (pressed.action && !row.group) {
 		_callRequests.fire_copy(row);
 	} else {
-		_openRequests.fire_copy(row.peerId);
+		_openRequests.fire_copy(row);
 	}
 }
 
@@ -279,19 +348,101 @@ void List::leaveEventHook(QEvent *e) {
 void CallsBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Data::Session*> session,
-		Fn<void(QString conversationId)> openChat,
-		Fn<void(QString conversationId, bool video)> call) {
+		not_null<Instance*> calls,
+		Fn<void(QString conversationId)> openChat) {
 	box->setTitle(rpl::single(u"Calls"_q));
 	box->setWidth(st::boxWideWidth);
 	box->setMaxHeight(st::boxMaxListHeight);
 
+	const auto showLink = [=](Data::CallLink link, bool created) {
+		box->getDelegate()->show(Box(
+			CallLinkBox,
+			session,
+			calls,
+			std::move(link),
+			created));
+	};
+	const auto create = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(u"Create Call Link"_q),
+			st::callLinkCreateButton),
+		style::margins());
+	const auto icon = Ui::CreateChild<Ui::RpWidget>(create);
+	icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+	icon->resize(st::callLinkCreateIcon.size());
+	icon->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(icon);
+		st::callLinkCreateIcon.paint(p, 0, 0, icon->width());
+	}, icon->lifetime());
+	create->heightValue(
+	) | rpl::on_next([=](int height) {
+		icon->moveToLeft(
+			st::callLinkCreateIconPosition.x(),
+			(height - icon->height()) / 2);
+	}, icon->lifetime());
+	const auto creating = create->lifetime().make_state<bool>(false);
+	create->setClickedCallback([=] {
+		if (*creating) {
+			return;
+		}
+		*creating = true;
+		const auto weak = QPointer<Ui::GenericBox>(box.get());
+		calls->createCallLink([=](Instance::LinkResult result) {
+			const auto strong = weak.data();
+			if (!strong) {
+				return;
+			}
+			*creating = false;
+			if (result.status == kStatusOk) {
+				showLink(result.link, true);
+			} else {
+				strong->showToast(u"Couldn't create a call link."_q);
+			}
+		});
+	});
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			u"Anyone with the link can join the call, even if they "
+				"aren't in your chats."_q,
+			st::boxDividerLabel),
+		st::callLinkCreateAboutPadding);
+	box->addRow(object_ptr<Ui::BoxContentDivider>(box), style::margins());
+
+	const auto links = box->addRow(
+		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+			box,
+			object_ptr<Ui::VerticalLayout>(box)),
+		style::margins());
+	links->entity()->add(
+		object_ptr<Ui::FlatLabel>(
+			links->entity(),
+			u"Call links"_q,
+			st::callsBoxSectionTitle),
+		st::callsBoxSectionTitlePadding);
+	const auto linkList = links->entity()->add(
+		object_ptr<List>(links->entity(), session, calls),
+		style::margins());
+	links->entity()->add(
+		object_ptr<Ui::BoxContentDivider>(links->entity()),
+		style::margins());
+	const auto refreshLinks = [=] {
+		linkList->setRows(LinkRows(calls->callLinks()));
+		links->toggle(!calls->callLinks().empty(), anim::type::instant);
+	};
+	calls->callLinksChanges(
+	) | rpl::on_next(refreshLinks, links->lifetime());
+	refreshLinks();
+
 	const auto service = session->service();
 	const auto list = box->addRow(
-		object_ptr<List>(box, session),
+		object_ptr<List>(box, session, calls),
 		style::margins());
 	service->callsLoaded(
-	) | rpl::on_next([=](const std::vector<Data::CallRecord> &calls) {
-		list->setRows(GroupRows(calls));
+	) | rpl::on_next([=](const std::vector<Data::CallRecord> &records) {
+		list->setRows(GroupRows(records));
 	}, list->lifetime());
 	// Calls that come or change while it's open show too.
 	rpl::merge(
@@ -304,16 +455,31 @@ void CallsBox(
 	}, list->lifetime());
 	service->loadCalls();
 
-	list->openRequests(
-	) | rpl::on_next([=](const QString &id) {
-		openChat(id);
-		box->closeBox();
-	}, list->lifetime());
-	list->callRequests(
-	) | rpl::on_next([=](const Row &row) {
-		call(row.peerId, row.video);
-		box->closeBox();
-	}, list->lifetime());
+	const auto open = [=](const Row &row) {
+		if (!row.adhoc) {
+			openChat(row.peerId);
+			box->closeBox();
+		} else if (const auto link = calls->callLink(row.peerId)) {
+			showLink(*link, false);
+		} else {
+			box->showToast(u"This call link isn't in your list anymore."_q);
+		}
+	};
+	const auto call = [=](const Row &row) {
+		if (!row.adhoc) {
+			calls->startCall(row.peerId, row.video);
+			box->closeBox();
+		} else if (const auto link = calls->callLink(row.peerId)) {
+			calls->joinCallLink(*link);
+			box->closeBox();
+		}
+	};
+	for (const auto widget : { linkList, list }) {
+		widget->openRequests(
+		) | rpl::on_next(open, widget->lifetime());
+		widget->callRequests(
+		) | rpl::on_next(call, widget->lifetime());
+	}
 
 	box->addLeftButton(rpl::single(u"Clear All"_q), [=] {
 		box->getDelegate()->show(Box([=](not_null<Ui::GenericBox*> confirm) {

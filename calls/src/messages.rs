@@ -83,12 +83,28 @@ pub struct RemoteDevice {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeekInfo {
     pub devices: Vec<PeekDevice>,
+    /// Who waits for an admin to let them into a call link's call.
     pub pending_devices: Vec<PeekDevice>,
     pub creator: Option<ByteBuf>,
     pub era_id: Option<String>,
     /// The call's id in the call history, derived from the era.
     pub call_id: Option<i64>,
     pub max_devices: Option<u32>,
+    /// A call link's, as it is now.
+    pub call_link: Option<CallLinkState>,
+}
+
+/// A call link as the call server has it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CallLinkState {
+    pub name: String,
+    /// "none", "admin_approval" or "unknown".
+    pub restrictions: &'static str,
+    pub revoked: bool,
+    /// When the server drops it, in milliseconds.
+    pub expiration: u64,
+    /// The key as the server knows it: a new link's gets its epoch.
+    pub root_key: ByteBuf,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -257,6 +273,81 @@ pub enum Command {
         proof: ByteBuf,
         members: Vec<GroupMember>,
     },
+    /// What the call server has of a call link, answered with
+    /// `call_link_result`. `auth` is the core's presentation.
+    ReadCallLink {
+        request_id: u32,
+        sfu_url: String,
+        auth: ByteBuf,
+        root_key: ByteBuf,
+    },
+    /// Makes a new link on the call server with the core's create
+    /// presentation, answered with `call_link_result`.
+    CreateCallLink {
+        request_id: u32,
+        sfu_url: String,
+        presentation: ByteBuf,
+        root_key: ByteBuf,
+        admin_key: ByteBuf,
+        public_params: ByteBuf,
+        restrictions: String,
+    },
+    /// Renames a link we're the admin of, changes who may join without
+    /// asking or revokes it; answered with `call_link_result`.
+    UpdateCallLink {
+        request_id: u32,
+        sfu_url: String,
+        auth: ByteBuf,
+        root_key: ByteBuf,
+        admin_key: ByteBuf,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        restrictions: Option<String>,
+        #[serde(default)]
+        revoked: Option<bool>,
+    },
+    DeleteCallLink {
+        request_id: u32,
+        sfu_url: String,
+        auth: ByteBuf,
+        root_key: ByteBuf,
+        admin_key: ByteBuf,
+    },
+    /// A call link's call, answered with `group_call_created` for its
+    /// room id; then it goes on like a group's.
+    CreateCallLinkCall {
+        sfu_url: String,
+        endorsement_key: ByteBuf,
+        auth: ByteBuf,
+        root_key: ByteBuf,
+        #[serde(default)]
+        admin_key: Option<ByteBuf>,
+    },
+    PeekCallLinkCall {
+        request_id: u32,
+        sfu_url: String,
+        auth: ByteBuf,
+        root_key: ByteBuf,
+    },
+    /// Lets someone waiting into a call link's call we're the admin of.
+    ApproveUser {
+        client_id: u32,
+        user_id: ByteBuf,
+    },
+    DenyUser {
+        client_id: u32,
+        user_id: ByteBuf,
+    },
+    RemoveClient {
+        client_id: u32,
+        demux_id: u32,
+    },
+    /// Removes them and keeps them out.
+    BlockClient {
+        client_id: u32,
+        demux_id: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -348,9 +439,23 @@ pub enum Event {
         urgent: bool,
         recipients: Vec<ByteBuf>,
     },
+    /// The same to everyone in a call link's call; as Shingo has no
+    /// sender keys, to each of them.
+    SendCallMessageToAdhocGroup {
+        message: ByteBuf,
+        urgent: bool,
+        recipients: Vec<ByteBuf>,
+    },
     GroupCallCreated {
         group_id: ByteBuf,
         client_id: u32,
+    },
+    /// `state` is missing when the call server answered with `status`;
+    /// deleting a link has none either way.
+    CallLinkResult {
+        request_id: u32,
+        status: u16,
+        state: Option<CallLinkState>,
     },
     RequestMembershipProof {
         client_id: u32,

@@ -2333,6 +2333,7 @@ dependencies = [
  "env_logger",
  "hex",
  "log",
+ "rand 0.10.3",
  "ringrtc",
  "serde",
  "serde_bytes",

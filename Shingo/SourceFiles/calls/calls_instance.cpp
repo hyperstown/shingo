@@ -60,6 +60,11 @@ constexpr auto kFakeRingDelay = crl::time(2000);
 Instance::Instance(not_null<Data::Session*> session)
 : _session(session)
 , _calls(shingo_calls_new(&Instance::Wake, this)) {
+	_session->service()->callLinksLoaded(
+	) | rpl::on_next([=](std::vector<Data::CallLink> links) {
+		applyCallLinks(std::move(links));
+	}, _lifetime);
+	_session->service()->loadCallLinks();
 	if (!_calls) {
 		return;
 	}
@@ -71,6 +76,7 @@ Instance::Instance(not_null<Data::Session*> session)
 	) | rpl::on_next([=](const QCborMap &event) {
 		handleCoreEvent(event);
 	}, _lifetime);
+
 	if (const auto mode = qEnvironmentVariable("SHINGO_FAKE_CALL_PEER")
 		; !mode.isEmpty()) {
 		startFakePeer(mode);
@@ -231,7 +237,8 @@ void Instance::createCall(
 
 void Instance::handleCoreEvent(const QCborMap &event) {
 	const auto type = event[u"type"_q].toString();
-	if (handleGroupCoreEvent(type, event)) {
+	if (handleGroupCoreEvent(type, event)
+		|| handleLinkCoreEvent(type, event)) {
 		return;
 	} else if (type == u"call_signal"_q) {
 		const auto signal = event[u"signal"_q].toMap();
@@ -286,7 +293,7 @@ void Instance::handleCoreEvent(const QCborMap &event) {
 
 void Instance::handleEvent(const QCborMap &event) {
 	const auto type = event[u"type"_q].toString();
-	if (handleGroupEvent(type, event)) {
+	if (handleLinkEvent(type, event) || handleGroupEvent(type, event)) {
 		return;
 	}
 	const auto callId = event[u"call_id"_q].toInteger();

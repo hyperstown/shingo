@@ -272,6 +272,17 @@ const MIGRATIONS: &[&str] = &[
         message_id INTEGER,
         PRIMARY KEY (call_id, peer_id)
     );",
+    // 23: call links, by their room id in hex.
+    "CREATE TABLE call_links (
+        room_id TEXT PRIMARY KEY,
+        root_key BLOB NOT NULL,
+        admin_key BLOB,
+        name TEXT NOT NULL DEFAULT '',
+        restrictions TEXT NOT NULL DEFAULT '',
+        revoked INTEGER NOT NULL DEFAULT 0,
+        expiration INTEGER,
+        created_at INTEGER NOT NULL
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";

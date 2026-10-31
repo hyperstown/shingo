@@ -1,7 +1,16 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "data/data_types.h"
+
 namespace Calls {
+
+// Signal's call server, for groups' and call links' calls.
+[[nodiscard]] QString CallServerUrl();
+// An ACI from the 16 bytes the calls library has it as.
+[[nodiscard]] QString AciOf(const QByteArray &uuid);
+// What a call link's call is called: its name, or Signal's default.
+[[nodiscard]] QString CallLinkTitle(const Data::CallLink &link);
 
 // A group's call as its window and the bar show it: ringing us, or the one
 // we're in. Its state comes from the calls library through Instance.
@@ -13,6 +22,8 @@ public:
 		Connecting,
 		// Waiting for the call server to let us in.
 		Joining,
+		// Waiting for a call link's admin to let us in.
+		Pending,
 		Joined,
 		Reconnecting,
 		Ended,
@@ -39,6 +50,8 @@ public:
 		Fn<void(bool)> setMuted;
 		Fn<void(bool)> setCamera;
 		Fn<void(bool)> setScreen;
+		// Lets someone waiting into a call link's call, or turns them away.
+		Fn<void(QString aci, bool approved)> approve;
 	};
 
 	GroupCall(QString conversationId, Actions actions);
@@ -80,10 +93,28 @@ public:
 	[[nodiscard]] rpl::producer<> speakingChanges() const;
 	void setSpeaking(base::flat_set<uint32> speaking);
 
+	// A call link's call has its link, and no group.
+	[[nodiscard]] const Data::CallLink *callLink() const;
+	[[nodiscard]] rpl::producer<> callLinkChanges() const;
+	void setCallLink(Data::CallLink link);
+	// Who waits for us, the link's admin, to let them in, by ACI.
+	[[nodiscard]] const std::vector<QString> &pending() const;
+	[[nodiscard]] rpl::producer<> pendingChanges() const;
+	void setPending(std::vector<QString> pending);
+	void approve(const QString &aci, bool approved);
+
 	// The call's era from the call server, which names it in the history.
 	[[nodiscard]] const QString &eraId() const;
 	void setEraId(QString eraId);
-	// We told the group we joined; leaving tells them again.
+	enum class EndReason {
+		Left,
+		// A call link's admin didn't let us in, or removed us.
+		Denied,
+		Removed,
+	};
+	EndReason endReason = EndReason::Left;
+	// We told the group we joined, or put a call link's call in the
+	// history; leaving tells the group again.
 	bool updateSent = false;
 	// Starting the call rings the group's members.
 	bool shouldRing = false;
@@ -107,6 +138,10 @@ private:
 	base::flat_set<uint32> _speaking;
 	rpl::event_stream<> _speakingChanges;
 	QString _eraId;
+	std::optional<Data::CallLink> _callLink;
+	rpl::event_stream<> _callLinkChanges;
+	std::vector<QString> _pending;
+	rpl::event_stream<> _pendingChanges;
 	rpl::lifetime _lifetime;
 
 };

@@ -13,6 +13,7 @@ class Session;
 
 namespace Ui {
 class FlatLabel;
+class RoundButton;
 } // namespace Ui
 
 namespace Calls {
@@ -54,7 +55,13 @@ private:
 	void paint(Painter &p, QRect clip);
 	void paintRinging(Painter &p);
 	void paintTile(Painter &p, const Tile &tile);
+	void paintPending(Painter &p);
 	[[nodiscard]] QString statusText() const;
+	[[nodiscard]] QString title() const;
+	// The first of who waits to be let into a call link's call, for us,
+	// its admin, to approve.
+	[[nodiscard]] QString pendingId() const;
+	[[nodiscard]] QRect pendingRect() const;
 
 	const not_null<Data::Session*> _session;
 	const not_null<GroupCall*> _call;
@@ -66,6 +73,9 @@ private:
 	const not_null<Button*> _decline;
 	const not_null<Button*> _answerLeave;
 	const not_null<Button*> _mute;
+	const not_null<Ui::FlatLabel*> _pendingName;
+	const not_null<Ui::RoundButton*> _approve;
+	const not_null<Ui::RoundButton*> _deny;
 	base::Timer _durationTimer;
 	std::vector<Tile> _tiles;
 	base::flat_map<uint32, QImage> _frames;

@@ -37,7 +37,7 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// 6: our username and who sees our phone number. 7: preferred reactions.
 /// 8: pinned chats and chats marked unread. 9: nicknames and notes.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 9;
+const RECORDS_VERSION: u32 = 10;
 /// The chats the phone last said are pinned, as conversation ids.
 const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
@@ -146,6 +146,8 @@ fn storage_request<'a>(
 pub struct Synced {
     pub contacts: usize,
     pub groups: usize,
+    /// Call links that came or went.
+    pub call_links: usize,
     /// The account's read receipt setting, if the manifest had our record.
     pub read_receipts: Option<bool>,
 }
@@ -198,7 +200,7 @@ pub async fn sync(
         .filter(|identifier| {
             matches!(
                 identifier.r#type(),
-                Type::Contact | Type::Groupv2 | Type::Account
+                Type::Contact | Type::Groupv2 | Type::Account | Type::CallLink
             )
         })
         .map(|identifier| identifier.raw.clone())
@@ -238,6 +240,11 @@ pub async fn sync(
                 Some(storage_record::Record::GroupV2(group)) => {
                     if apply_group(store, &group)? {
                         synced.groups += 1;
+                    }
+                }
+                Some(storage_record::Record::CallLink(record)) => {
+                    if apply_call_link(store, &record)? {
+                        synced.call_links += 1;
                     }
                 }
                 Some(storage_record::Record::Account(record)) => {
@@ -282,6 +289,21 @@ fn join_name(given: &str, family: &str) -> Option<String> {
     let name = format!("{} {}", given.trim(), family.trim());
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// A call link made on another device, or deleted there, like
+/// Signal-Desktop's `mergeCallLinkRecord`.
+fn apply_call_link(store: &Store, record: &proto::CallLinkRecord) -> Result<bool> {
+    if record.deleted_at_timestamp_ms != 0 {
+        let Some(room_id) = crate::call_links::room_id(&record.root_key) else {
+            return Ok(false);
+        };
+        return Ok(store.delete_call_link(&room_id)?);
+    }
+    let admin_key = Some(record.admin_passkey.as_slice()).filter(|key| !key.is_empty());
+    Ok(store
+        .remember_call_link(&record.root_key, admin_key, now_millis())?
+        .is_some())
 }
 
 fn apply_contact(store: &Store, contact: &proto::ContactRecord) -> Result<bool> {

@@ -204,12 +204,31 @@ public:
 		int64 callId,
 		const QString &ringerId,
 		const QString &event);
+	// The same for a call link's call; like Signal-Desktop, they never
+	// ring and count as incoming.
+	void recordCallLinkCall(
+		const QString &roomId,
+		int64 callId,
+		const QString &event);
 	// A group call's message from the calls library: its send_call_message
 	// or send_call_message_to_group event as it is.
 	void sendCallOpaque(const QCborMap &message);
 	// What a group's call needs: the members and, with `proof`, the token
 	// from the groups server. Comes as a group_call_auth call event.
 	void requestGroupCallAuth(const QString &conversationId, bool proof);
+	// What a call link's requests to the call server prove, or with
+	// `create` that we may make this one. Comes as a call_link_auth call
+	// event.
+	void requestCallLinkAuth(
+		const QString &roomId,
+		const QByteArray &rootKey,
+		bool create);
+	// Keeps a call link; `sync` tells our other devices of one we made.
+	void saveCallLink(const Data::CallLink &link, bool sync);
+	// Forgets a call link here.
+	void deleteCallLink(const QString &roomId);
+	// Every call link, as callLinksLoaded.
+	void loadCallLinks();
 	// Tells the group we joined or left its call, so their apps look.
 	void sendGroupCallUpdate(
 		const QString &conversationId,
@@ -238,10 +257,13 @@ public:
 	[[nodiscard]] rpl::producer<QString> groupCreated() const;
 	// What the network says about calls, for the calls library: the
 	// call_signal, call_signal_sent, ice_servers, call_opaque,
-	// group_call_auth and group_call_update events as they come.
+	// group_call_auth, call_link_auth and group_call_update events as
+	// they come.
 	[[nodiscard]] rpl::producer<QCborMap> callEvents() const;
 	[[nodiscard]] auto callsLoaded() const
 		-> rpl::producer<std::vector<Data::CallRecord>>;
+	[[nodiscard]] auto callLinksLoaded() const
+		-> rpl::producer<std::vector<Data::CallLink>>;
 	// Things the user asked for that didn't work, to show as toasts.
 	[[nodiscard]] rpl::producer<QString> errors() const;
 
@@ -281,6 +303,7 @@ private:
 	rpl::event_stream<QString> _groupCreated;
 	rpl::event_stream<QCborMap> _callEvents;
 	rpl::event_stream<std::vector<Data::CallRecord>> _callsLoaded;
+	rpl::event_stream<std::vector<Data::CallLink>> _callLinksLoaded;
 	rpl::event_stream<QString> _errors;
 
 };

@@ -116,17 +116,26 @@ void PickMenuItem(const QString &text) {
 		}
 		for (const auto action : menu->actions()) {
 			if (action->text() == text) {
-				// Menu callbacks are queued, so the menu has to stay alive.
+				// Menu callbacks are queued, so the menu has to stay alive
+				// until they ran; then it closes, as after a real click.
 				action->trigger();
+				crl::on_main(menu, [=] {
+					menu->hideMenu(true);
+				});
 				return;
 			}
 		}
 	}
 }
 
-void PressKey(const QString &name) {
+void PressKey(not_null<QWidget*> window, const QString &name) {
 	// An open menu takes the keys, like it grabs the keyboard for real.
+	// Offscreen, the focus stays in a menu after it closed, as the window
+	// isn't active again; then the window's own focus is the one.
 	auto target = QApplication::focusWidget();
+	if (!target || !target->window()->isVisible()) {
+		target = window->focusWidget();
+	}
 	for (const auto widget : QApplication::topLevelWidgets()) {
 		if (dynamic_cast<Ui::PopupMenu*>(widget) && widget->isVisible()) {
 			target = widget;
@@ -184,7 +193,7 @@ void Step(not_null<QWidget*> window, const QString &step) {
 			Click(other, QPoint(x, y));
 		}
 	} else if (step.startsWith(u"key:"_q)) {
-		PressKey(step.mid(4));
+		PressKey(window, step.mid(4));
 	} else if (step.startsWith(u"d:"_q)
 		|| step.startsWith(u"v:"_q)
 		|| step.startsWith(u"u:"_q)) {

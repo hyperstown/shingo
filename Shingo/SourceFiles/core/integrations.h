@@ -27,9 +27,15 @@ public:
 	QString angleBackendFilePath() override;
 	void touchCounterIncrement() override;
 	int touchCounterNow() override;
+	bool handleUrlClick(const QString &url, const QVariant &context) override;
+
+	// Links the app opens itself rather than the browser, like Signal's
+	// call links; the handler says whether it took the link.
+	void setUrlHandler(Fn<bool(const QString &url)> handler);
 
 private:
 	int _touchCounter = 0;
+	Fn<bool(const QString &url)> _urlHandler;
 
 };
 

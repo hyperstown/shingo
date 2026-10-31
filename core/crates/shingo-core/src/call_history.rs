@@ -240,13 +240,15 @@ fn sync_event(status: CallStatus) -> Option<call_event::Event> {
 
 /// Whether a call shows in its chat: incoming 1:1 calls once they're
 /// decided, like Telegram's call messages, group calls from the start.
+/// Call links have no chat; their calls show in the list of calls only.
 fn shows_message(mode: CallMode, direction: Direction, status: CallStatus) -> bool {
     match mode {
         CallMode::Direct => {
             !matches!(status, CallStatus::Deleted | CallStatus::Ringing)
                 && !(direction == Direction::Incoming && status == CallStatus::Pending)
         }
-        _ => status != CallStatus::Deleted,
+        CallMode::Group => status != CallStatus::Deleted,
+        CallMode::Adhoc => false,
     }
 }
 
@@ -553,10 +555,18 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection.prepare(
             "SELECT peer_id, timestamp, call_id, mode, kind, direction, status, duration
-             FROM calls WHERE message_id IS NOT NULL
+             FROM calls
+             WHERE message_id IS NOT NULL
+                OR (mode = ?2 AND status IN (?3, ?4))
              ORDER BY timestamp DESC LIMIT ?1",
         )?;
-        let rows = statement.query_map([limit], |row| {
+        // Like Signal's Calls tab, call link calls we saw or took part in.
+        let rows = statement.query_map(params![
+            limit,
+            column(CallMode::Adhoc),
+            column(CallStatus::GenericAdhocCall),
+            column(CallStatus::JoinedAdhoc),
+        ], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)? as u64,
@@ -842,6 +852,29 @@ mod tests {
         let removed = store.clear_call_history(5_000, None).unwrap();
         assert_eq!(removed, [(ringing.peer_id.clone(), message.id)]);
         assert!(store.message(message.id).unwrap().is_none());
+        assert!(store.recent_calls(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn call_link_calls_are_listed_without_a_chat() {
+        let store = Store::open_in_memory().unwrap();
+        let joined = CallEventDetails {
+            peer_id: "ab12".into(),
+            ringer: None,
+            mode: CallMode::Adhoc,
+            kind: CallType::Adhoc,
+            ..event(CallEvent::Accepted, Direction::Outgoing)
+        };
+        let update = store.apply_call_event(&joined).unwrap();
+        assert!(update.added.is_none());
+        assert_eq!(
+            update.sync.unwrap().event(),
+            call_event::Event::Accepted
+        );
+        let recent = store.recent_calls(10).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].call.status, CallStatus::JoinedAdhoc);
+        store.clear_call_history(i64::MAX as u64, None).unwrap();
         assert!(store.recent_calls(10).unwrap().is_empty());
     }
 

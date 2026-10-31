@@ -272,6 +272,7 @@ constexpr auto kTextStyles = std::array{
 	return Data::CallItem{
 		.callId = map[u"call_id"_q].toInteger(),
 		.group = (mode != u"direct"_q),
+		.adhoc = (mode == u"adhoc"_q),
 		.video = (map[u"kind"_q].toString() == u"video"_q),
 		.incoming = (map[u"direction"_q].toString() == u"incoming"_q),
 		.status = (status == u"missed"_q)
@@ -525,11 +526,27 @@ void Service::handleEvent(const QCborMap &event) {
 			}
 		}
 		_callsLoaded.fire(std::move(calls));
+	} else if (type == u"call_links"_q) {
+		auto links = std::vector<Data::CallLink>();
+		for (const auto &value : event[u"links"_q].toArray()) {
+			const auto map = value.toMap();
+			links.push_back({
+				.roomId = map[u"room_id"_q].toString(),
+				.rootKey = map[u"root_key"_q].toByteArray(),
+				.adminKey = map[u"admin_key"_q].toByteArray(),
+				.name = map[u"name"_q].toString(),
+				.restrictions = map[u"restrictions"_q].toString(),
+				.revoked = map[u"revoked"_q].toBool(),
+				.expiration = uint64(map[u"expiration"_q].toInteger()),
+			});
+		}
+		_callLinksLoaded.fire(std::move(links));
 	} else if (type == u"call_signal"_q
 		|| type == u"call_signal_sent"_q
 		|| type == u"ice_servers"_q
 		|| type == u"call_opaque"_q
 		|| type == u"group_call_auth"_q
+		|| type == u"call_link_auth"_q
 		|| type == u"group_call_update"_q) {
 		_callEvents.fire_copy(event);
 	} else if (type == u"conversation_cleared"_q) {
@@ -931,6 +948,22 @@ void Service::recordGroupCall(
 	});
 }
 
+void Service::recordCallLinkCall(
+		const QString &roomId,
+		int64 callId,
+		const QString &event) {
+	send(QCborMap{
+		{ u"type"_q, u"record_call"_q },
+		{ u"peer_id"_q, roomId },
+		{ u"call_id"_q, callId },
+		{ u"mode"_q, u"adhoc"_q },
+		{ u"kind"_q, u"adhoc"_q },
+		{ u"direction"_q, u"incoming"_q },
+		{ u"event"_q, event },
+		{ u"duration"_q, QCborValue(QCborValue::Null) },
+	});
+}
+
 void Service::sendCallOpaque(const QCborMap &message) {
 	const auto recipient = message[u"recipient"_q];
 	send(QCborMap{
@@ -954,6 +987,49 @@ void Service::requestGroupCallAuth(
 		{ u"conversation_id"_q, conversationId },
 		{ u"proof"_q, proof },
 	});
+}
+
+void Service::requestCallLinkAuth(
+		const QString &roomId,
+		const QByteArray &rootKey,
+		bool create) {
+	send(QCborMap{
+		{ u"type"_q, u"get_call_link_auth"_q },
+		{ u"room_id"_q, roomId },
+		{ u"root_key"_q, rootKey },
+		{ u"create"_q, create },
+	});
+}
+
+void Service::saveCallLink(const Data::CallLink &link, bool sync) {
+	send(QCborMap{
+		{ u"type"_q, u"save_call_link"_q },
+		{ u"link"_q, QCborMap{
+			{ u"room_id"_q, link.roomId },
+			{ u"root_key"_q, link.rootKey },
+			{ u"admin_key"_q, link.adminKey.isEmpty()
+				? QCborValue(QCborValue::Null)
+				: QCborValue(link.adminKey) },
+			{ u"name"_q, link.name },
+			{ u"restrictions"_q, link.restrictions },
+			{ u"revoked"_q, link.revoked },
+			{ u"expiration"_q, link.expiration
+				? QCborValue(qint64(link.expiration))
+				: QCborValue(QCborValue::Null) },
+		} },
+		{ u"sync"_q, sync },
+	});
+}
+
+void Service::deleteCallLink(const QString &roomId) {
+	send(QCborMap{
+		{ u"type"_q, u"delete_call_link"_q },
+		{ u"room_id"_q, roomId },
+	});
+}
+
+void Service::loadCallLinks() {
+	send(QCborMap{ { u"type"_q, u"load_call_links"_q } });
 }
 
 void Service::sendGroupCallUpdate(
@@ -1125,6 +1201,11 @@ rpl::producer<Data::ExportResult> Service::exportResults() const {
 
 rpl::producer<QString> Service::groupCreated() const {
 	return _groupCreated.events();
+}
+
+auto Service::callLinksLoaded() const
+-> rpl::producer<std::vector<Data::CallLink>> {
+	return _callLinksLoaded.events();
 }
 
 rpl::producer<QCborMap> Service::callEvents() const {

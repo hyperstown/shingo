@@ -20,6 +20,8 @@ use zkgroup::groups::{GroupMasterKey, GroupSecretParams, ProfileKeyCiphertext, U
 use zkgroup::profiles::{
     ExpiringProfileKeyCredential, ExpiringProfileKeyCredentialResponse, ProfileKey,
 };
+use zkgroup::call_links::{CallLinkAuthCredential, CallLinkAuthCredentialResponse};
+use zkgroup::generic_server_params::GenericServerPublicParams;
 use zkgroup::ServerPublicParams;
 
 use crate::account::Account;
@@ -32,6 +34,10 @@ use crate::store::{Store, StoreError};
 const SERVER_PUBLIC_PARAMS: &str = "AMhf5ywVwITZMsff/eCyudZx9JDmkkkbV6PInzG4p8x3VqVJSFiMvnvlEKWuRob/1eaIetR31IYeAbm0NdOuHH8Qi+Rexi1wLlpzIo1gstHWBfZzy1+qHRV5A4TqPp15YzBPm0WSggW6PbSn+F4lf57VCnHF7p8SvzAA2ZZJPYJURt8X7bbg+H3i+PEjH9DXItNEqs2sNcug37xZQDLm7X36nOoGPs54XsEGzPdEV+itQNGUFEjY6X9Uv+Acuks7NpyGvCoKxGwgKgE5XyJ+nNKlyHHOLb6N1NuHyBrZrgtY/JYJHRooo5CEqYKBqdFnmbTVGEkCvJKxLnjwKWf+fEPoWeQFj5ObDjcKMZf2Jm2Ae69x+ikU5gBXsRmoF94GXTLfN0/vLt98KDPnxwAQL9j5V1jGOY8jQl6MLxEs56cwXN0dqCnImzVH3TZT1cJ8SW1BRX6qIVxEzjsSGx3yxF3suAilPMqGRp4ffyopjMD1JXiKR2RwLKzizUe5e8XyGOy9fplzhw3jVzTRyUZTRSZKkMLWcQ/gv0E4aONNqs4P+NameAZYOD12qRkxosQQP5uux6B2nRyZ7sAV54DgFyLiRcq1FvwKw2EPQdk4HDoePrO/RNUbyNddnM/mMgj4FW65xCoT1LmjrIjsv/Ggdlx46ueczhMgtBunx1/w8k8V+l8LVZ8gAT6wkU5J+DPQalQguMg12Jzug3q4TbdHiGCmD9EunCwOmsLuLJkz6EcSYXtrlDEnAM+hicw7iergYLLlMXpfTdGxJCWJmP4zqUFeTTmsmhsjGBt7NiEB/9pFFEB3pSbf4iiUukw63Eo8Aqnf4iwob6X1QviCWuc8t0LUlT9vALgh/f2DPVOOmR0RW6bgRvc7DSF20V/omg+YBw==";
 
 const CREDENTIALS_ITEM: &str = "group_credentials";
+const CALL_LINK_CREDENTIALS_ITEM: &str = "call_link_credentials";
+/// Signal's production GenericServerPublicParams, from Signal-Desktop's
+/// config/production.json, for call links.
+const GENERIC_SERVER_PUBLIC_PARAMS: &str = "AeCO67P9mIv1yUHkdeZ9JF789GDbox61GvTqq3S4kYc1ADUWxWHQygU390tv1oRWt9WjkdZlU7mKkifF59ftjE+2ZlMmxns6I+ySiLpR8FEmfu+TGpVp3zYTjNV93obJJTyBCCsSHVETCyQRbKdCyb5TMa6LGrvcZaX0Q/VAavhuNA/m4kSiRMgSnYrUjGhVekdDnF+7xioo4wvFnxjIDh7uJQrYOWD6MloNGX7St5gbysTuQQ7i/HI38b9V8x8mKazuDSXxB//BKGZx/XHkK8cHX+QK1MPxYUVM1/CBI5oW";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// Credentials are requested for today and the next six days.
@@ -57,7 +63,15 @@ pub enum GroupError {
 
 type Result<T> = std::result::Result<T, GroupError>;
 
-fn server_public_params() -> &'static ServerPublicParams {
+pub(crate) fn generic_server_public_params() -> &'static GenericServerPublicParams {
+    static PARAMS: OnceLock<GenericServerPublicParams> = OnceLock::new();
+    PARAMS.get_or_init(|| {
+        let bytes = BASE64.decode(GENERIC_SERVER_PUBLIC_PARAMS).expect("valid base64");
+        GenericServerPublicParams::try_from(bytes.as_slice()).expect("valid generic server params")
+    })
+}
+
+pub(crate) fn server_public_params() -> &'static ServerPublicParams {
     static PARAMS: OnceLock<ServerPublicParams> = OnceLock::new();
     PARAMS.get_or_init(|| {
         let bytes = BASE64.decode(SERVER_PUBLIC_PARAMS).expect("valid base64");
@@ -182,8 +196,11 @@ struct ServerCredential {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CredentialsResponse {
     credentials: Vec<ServerCredential>,
+    #[serde(default)]
+    call_link_auth_credentials: Vec<ServerCredential>,
     pni: Option<String>,
 }
 
@@ -202,13 +219,53 @@ async fn auth_credential(
     account: &Account,
 ) -> Result<AuthCredentialWithPni> {
     let today = today();
-    let cached: Vec<StoredCredential> = store.item(CREDENTIALS_ITEM)?.unwrap_or_default();
-    if let Some(stored) = cached.iter().find(|stored| stored.redemption_time == today)
-        && let Ok(credential) = AuthCredentialWithPni::new(&stored.credential)
-    {
+    let cached = |store: &Store| -> Result<Option<AuthCredentialWithPni>> {
+        let cached: Vec<StoredCredential> = store.item(CREDENTIALS_ITEM)?.unwrap_or_default();
+        Ok(cached
+            .iter()
+            .find(|stored| stored.redemption_time == today)
+            .and_then(|stored| AuthCredentialWithPni::new(&stored.credential).ok()))
+    };
+    if let Some(credential) = cached(store)? {
         return Ok(credential);
     }
+    fetch_credentials(chat, store, account, today).await?;
+    cached(store)?.ok_or(GroupError::Server("no credential for today".into()))
+}
 
+/// Today's call link auth credential with its day, which comes with the
+/// group credentials; mirrors Signal-Desktop's
+/// `getCheckedCallLinkAuthCredentialsForToday`.
+pub async fn call_link_credential(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+) -> Result<(CallLinkAuthCredential, u64)> {
+    let today = today();
+    let cached = |store: &Store| -> Result<Option<CallLinkAuthCredential>> {
+        let cached: Vec<StoredCredential> =
+            store.item(CALL_LINK_CREDENTIALS_ITEM)?.unwrap_or_default();
+        Ok(cached
+            .iter()
+            .find(|stored| stored.redemption_time == today)
+            .and_then(|stored| zkgroup::deserialize(&stored.credential).ok()))
+    };
+    if let Some(credential) = cached(store)? {
+        return Ok((credential, today));
+    }
+    fetch_credentials(chat, store, account, today).await?;
+    let credential =
+        cached(store)?.ok_or(GroupError::Server("no call link credential for today".into()))?;
+    Ok((credential, today))
+}
+
+/// Fetches a week of group and call link credentials and keeps them.
+async fn fetch_credentials(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    today: u64,
+) -> Result<()> {
     let path = format!(
         "/v1/certificate/auth/group?redemptionStartSeconds={today}&redemptionEndSeconds={}\
          &v101=true&zkcCredential=true",
@@ -242,7 +299,6 @@ async fn auth_credential(
         .or_else(|| account.pni.as_deref().and_then(Pni::parse_from_service_id_string))
         .ok_or(GroupError::Malformed("PNI"))?;
     let mut stored = Vec::new();
-    let mut result = None;
     for credential in parsed.credentials {
         let Some(bytes) = crate::encoding::decode_base64(&credential.credential) else {
             continue;
@@ -256,16 +312,35 @@ async fn auth_credential(
                 zkgroup::Timestamp::from_epoch_seconds(credential.redemption_time),
             )
             .map_err(|_| GroupError::Malformed("credential"))?;
-        if credential.redemption_time == today {
-            result = Some(received.clone());
-        }
         stored.push(StoredCredential {
             redemption_time: credential.redemption_time,
             credential: zkgroup::serialize(&received),
         });
     }
     store.put_item(CREDENTIALS_ITEM, &stored)?;
-    result.ok_or(GroupError::Server("no credential for today".into()))
+
+    let mut call_links = Vec::new();
+    for credential in parsed.call_link_auth_credentials {
+        let Some(response) = crate::encoding::decode_base64(&credential.credential)
+            .and_then(|bytes| zkgroup::deserialize::<CallLinkAuthCredentialResponse>(&bytes).ok())
+        else {
+            continue;
+        };
+        let Ok(received) = response.receive(
+            aci,
+            zkgroup::Timestamp::from_epoch_seconds(credential.redemption_time),
+            generic_server_public_params(),
+        ) else {
+            log::warn!("a call link credential didn't verify");
+            continue;
+        };
+        call_links.push(StoredCredential {
+            redemption_time: credential.redemption_time,
+            credential: zkgroup::serialize(&received),
+        });
+    }
+    store.put_item(CALL_LINK_CREDENTIALS_ITEM, &call_links)?;
+    Ok(())
 }
 
 fn group_auth(

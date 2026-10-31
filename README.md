@@ -88,6 +88,11 @@ Early. Implemented so far:
   call window shows everyone in a grid, with their video or photo, who
   is muted and who speaks, and has the same camera, screen sharing and
   mute controls
+- Call links: Create Call Link in Calls makes one, shown like Telegram's
+  call link box with Copy and Share; anyone with the link can join, or
+  ask to join while "Approve new members" is on, and you let them in from
+  the call window. Clicking a signal.link/call link in a chat joins its
+  call, and links made on your phone show in Calls too
 - Call history like Telegram's: calls show in their chat as call
   messages (click one to call back), a bar over the chats while a call
   goes on, and Calls in the side menu lists them all. It syncs with your
@@ -140,7 +145,7 @@ Early. Implemented so far:
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the
 composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
-group invites, sealed sender for outgoing messages, call links, stories. The local database and attachments are not encrypted at
+group invites, sealed sender for outgoing messages, stories. The local database and attachments are not encrypted at
 rest yet.
 
 ## Building

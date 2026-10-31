@@ -160,6 +160,8 @@ struct CallItem {
 	};
 	int64 callId = 0;
 	bool group = false;
+	// A call link's call, which has no chat.
+	bool adhoc = false;
 	bool video = false;
 	bool incoming = false;
 	Status status = Status::Pending;
@@ -169,9 +171,29 @@ struct CallItem {
 
 // A call in the list of all calls.
 struct CallRecord {
+	// A chat, or a call link's room id.
 	QString peerId;
 	uint64 timestamp = 0;
 	CallItem call;
+};
+
+// A link to a call of its own, without a group, as Signal has them.
+struct CallLink {
+	// In hex.
+	QString roomId;
+	QByteArray rootKey;
+	// Makes us its admin; empty when we aren't.
+	QByteArray adminKey;
+	QString name;
+	// "none", "admin_approval", or empty until the call server is asked.
+	QString restrictions;
+	bool revoked = false;
+	// When the call server drops it, 0 if we don't know.
+	uint64 expiration = 0;
+
+	friend inline bool operator==(
+		const CallLink &,
+		const CallLink &) = default;
 };
 
 struct Message {

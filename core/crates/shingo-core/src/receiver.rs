@@ -455,6 +455,24 @@ impl Receiver {
                     Some(sync_message::Content::CallLogEvent(event)) => {
                         events.extend(self.handle_call_log_event(event)?);
                     }
+                    // Like Signal-Desktop's onCallLinkUpdateSync; what the
+                    // link is called the UI asks the call server.
+                    Some(sync_message::Content::CallLinkUpdate(update)) => {
+                        if let Some(root_key) = &update.root_key
+                            && self
+                                .store
+                                .remember_call_link(
+                                    root_key,
+                                    update.admin_passkey.as_deref(),
+                                    now_millis(),
+                                )?
+                                .is_some()
+                        {
+                            events.push(Event::CallLinks {
+                                links: self.store.call_links()?,
+                            });
+                        }
+                    }
                     Some(sync_message::Content::Contacts(contacts)) => {
                         // Downloaded by the contacts worker, off this thread.
                         if let Some(blob) = &contacts.blob {

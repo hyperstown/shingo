@@ -8,6 +8,7 @@
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "styles/palette.h"
 #include "styles/style_calls.h"
@@ -56,7 +57,7 @@ GroupPanel::GroupPanel(
 , _media(media)
 , _title(Ui::CreateChild<Ui::FlatLabel>(
 	body().get(),
-	_session->name(call->conversationId()),
+	title(),
 	st::groupCallTitleLabel))
 , _status(Ui::CreateChild<Ui::FlatLabel>(
 	body().get(),
@@ -78,8 +79,19 @@ GroupPanel::GroupPanel(
 	body().get(),
 	st::callMicrophoneMute,
 	&st::callMicrophoneUnmute))
+, _pendingName(Ui::CreateChild<Ui::FlatLabel>(
+	body().get(),
+	st::groupCallPendingLabel))
+, _approve(Ui::CreateChild<Ui::RoundButton>(
+	body().get(),
+	rpl::single(u"Let in"_q),
+	st::groupCallPendingApprove))
+, _deny(Ui::CreateChild<Ui::RoundButton>(
+	body().get(),
+	rpl::single(u"Deny"_q),
+	st::groupCallPendingDeny))
 , _durationTimer([=] { updateStatus(); }) {
-	setTitle(_session->name(call->conversationId()));
+	setTitle(title());
 	setTitleStyle(st::callTitle);
 	setMinimumSize(QSize(st::callWidthMin, st::callHeightMin));
 	resize(st::callWidth, st::callHeight);
@@ -93,9 +105,13 @@ GroupPanel::GroupPanel(
 	) | rpl::on_next([=] {
 		updateControlsGeometry();
 	}, lifetime());
-	_session->conversationsChanged(
+	rpl::merge(
+		_session->conversationsChanged(),
+		_call->callLinkChanges(),
+		_call->pendingChanges()
 	) | rpl::on_next([=] {
-		_title->setText(_session->name(_call->conversationId()));
+		_title->setText(title());
+		setTitle(title());
 		updateStatus();
 		body()->update();
 	}, lifetime());
@@ -104,6 +120,31 @@ GroupPanel::GroupPanel(
 }
 
 GroupPanel::~GroupPanel() = default;
+
+QString GroupPanel::title() const {
+	const auto link = _call->callLink();
+	return link
+		? CallLinkTitle(*link)
+		: _session->name(_call->conversationId());
+}
+
+QString GroupPanel::pendingId() const {
+	const auto &pending = _call->pending();
+	return (pending.empty()
+		|| _call->state() == GroupCall::State::Ringing
+		|| _call->state() == GroupCall::State::Ended)
+		? QString()
+		: pending.front();
+}
+
+QRect GroupPanel::pendingRect() const {
+	const auto skip = st::groupCallTileSkip;
+	return QRect(
+		skip,
+		st::groupCallHeaderHeight,
+		body()->width() - 2 * skip,
+		st::groupCallPendingHeight);
+}
 
 void GroupPanel::initControls() {
 	_decline->setText(rpl::single(u"Decline"_q));
@@ -126,6 +167,16 @@ void GroupPanel::initControls() {
 	_screen->setText(rpl::single(u"Screen"_q));
 	_screen->setClickedCallback([=] {
 		_call->setScreen(!_call->screen());
+	});
+	_approve->setClickedCallback([=] {
+		if (const auto id = pendingId(); !id.isEmpty()) {
+			_call->approve(id, true);
+		}
+	});
+	_deny->setClickedCallback([=] {
+		if (const auto id = pendingId(); !id.isEmpty()) {
+			_call->approve(id, false);
+		}
 	});
 
 	_call->mutedValue(
@@ -214,8 +265,17 @@ QString GroupPanel::statusText() const {
 			_session->name(_call->ringerId()));
 	case State::Connecting: return u"Connecting…"_q;
 	case State::Joining: return u"Joining…"_q;
+	case State::Pending: return u"Waiting to be let in…"_q;
 	case State::Reconnecting: return u"Reconnecting…"_q;
-	case State::Ended: return u"You left the call"_q;
+	case State::Ended: switch (_call->endReason) {
+		case GroupCall::EndReason::Denied:
+			return u"You weren't let into the call"_q;
+		case GroupCall::EndReason::Removed:
+			return u"You were removed from the call"_q;
+		case GroupCall::EndReason::Left:
+			return u"You left the call"_q;
+		}
+		break;
 	case State::Joined: {
 		const auto count = int(_call->participants().size()) + 1;
 		return u"%1 · %2"_q.arg(
@@ -276,6 +336,41 @@ void GroupPanel::updateControlsGeometry() {
 		(size.width() - _status->width()) / 2,
 		st::groupCallSubtitleTop);
 
+	const auto pending = !pendingId().isEmpty();
+	for (const auto widget : std::initializer_list<not_null<QWidget*>>{
+			_pendingName,
+			_approve,
+			_deny }) {
+		widget->setVisible(pending);
+	}
+	auto tilesTop = st::groupCallHeaderHeight;
+	if (pending) {
+		const auto rect = pendingRect();
+		const auto &padding = st::groupCallPendingPadding;
+		const auto skip = st::groupCallPendingSkip;
+		auto right = rect.x() + rect.width() - padding.right();
+		for (const auto button : { _approve, _deny }) {
+			right -= button->width();
+			button->moveToLeft(
+				right,
+				rect.y() + (rect.height() - button->height()) / 2);
+			right -= skip;
+		}
+		const auto nameLeft = rect.x()
+			+ padding.left()
+			+ st::groupCallPendingPhotoSize
+			+ skip;
+		_pendingName->setText(u"%1 wants to join"_q.arg(
+			_session->name(pendingId())));
+		_pendingName->resizeToWidth(std::max(
+			std::min(right - nameLeft, _pendingName->textMaxWidth()),
+			1));
+		_pendingName->moveToLeft(
+			nameLeft,
+			rect.y() + (rect.height() - _pendingName->height()) / 2);
+		tilesTop += rect.height() + st::groupCallTileSkip;
+	}
+
 	_buttonsTop = size.height() - st::callBottomControlsHeight;
 	auto buttons = std::vector<not_null<Button*>>();
 	for (const auto button : {
@@ -301,9 +396,9 @@ void GroupPanel::updateControlsGeometry() {
 		const auto skip = st::groupCallTileSkip;
 		const auto area = QRect(
 			skip,
-			st::groupCallHeaderHeight,
+			tilesTop,
 			size.width() - 2 * skip,
-			_buttonsTop - st::groupCallHeaderHeight - skip);
+			_buttonsTop - tilesTop - skip);
 		const auto columns = int(std::ceil(std::sqrt(double(count))));
 		const auto rows = (count + columns - 1) / columns;
 		const auto width = (area.width() - (columns - 1) * skip) / columns;
@@ -337,6 +432,30 @@ void GroupPanel::paint(Painter &p, QRect clip) {
 			paintTile(p, tile);
 		}
 	}
+	if (!pendingId().isEmpty() && pendingRect().intersects(clip)) {
+		paintPending(p);
+	}
+}
+
+void GroupPanel::paintPending(Painter &p) {
+	const auto rect = pendingRect();
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::groupCallMembersBg);
+	const auto radius = st::groupCallPendingRadius;
+	p.drawRoundedRect(rect, radius, radius);
+	const auto id = pendingId();
+	const auto size = st::groupCallPendingPhotoSize;
+	Ui::PaintUserpic(
+		p,
+		QRect(
+			rect.x() + st::groupCallPendingPadding.left(),
+			rect.y() + (rect.height() - size) / 2,
+			size,
+			size),
+		_session->userpic(id, size),
+		id,
+		_session->name(id));
 }
 
 void GroupPanel::paintRinging(Painter &p) {

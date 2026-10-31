@@ -34,20 +34,15 @@ constexpr auto kSpeakingLevel = 4915;
 constexpr auto kTileVideoWidth = 640;
 constexpr auto kTileVideoHeight = 480;
 
-[[nodiscard]] QString SfuUrl() {
-	return u"https://sfu.voip.signal.org/"_q;
-}
-
+// A call link's call goes by "link:" and its room id in hex.
 [[nodiscard]] QByteArray GroupIdOf(const QString &conversationId) {
-	return QByteArray::fromBase64(conversationId.mid(6).toLatin1());
+	return conversationId.startsWith(u"link:"_q)
+		? QByteArray::fromHex(conversationId.mid(5).toLatin1())
+		: QByteArray::fromBase64(conversationId.mid(6).toLatin1());
 }
 
 [[nodiscard]] QString ConversationIdOf(const QByteArray &groupId) {
 	return u"group:"_q + QString::fromLatin1(groupId.toBase64());
-}
-
-[[nodiscard]] QString AciOf(const QByteArray &uuid) {
-	return QUuid::fromRfc4122(uuid).toString(QUuid::WithoutBraces);
 }
 
 } // namespace
@@ -156,7 +151,10 @@ void Instance::fakeGroupRing(const QString &conversationId) {
 	_groupPanel->showAndActivate();
 }
 
-void Instance::createGroupCall(const QString &conversationId, bool video) {
+void Instance::createGroupCall(
+		const QString &conversationId,
+		bool video,
+		std::optional<Data::CallLink> link) {
 	_groupCall = std::make_unique<GroupCall>(conversationId, GroupCall::Actions{
 		.join = [=] { acceptGroupRing(); },
 		.leave = [=] { leaveGroupCall(); },
@@ -194,9 +192,23 @@ void Instance::createGroupCall(const QString &conversationId, bool video) {
 				});
 			}
 		},
+		.approve = [=](QString aci, bool approved) {
+			if (const auto clientId = _groupCall->clientId()) {
+				send(QCborMap{
+					{ u"type"_q, approved
+						? u"approve_user"_q
+						: u"deny_user"_q },
+					{ u"client_id"_q, clientId },
+					{ u"user_id"_q, QUuid(aci).toRfc4122() },
+				});
+			}
+		},
 	});
 	_media = std::make_unique<Media>(_calls);
 	const auto raw = _groupCall.get();
+	if (link) {
+		raw->setCallLink(std::move(*link));
+	}
 	if (video) {
 		raw->setCamera(true);
 	}
@@ -217,7 +229,7 @@ void Instance::connectGroupCall() {
 	send(QCborMap{
 		{ u"type"_q, u"create_group_call"_q },
 		{ u"group_id"_q, GroupIdOf(_groupCall->conversationId()) },
-		{ u"sfu_url"_q, SfuUrl() },
+		{ u"sfu_url"_q, CallServerUrl() },
 	});
 }
 
@@ -227,7 +239,8 @@ bool Instance::handleGroupEvent(const QString &type, const QCborMap &event) {
 		&& _groupCall->clientId()
 		&& (_groupCall->clientId() == clientId);
 	if (type == u"send_call_message"_q
-		|| type == u"send_call_message_to_group"_q) {
+		|| type == u"send_call_message_to_group"_q
+		|| type == u"send_call_message_to_adhoc_group"_q) {
 		_session->service()->sendCallOpaque(event);
 	} else if (type == u"group_call_created"_q) {
 		const auto groupId = event[u"group_id"_q].toByteArray();
@@ -289,8 +302,10 @@ bool Instance::handleGroupEvent(const QString &type, const QCborMap &event) {
 			return true;
 		}
 		const auto state = event[u"state"_q].toString();
-		if (state == u"joining"_q || state == u"pending"_q) {
+		if (state == u"joining"_q) {
 			_groupCall->setState(GroupCall::State::Joining);
+		} else if (state == u"pending"_q) {
+			_groupCall->setState(GroupCall::State::Pending);
 		} else if (state == u"joined"_q) {
 			_groupCall->setOurDemuxId(
 				uint32(event[u"demux_id"_q].toInteger()));
@@ -334,6 +349,13 @@ bool Instance::handleGroupEvent(const QString &type, const QCborMap &event) {
 		}
 	} else if (type == u"group_call_ended"_q) {
 		if (ours) {
+			using Reason = GroupCall::EndReason;
+			const auto reason = event[u"reason"_q].toString();
+			if (reason == u"DeniedRequestToJoinCall"_q) {
+				_groupCall->endReason = Reason::Denied;
+			} else if (reason == u"RemovedFromCall"_q) {
+				_groupCall->endReason = Reason::Removed;
+			}
 			groupCallEnded();
 		}
 	} else if (type == u"group_ring"_q) {
@@ -405,7 +427,7 @@ bool Instance::handleGroupCoreEvent(
 			send(QCborMap{
 				{ u"type"_q, u"peek_group_call"_q },
 				{ u"request_id"_q, requestId },
-				{ u"sfu_url"_q, SfuUrl() },
+				{ u"sfu_url"_q, CallServerUrl() },
 				{ u"proof"_q, proof },
 				{ u"members"_q, members },
 			});
@@ -419,6 +441,10 @@ bool Instance::handleGroupCoreEvent(
 }
 
 void Instance::applyPeek(const QString &conversationId, const QCborMap &info) {
+	if (conversationId.startsWith(u"link:"_q)) {
+		applyLinkPeek(info);
+		return;
+	}
 	auto peek = Peek{
 		.count = int(info[u"devices"_q].toArray().size()),
 		.eraId = info[u"era_id"_q].toString(),
@@ -470,6 +496,9 @@ void Instance::groupJoined() {
 		|| call->state() != GroupCall::State::Joined
 		|| call->eraId().isEmpty()
 		|| call->updateSent) {
+		return;
+	} else if (call->callLink()) {
+		callLinkJoined();
 		return;
 	}
 	// Once per call, when both our join and its era are known.
@@ -586,7 +615,7 @@ void Instance::groupCallEnded() {
 	if (!call || call->state() == GroupCall::State::Ended) {
 		return;
 	}
-	if (call->updateSent) {
+	if (call->updateSent && !call->callLink()) {
 		// Signal-Desktop tells the group again on leaving.
 		_session->service()->sendGroupCallUpdate(
 			call->conversationId(),

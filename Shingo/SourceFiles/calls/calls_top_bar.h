@@ -40,6 +40,9 @@ private:
 	struct Source {
 		QString peerId;
 		bool group = false;
+		// A call link's call has no chat to name it: empty for others.
+		Fn<QString()> title;
+		rpl::producer<> titleChanges;
 		Fn<bool()> muted;
 		rpl::producer<bool> mutedValue;
 		Fn<void(bool)> setMuted;

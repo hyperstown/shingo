@@ -44,6 +44,7 @@ public:
 	~SessionWidget();
 
 	[[nodiscard]] not_null<Data::Session*> session() const;
+	[[nodiscard]] not_null<Calls::Instance*> calls() const;
 	[[nodiscard]] rpl::producer<> mainMenuRequests() const;
 	[[nodiscard]] rpl::producer<int> unreadCountValue() const;
 	void showConversation(const QString &id);

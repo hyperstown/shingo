@@ -6,6 +6,7 @@ mod account;
 mod attachments;
 mod backup_import;
 mod call_history;
+mod call_links;
 mod calls;
 mod connection;
 mod contacts;
@@ -127,6 +128,28 @@ pub enum Command {
         conversation_id: String,
         era_id: Option<String>,
     },
+    /// What a call link's requests to the call server prove, answered
+    /// with `call_link_auth`: that we may use call links or, if `create`,
+    /// that we may make this one.
+    GetCallLinkAuth {
+        room_id: String,
+        root_key: ByteBuf,
+        #[serde(default)]
+        create: bool,
+    },
+    /// Keeps a call link with what the call server says of it; `sync`
+    /// tells our other devices about one we made.
+    SaveCallLink {
+        link: call_links::CallLink,
+        #[serde(default)]
+        sync: bool,
+    },
+    /// Forgets a call link here; the call server's is the UI's to delete.
+    DeleteCallLink {
+        room_id: String,
+    },
+    /// Answered with `call_links`.
+    LoadCallLinks,
     /// The newest calls, answered with `calls`.
     LoadCalls,
     /// Deletes every call from the history, on our other devices too.
@@ -404,6 +427,19 @@ pub enum Event {
     },
     Calls {
         calls: Vec<call_history::CallRecord>,
+    },
+    /// See `GetCallLinkAuth`; `presentation` is missing when it couldn't
+    /// be had. Creating a link takes its `public_params` too.
+    CallLinkAuth {
+        room_id: String,
+        create: bool,
+        presentation: Option<ByteBuf>,
+        public_params: Option<ByteBuf>,
+        endorsement_key: ByteBuf,
+    },
+    /// Every call link, newest first.
+    CallLinks {
+        links: Vec<call_links::CallLink>,
     },
     /// The relays for a call; empty if they couldn't be fetched, then the
     /// call can still go directly.
@@ -1162,7 +1198,13 @@ impl Shared {
                 continue;
             };
             match storage::sync(&chat, &self.store, &account).await {
-                Ok(synced) if synced.contacts + synced.groups > 0 || synced.read_receipts.is_some() => {
+                Ok(synced) => {
+                    if synced.call_links > 0 {
+                        self.push_call_links();
+                    }
+                    if synced.contacts + synced.groups == 0 && synced.read_receipts.is_none() {
+                        continue;
+                    }
                     log::info!(
                         "storage service: {} contacts, {} groups, read receipts {:?}",
                         synced.contacts,
@@ -1179,7 +1221,6 @@ impl Shared {
                     self.wanted.groups.notify_one();
                     self.wanted.profiles.notify_one();
                 }
-                Ok(_) => {}
                 Err(error) => log::warn!("storage service sync failed: {error}"),
             }
         }
@@ -2541,6 +2582,85 @@ impl Shared {
         }
     }
 
+    fn push_call_links(&self) {
+        self.push_result(self.store.call_links(), |links| Event::CallLinks { links });
+    }
+
+    /// Mirrors Signal-Desktop's `getCallLinkAuthCredentialPresentation`
+    /// and, for creating, the credential request of `createCallLink`.
+    async fn call_link_auth(self: Arc<Self>, room_id: String, root_key: Vec<u8>, create: bool) {
+        let mut presentation = None;
+        let mut public_params = None;
+        let account = self.account();
+        let aci = account
+            .as_ref()
+            .and_then(|account| Aci::parse_from_service_id_string(&account.aci));
+        if let (Some(account), Some(aci), Some(chat)) = (account, aci, self.chat.read().await.clone()) {
+            if create {
+                match hex::decode(&room_id) {
+                    Ok(room) => {
+                        match call_links::create_presentation(&chat, aci, &room, &root_key)
+                            .await
+                        {
+                            Ok((proof, params)) => {
+                                presentation = Some(ByteBuf::from(proof));
+                                public_params = Some(ByteBuf::from(params));
+                            }
+                            Err(error) => log::warn!("can't create a call link: {error}"),
+                        }
+                    }
+                    Err(_) => log::warn!("malformed call link room id"),
+                }
+            } else {
+                match groups::call_link_credential(&chat, &self.store, &account).await {
+                    Ok((credential, redemption_time)) => {
+                        presentation = Some(ByteBuf::from(call_links::auth_presentation(
+                            &credential,
+                            redemption_time,
+                            aci,
+                            &root_key,
+                        )));
+                    }
+                    Err(error) => log::warn!("no call link credential: {error}"),
+                }
+            }
+        }
+        self.queue.push(Event::CallLinkAuth {
+            room_id,
+            create,
+            presentation,
+            public_params,
+            endorsement_key: ByteBuf::from(call_links::endorsement_public_key()),
+        });
+    }
+
+    async fn save_call_link(self: Arc<Self>, link: call_links::CallLink, sync: bool) {
+        if let Err(error) = self.store.save_call_link(&link, now_millis()) {
+            log::error!("database error: {error}");
+            return;
+        }
+        self.push_call_links();
+        if !sync {
+            return;
+        }
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        if let Err(error) = outgoing
+            .send_call_link_sync(
+                &chat,
+                link.root_key.into_vec(),
+                link.admin_key.map(ByteBuf::into_vec),
+            )
+            .await
+        {
+            log::warn!("failed to tell our other devices about a call link: {error}");
+        }
+    }
+
     async fn clear_call_history(self: Arc<Self>) {
         let before = now_millis();
         let removed = match self.store.clear_call_history(before, None) {
@@ -3083,12 +3203,16 @@ impl Core {
                 ringer,
             } => {
                 let local_aci = self.shared.store.local_aci();
-                let details = call_history::CallEventDetails {
-                    call_id,
-                    ringer: Some(ringer.unwrap_or_else(|| match direction {
+                // Call links' calls don't ring, so nobody rang.
+                let ringer = ringer.or_else(|| {
+                    (mode != call_history::CallMode::Adhoc).then(|| match direction {
                         call_history::Direction::Incoming => peer_id.clone(),
                         call_history::Direction::Outgoing => local_aci,
-                    })),
+                    })
+                });
+                let details = call_history::CallEventDetails {
+                    call_id,
+                    ringer,
                     peer_id,
                     mode,
                     kind,
@@ -3128,6 +3252,34 @@ impl Core {
                         .clone()
                         .send_group_call_update(conversation_id, era_id),
                 );
+            }
+            Command::GetCallLinkAuth {
+                room_id,
+                root_key,
+                create,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .call_link_auth(room_id, root_key.into_vec(), create),
+                );
+            }
+            Command::SaveCallLink { link, sync } => {
+                self.runtime
+                    .spawn(self.shared.clone().save_call_link(link, sync));
+            }
+            Command::DeleteCallLink { room_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    if let Err(error) = shared.store.delete_call_link(&room_id) {
+                        log::error!("database error: {error}");
+                    }
+                    shared.push_call_links();
+                });
+            }
+            Command::LoadCallLinks => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || shared.push_call_links());
             }
             Command::LoadCalls => {
                 let shared = self.shared.clone();

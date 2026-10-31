@@ -1,7 +1,21 @@
 // This file is part of Shingo, a native Signal client.
 #include "calls/calls_group_call.h"
 
+#include <QtCore/QUuid>
+
 namespace Calls {
+
+QString CallServerUrl() {
+	return u"https://sfu.voip.signal.org/"_q;
+}
+
+QString AciOf(const QByteArray &uuid) {
+	return QUuid::fromRfc4122(uuid).toString(QUuid::WithoutBraces);
+}
+
+QString CallLinkTitle(const Data::CallLink &link) {
+	return link.name.isEmpty() ? u"Signal call"_q : link.name;
+}
 
 GroupCall::GroupCall(QString conversationId, Actions actions)
 : _conversationId(std::move(conversationId))
@@ -152,6 +166,41 @@ const QString &GroupCall::eraId() const {
 
 void GroupCall::setEraId(QString eraId) {
 	_eraId = std::move(eraId);
+}
+
+const Data::CallLink *GroupCall::callLink() const {
+	return _callLink ? &*_callLink : nullptr;
+}
+
+rpl::producer<> GroupCall::callLinkChanges() const {
+	return _callLinkChanges.events();
+}
+
+void GroupCall::setCallLink(Data::CallLink link) {
+	_callLink = std::move(link);
+	_callLinkChanges.fire({});
+}
+
+const std::vector<QString> &GroupCall::pending() const {
+	return _pending;
+}
+
+rpl::producer<> GroupCall::pendingChanges() const {
+	return _pendingChanges.events();
+}
+
+void GroupCall::setPending(std::vector<QString> pending) {
+	if (_pending != pending) {
+		_pending = std::move(pending);
+		_pendingChanges.fire({});
+	}
+}
+
+void GroupCall::approve(const QString &aci, bool approved) {
+	_actions.approve(aci, approved);
+	auto pending = _pending;
+	pending.erase(ranges::remove(pending, aci), end(pending));
+	setPending(std::move(pending));
 }
 
 rpl::lifetime &GroupCall::lifetime() {

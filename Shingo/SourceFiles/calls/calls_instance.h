@@ -2,6 +2,7 @@
 #pragma once
 
 #include "base/weak_ptr.h"
+#include "data/data_types.h"
 
 class QCborMap;
 class QMediaPlayer;
@@ -47,6 +48,35 @@ public:
 	// The group whose peek changed.
 	[[nodiscard]] rpl::producer<QString> peekUpdates() const;
 
+	// Call links, in calls_instance_link.cpp.
+	struct LinkResult {
+		// The call server's answer: 200 when it worked.
+		int status = 0;
+		Data::CallLink link;
+	};
+	[[nodiscard]] static bool IsCallLinkUrl(const QString &url);
+	// The link a signal.link/call URL is for, its keys without a state.
+	[[nodiscard]] static std::optional<Data::CallLink> ParseCallLink(
+		const QString &url);
+	[[nodiscard]] static QString CallLinkUrl(const Data::CallLink &link);
+	[[nodiscard]] const std::vector<Data::CallLink> &callLinks() const;
+	[[nodiscard]] rpl::producer<> callLinksChanges() const;
+	[[nodiscard]] const Data::CallLink *callLink(const QString &roomId) const;
+	// Makes a link we're the admin of, which our other devices learn of.
+	void createCallLink(Fn<void(LinkResult)> done);
+	// What the call server has of a link now; kept if it's one of ours.
+	void readCallLink(const Data::CallLink &link, Fn<void(LinkResult)> done);
+	// Renames a link of ours or changes whether joining takes approval.
+	void updateCallLink(
+		const Data::CallLink &link,
+		std::optional<QString> name,
+		std::optional<bool> approval,
+		Fn<void(LinkResult)> done);
+	// Forgets a link and, if we're its admin, deletes it on the server.
+	void deleteCallLink(const Data::CallLink &link, Fn<void(bool)> done);
+	// Joins a link's call, or shows the call there already is.
+	void joinCallLink(const Data::CallLink &link);
+
 private:
 	static void Wake(void *context);
 
@@ -84,7 +114,10 @@ private:
 		bool peek = false;
 	};
 	void startGroupCall(const QString &conversationId, bool video);
-	void createGroupCall(const QString &conversationId, bool video);
+	void createGroupCall(
+		const QString &conversationId,
+		bool video,
+		std::optional<Data::CallLink> link = std::nullopt);
 	void connectGroupCall();
 	[[nodiscard]] bool handleGroupEvent(
 		const QString &type,
@@ -105,6 +138,39 @@ private:
 		int64 callId,
 		const QString &ringerId,
 		const QString &event);
+	// Call links, in calls_instance_link.cpp.
+	struct LinkAuth {
+		QByteArray presentation;
+		QByteArray publicParams;
+		QByteArray endorsementKey;
+	};
+	void callLinkAuth(
+		const Data::CallLink &link,
+		bool create,
+		Fn<void(LinkAuth)> done);
+	void callLinkRequest(
+		QCborMap command,
+		Fn<void(int status, QCborMap state)> done);
+	[[nodiscard]] bool handleLinkEvent(
+		const QString &type,
+		const QCborMap &event);
+	[[nodiscard]] bool handleLinkCoreEvent(
+		const QString &type,
+		const QCborMap &event);
+	void applyCallLinks(std::vector<Data::CallLink> links);
+	// The link as the call server has it now; kept if it's ours.
+	[[nodiscard]] Data::CallLink applyCallLinkState(
+		Data::CallLink link,
+		const QCborMap &state);
+	// Saves what changed of a link in our list, keeping our admin key.
+	void keepCallLink(const Data::CallLink &link);
+	void applyLinkPeek(const QCborMap &info);
+	void callLinkJoined();
+	void recordCallLinkCall(
+		const QString &roomId,
+		int64 callId,
+		const QString &event);
+
 	// SHINGO_FAKE_CALL_PEER=group: a group's call without a call server.
 	void fakeGroupJoin();
 	void fakeGroupRing(const QString &conversationId);
@@ -135,6 +201,19 @@ private:
 	rpl::event_stream<QString> _peekUpdates;
 	// The group calls already in the history, so peeks add them once.
 	base::flat_set<std::pair<QString, int64>> _recordedGroupCalls;
+
+	std::vector<Data::CallLink> _callLinks;
+	rpl::event_stream<> _callLinksChanges;
+	// Who waits for a call link auth, by room id and whether to create.
+	base::flat_map<
+		std::pair<QString, bool>,
+		std::vector<Fn<void(LinkAuth)>>> _linkAuthRequests;
+	base::flat_map<uint32, Fn<void(int, QCborMap)>> _linkRequests;
+	uint32 _linkRequestId = 0;
+	// Links our other devices made, read from the call server once.
+	base::flat_set<QString> _linksRead;
+	// What went to the history of call links' calls: room, call, event.
+	base::flat_set<std::tuple<QString, int64, QString>> _recordedLinkCalls;
 	rpl::lifetime _lifetime;
 
 };
