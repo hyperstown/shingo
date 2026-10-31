@@ -75,6 +75,10 @@ Media::Media(not_null<ShingoCalls*> calls)
 
 Media::~Media() = default;
 
+rpl::producer<QString> Media::cameraFailures() const {
+	return _cameraFailures.events();
+}
+
 void Media::setCamera(bool enabled) {
 	if (!enabled) {
 		_cameraSession.setCamera(nullptr);
@@ -83,13 +87,35 @@ void Media::setCamera(bool enabled) {
 	} else if (_camera) {
 		return;
 	}
+	// Reported after the caller is done turning the camera on.
+	const auto fail = [=](QString text) {
+		crl::on_main(this, [=] {
+			_cameraFailures.fire_copy(text);
+		});
+	};
 	const auto device = QMediaDevices::defaultVideoInput();
 	if (device.isNull()) {
 		qWarning() << "Calls: no camera";
+		fail(u"No camera could be found. Please make sure that your "
+			"camera is connected to the computer."_q);
 		return;
 	}
 	setScreen(false);
 	_camera = std::make_unique<QCamera>(device);
+	QObject::connect(
+		_camera.get(),
+		&QCamera::errorOccurred,
+		[=](QCamera::Error, const QString &error) {
+			qWarning() << "Calls: camera failed:" << error;
+			crl::on_main(this, [=] {
+				if (_camera) {
+					setCamera(false);
+					_cameraFailures.fire(u"Couldn't enable camera. Another "
+						"app may be already using the camera. Try closing "
+						"other apps first."_q);
+				}
+			});
+		});
 	if (const auto format = ChooseFormat(device); !format.isNull()) {
 		_camera->setCameraFormat(format);
 	}

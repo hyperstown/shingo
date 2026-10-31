@@ -2515,9 +2515,11 @@ impl Shared {
     /// `fetchMembershipProof`.
     async fn group_call_auth(self: Arc<Self>, conversation_id: String, with_proof: bool) {
         let Ok(Some(group)) = self.store.group(&conversation_id) else {
+            log::warn!("group call auth for an unknown group");
             return;
         };
         let Some(secret) = groups::secret_params(&group.master_key) else {
+            log::warn!("group call auth for a group without a master key");
             return;
         };
         let members = group
@@ -2534,10 +2536,19 @@ impl Shared {
             .collect();
         let proof = if with_proof {
             async {
-                let account = self.account()?;
-                let chat = self.chat.read().await.clone()?;
+                let Some(account) = self.account() else {
+                    log::warn!("no group call token without an account");
+                    return None;
+                };
+                let Some(chat) = self.chat.read().await.clone() else {
+                    log::warn!("no group call token while offline");
+                    return None;
+                };
                 match groups::call_token(&chat, &self.store, &account, &secret).await {
-                    Ok(token) => Some(ByteBuf::from(token.into_bytes())),
+                    Ok(token) => {
+                        log::info!("got a group call token");
+                        Some(ByteBuf::from(token.into_bytes()))
+                    }
                     Err(error) => {
                         log::warn!("failed to get a group call token: {error}");
                         None

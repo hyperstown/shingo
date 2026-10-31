@@ -82,6 +82,14 @@ fn send(agent: &ureq::Agent, request: http::Request) -> Option<http::Response> {
         headers,
         body,
     } = request;
+    // Without the query or headers, which may carry secrets.
+    let path = url.split('?').next().unwrap_or_default().to_owned();
+    let verb = match method {
+        http::Method::Get => "GET",
+        http::Method::Put => "PUT",
+        http::Method::Post => "POST",
+        http::Method::Delete => "DELETE",
+    };
     let mut builder = match method {
         http::Method::Get => agent.get(&url).force_send_body(),
         http::Method::Delete => agent.delete(&url).force_send_body(),
@@ -98,14 +106,19 @@ fn send(agent: &ureq::Agent, request: http::Request) -> Option<http::Response> {
     match result {
         Ok(response) => {
             let status = response.status().as_u16();
-            let body = response.into_body().read_to_vec().ok()?;
+            log::info!("call server: {verb} {path}: {status}");
+            let body = response
+                .into_body()
+                .read_to_vec()
+                .inspect_err(|error| log::warn!("call server: {verb} {path} body: {error}"))
+                .ok()?;
             Some(http::Response {
                 status: status.into(),
                 body,
             })
         }
         Err(error) => {
-            log::warn!("call server request failed: {error}");
+            log::warn!("call server: {verb} {path} failed: {error}");
             None
         }
     }

@@ -7,6 +7,7 @@
 #include "data/data_session.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
+#include "ui/toast/toast.h"
 #include "ui/userpic.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
@@ -18,6 +19,9 @@
 
 namespace Calls {
 namespace {
+
+// Long enough to read why the video stayed off.
+constexpr auto kCameraFailureDuration = crl::time(5000);
 
 [[nodiscard]] QString DurationText(crl::time duration) {
 	const auto seconds = int(duration / 1000);
@@ -214,6 +218,14 @@ void GroupPanel::initControls() {
 		if (i != end(_tiles)) {
 			body()->update(i->rect);
 		}
+	}, lifetime());
+	_media->cameraFailures(
+	) | rpl::on_next([=](const QString &text) {
+		_call->setCamera(false);
+		Ui::Toast::Show(body(), Ui::Toast::Config{
+			.text = { text },
+			.duration = kCameraFailureDuration,
+		});
 	}, lifetime());
 	_media->localFrames(
 	) | rpl::on_next([=](QImage frame) {

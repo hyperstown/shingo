@@ -292,6 +292,7 @@ bool Instance::handleGroupEvent(const QString &type, const QCborMap &event) {
 		}
 		using State = GroupCall::State;
 		const auto state = event[u"state"_q].toString();
+		qInfo() << "Calls: group call connection" << state;
 		if (state == u"reconnecting"_q) {
 			_groupCall->setState(State::Reconnecting);
 		} else if (state == u"connected"_q && _groupCall->joinedAt()) {
@@ -302,6 +303,7 @@ bool Instance::handleGroupEvent(const QString &type, const QCborMap &event) {
 			return true;
 		}
 		const auto state = event[u"state"_q].toString();
+		qInfo() << "Calls: group call join" << state;
 		if (state == u"joining"_q) {
 			_groupCall->setState(GroupCall::State::Joining);
 		} else if (state == u"pending"_q) {
@@ -351,6 +353,7 @@ bool Instance::handleGroupEvent(const QString &type, const QCborMap &event) {
 		if (ours) {
 			using Reason = GroupCall::EndReason;
 			const auto reason = event[u"reason"_q].toString();
+			qInfo() << "Calls: group call ended:" << reason;
 			if (reason == u"DeniedRequestToJoinCall"_q) {
 				_groupCall->endReason = Reason::Denied;
 			} else if (reason == u"RemovedFromCall"_q) {
@@ -403,6 +406,9 @@ bool Instance::handleGroupCoreEvent(
 		_authRequests.erase(i);
 		const auto proof = event[u"proof"_q];
 		const auto members = event[u"members"_q];
+		if ((request.proof || request.peek) && !proof.isByteArray()) {
+			qWarning() << "Calls: no group call token from the core";
+		}
 		const auto clientId = (_groupCall
 			&& _groupCall->conversationId() == conversationId)
 			? _groupCall->clientId()
