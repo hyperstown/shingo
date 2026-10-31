@@ -146,6 +146,43 @@ fn now() -> Timestamp {
     Timestamp::from_epoch_millis(millis.try_into().expect("timestamp fits"))
 }
 
+#[derive(Deserialize)]
+struct DevicesResponse {
+    devices: Vec<DeviceResponse>,
+}
+
+#[derive(Deserialize)]
+struct DeviceResponse {
+    id: u32,
+    /// Encrypted to our identity key, base64.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Our device's name as the server has it, which the phone can change;
+/// like Signal-Desktop's fetchAndUpdateDeviceInfo. None when it has none.
+pub async fn fetch_device_name(
+    chat: &libsignal_bridge_types::net::chat::AuthenticatedChatConnection,
+    account: &Account,
+) -> Result<Option<String>, NetError> {
+    let response: DevicesResponse = net::get_json(chat, "/v1/devices").await?;
+    let Some(encrypted) = response
+        .devices
+        .into_iter()
+        .find(|device| device.id == account.device_id)
+        .and_then(|device| device.name)
+        .and_then(|name| BASE64.decode(name).ok())
+        .filter(|name| !name.is_empty())
+    else {
+        return Ok(None);
+    };
+    let identity = IdentityKeyPair::try_from(account.aci_identity.as_slice())
+        .map_err(|_| NetError::Account("our identity key"))?;
+    crypto::decrypt_device_name(&encrypted, identity.private_key())
+        .map(Some)
+        .map_err(|_| NetError::Account("our device name doesn't decrypt"))
+}
+
 pub(crate) fn generate_signed_prekey(identity: &IdentityKeyPair) -> Result<SignedPreKeyRecord, LinkError> {
     let mut rng = rand::rng();
     let key_pair = KeyPair::generate(&mut rng);

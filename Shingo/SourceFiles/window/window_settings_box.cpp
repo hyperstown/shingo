@@ -474,6 +474,33 @@ void SettingsBox(
 	}
 
 	box->addSkip(st::settingsCategoriesSkip);
+
+	// Signal-Desktop's Settings > General shows which device this is.
+	if (service) {
+		box->addRow(
+			object_ptr<Ui::BoxContentDivider>(box),
+			style::margins());
+		box->addSkip(st::settingsCategoriesSkip);
+		const auto device = box->addRow(
+			object_ptr<Ui::SettingsButton>(
+				box,
+				rpl::single(u"Device name"_q),
+				st::settingsToggle),
+			style::margins());
+		device->setAttribute(Qt::WA_TransparentForMouseEvents);
+		AddRightLabel(
+			device,
+			st::settingsToggle,
+			rpl::single(rpl::empty) | rpl::then(
+				service->accountChanges()
+			) | rpl::map([=] {
+				return service->account().deviceName;
+			}));
+		AddAbout(
+			box,
+			u"To change the name of this device, open Signal on your "
+				"phone and go to Settings > Linked devices."_q);
+	}
 }
 
 void SetupSettingsHeader(

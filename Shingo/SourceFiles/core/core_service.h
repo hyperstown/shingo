@@ -73,6 +73,8 @@ public:
 	[[nodiscard]] State state() const;
 	[[nodiscard]] rpl::producer<State> stateValue() const;
 	[[nodiscard]] const AccountInfo &account() const;
+	// Our device was renamed on the phone.
+	[[nodiscard]] rpl::producer<> accountChanges() const;
 	[[nodiscard]] const SelfProfile &selfProfile() const;
 	[[nodiscard]] rpl::producer<> selfProfileChanges() const;
 	// The quick reactions picked on the phone, as stored there: slots that
@@ -281,6 +283,7 @@ private:
 	ShingoCore *_core = nullptr;
 	rpl::variable<State> _state = State::Starting;
 	AccountInfo _account;
+	rpl::event_stream<> _accountChanges;
 	SelfProfile _selfProfile;
 	rpl::event_stream<> _selfProfileChanges;
 	std::vector<QString> _preferredReactions;

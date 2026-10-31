@@ -481,6 +481,11 @@ impl Receiver {
                             self.wanted.contacts.notify_one();
                         }
                     }
+                    // The phone renamed us; the name is fetched, like
+                    // Signal-Desktop's onDeviceNameChangeSync.
+                    Some(sync_message::Content::DeviceNameChange(_)) => {
+                        self.wanted.device_name.notify_one();
+                    }
                     Some(sync_message::Content::Configuration(configuration)) => {
                         if let Some(enabled) = configuration.read_receipts {
                             log::info!("read receipts turned {}", if enabled { "on" } else { "off" });

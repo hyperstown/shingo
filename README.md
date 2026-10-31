@@ -94,7 +94,9 @@ Early. Implemented so far:
   ask to join while "Approve new members" is on, and you let them in from
   the call window. Clicking a signal.link/call link in a chat joins its
   call, and links made on your phone show in Calls too
-- Settings in Telegram's categories. Speakers and Camera has Signal's
+- Settings in Telegram's categories, with this device's name as your
+  phone has it (renaming it there shows here). Speakers and Camera has
+  Signal's
   call settings: turning incoming calls and calling sounds off, and the
   speakers, microphone and camera calls use; the arrows on a call's mute
   and camera buttons switch them during the call, like Telegram's

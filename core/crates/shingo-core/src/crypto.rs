@@ -111,7 +111,8 @@ pub fn encrypt_device_name(name: &str, identity_public: &PublicKey) -> Result<Ve
     .encode_to_vec())
 }
 
-#[cfg(test)]
+/// Our device's name as the phone set it, like Signal-Desktop's
+/// AccountManager.decryptDeviceName.
 pub fn decrypt_device_name(
     serialized: &[u8],
     identity_private: &libsignal_protocol::PrivateKey,

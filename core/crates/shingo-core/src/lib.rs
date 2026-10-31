@@ -469,6 +469,8 @@ pub enum Event {
     /// otherwise only linking again helps.
     TransferFailed { retriable: bool, reason: String },
     Linked { account: AccountInfo },
+    /// Our device was renamed on the phone.
+    DeviceName { name: String },
     /// Our own name and avatar, from the cache first and then the server.
     SelfProfile {
         name: Option<String>,
@@ -595,6 +597,8 @@ pub(crate) struct Wanted {
     pub keys: tokio::sync::Notify,
     /// Our profile changed on another device; `profiles` wakes for it.
     pub own_profile: std::sync::atomic::AtomicBool,
+    /// Our device's name, which the phone can change.
+    pub device_name: tokio::sync::Notify,
 }
 
 struct Shared {
@@ -2862,6 +2866,34 @@ impl Shared {
 
     /// Keeps our keys on the server stocked and fresh, checking when we
     /// come online and every two days.
+    /// Our device's name as the phone has it, whenever woken: on each
+    /// connection and when the phone renames us, like Signal-Desktop's
+    /// maybeQueueDeviceInfoFetch.
+    async fn refresh_device_name(self: Arc<Self>) {
+        loop {
+            self.wanted.device_name.notified().await;
+            let Some(chat) = self.chat.read().await.clone() else {
+                continue;
+            };
+            let Some(mut account) = self.account() else {
+                continue;
+            };
+            match account::fetch_device_name(&chat, &account).await {
+                Ok(Some(name)) if name != account.device_name => {
+                    account.device_name = name.clone();
+                    if let Err(error) = account.save(&self.store) {
+                        log::error!("database error: {error}");
+                        continue;
+                    }
+                    *self.account.lock().expect("not poisoned") = Some(account);
+                    self.queue.push(Event::DeviceName { name });
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("failed to fetch our device name: {error}"),
+            }
+        }
+    }
+
     async fn refresh_keys(self: Arc<Self>, account: Account) {
         loop {
             let wait = keys::until_next_check(&self.store, now_millis());
@@ -3126,6 +3158,7 @@ impl Shared {
                 tokio::spawn(shared.clone().expire_messages()),
                 tokio::spawn(shared.clone().sync_contacts()),
                 tokio::spawn(shared.clone().refresh_keys(account.clone())),
+                tokio::spawn(shared.clone().refresh_device_name()),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;

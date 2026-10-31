@@ -409,6 +409,9 @@ void Service::handleEvent(const QCborMap &event) {
 	} else if (type == u"linked"_q) {
 		_account = ParseAccount(event[u"account"_q].toMap());
 		_state = State::Linked;
+	} else if (type == u"device_name"_q) {
+		_account.deviceName = event[u"name"_q].toString();
+		_accountChanges.fire({});
 	} else if (type == u"self_profile"_q) {
 		_selfProfile = SelfProfile{
 			.name = event[u"name"_q].toString(),
@@ -606,6 +609,10 @@ rpl::producer<State> Service::stateValue() const {
 
 const AccountInfo &Service::account() const {
 	return _account;
+}
+
+rpl::producer<> Service::accountChanges() const {
+	return _accountChanges.events();
 }
 
 const SelfProfile &Service::selfProfile() const {
