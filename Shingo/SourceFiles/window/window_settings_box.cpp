@@ -8,6 +8,7 @@
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
 #include "ui/qt_object_factory.h"
+#include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
@@ -122,7 +123,17 @@ void CooldownBox(not_null<Ui::GenericBox*> box) {
 	});
 }
 
-void AddSection(not_null<Ui::GenericBox*> box, const QString &title) {
+// Sections after the first come under a divider, like Telegram's.
+void AddSection(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		bool first = false) {
+	if (!first) {
+		box->addSkip(st::settingsDividerSkip);
+		box->addRow(
+			object_ptr<Ui::BoxContentDivider>(box),
+			style::margins());
+	}
 	box->addRow(
 		object_ptr<Ui::FlatLabel>(box, title, st::settingsSectionTitle),
 		st::settingsSectionTitlePadding);
@@ -151,13 +162,42 @@ void AddAbout(not_null<Ui::GenericBox*> box, const QString &text) {
 		st::settingsAboutPadding);
 }
 
-// A page of the settings, which goes back to their list when closed.
-void SetupPage(not_null<Ui::GenericBox*> box, const QString &title) {
-	box->setTitle(rpl::single(title));
+// Telegram's settings top bar: back to the list of categories on a
+// page, the title, and closing all of the settings.
+void SetupHeader(
+		not_null<Ui::GenericBox*> box,
+		const QString &title,
+		bool back) {
+	box->setStyle(st::settingsBox);
+	box->setNoContentMargin(true);
 	box->setWidth(st::settingsBoxWidth);
-	box->addButton(rpl::single(u"Close"_q), [=] {
-		box->closeBox();
+	auto header = object_ptr<Ui::RpWidget>(box);
+	const auto raw = header.data();
+	raw->resize(st::settingsBoxWidth, st::settingsHeaderHeight);
+	auto left = st::settingsHeaderTitleLeft;
+	if (back) {
+		const auto button = Ui::CreateChild<Ui::IconButton>(
+			raw,
+			st::settingsHeaderBack);
+		button->setClickedCallback([=] {
+			box->closeBox();
+		});
+		left = button->width();
+	}
+	const auto label = Ui::CreateChild<Ui::FlatLabel>(
+		raw,
+		title,
+		st::boxTitle);
+	label->moveToLeft(left, st::settingsHeaderTitleTop);
+	box->setPinnedToTopContent(std::move(header));
+	box->addTopButton(st::settingsHeaderClose, [=] {
+		box->getDelegate()->hideLayer();
 	});
+}
+
+// A page of the settings, which goes back to their list.
+void SetupPage(not_null<Ui::GenericBox*> box, const QString &title) {
+	SetupHeader(box, title, true);
 }
 
 void FinishPage(not_null<Ui::GenericBox*> box) {
@@ -168,7 +208,7 @@ void NotificationsPage(
 		not_null<Ui::GenericBox*> box,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	SetupPage(box, u"Notifications and Sounds"_q);
-	AddSection(box, u"Notifications"_q);
+	AddSection(box, u"Notifications"_q, true);
 	AddToggle(
 		box,
 		u"Desktop notifications"_q,
@@ -217,7 +257,7 @@ void ChatPage(
 		not_null<Ui::GenericBox*> box,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	SetupPage(box, u"Chat Settings"_q);
-	AddSection(box, u"Night mode"_q);
+	AddSection(box, u"Night mode"_q, true);
 	AddToggle(
 		box,
 		u"Match the system's dark mode"_q,
@@ -288,7 +328,7 @@ void CallsPage(
 					kind.choose));
 			});
 		};
-		AddSection(box, u"Devices"_q);
+		AddSection(box, u"Devices"_q, true);
 		device({
 			.title = u"Speakers"_q,
 			.names = [=] { return devices->speakers(); },
@@ -308,7 +348,7 @@ void CallsPage(
 			.choose = [=](int index) { devices->chooseCamera(index); },
 		});
 	}
-	AddSection(box, u"Calls"_q);
+	AddSection(box, u"Calls"_q, !devices);
 	AddToggle(
 		box,
 		u"Enable incoming calls"_q,
@@ -333,7 +373,7 @@ void CallsPage(
 
 void AdvancedPage(not_null<Ui::GenericBox*> box) {
 	SetupPage(box, u"Advanced"_q);
-	AddSection(box, u"System integration"_q);
+	AddSection(box, u"System integration"_q, true);
 	AddToggle(
 		box,
 		u"Show tray icon"_q,
@@ -349,8 +389,7 @@ void SettingsBox(
 		bool trayAvailable,
 		Calls::Devices *devices,
 		SettingsActions actions) {
-	box->setTitle(rpl::single(u"Settings"_q));
-	box->setWidth(st::settingsBoxWidth);
+	SetupHeader(box, u"Settings"_q, false);
 	box->addSkip(st::settingsCategoriesSkip);
 
 	const auto showBox = actions.showBox;
@@ -387,9 +426,6 @@ void SettingsBox(
 	}
 
 	box->addSkip(st::settingsCategoriesSkip);
-	box->addButton(rpl::single(u"Close"_q), [=] {
-		box->closeBox();
-	});
 }
 
 } // namespace Window

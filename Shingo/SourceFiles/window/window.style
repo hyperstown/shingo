@@ -3,6 +3,7 @@
 // Metrics follow Telegram Desktop's window_main_menu.style.
 using "ui/basic.style";
 using "ui/widgets/widgets.style";
+using "ui/layers/layers.style";
 
 mainMenuToggle: IconButton {
 	width: 40px;
@@ -87,8 +88,34 @@ wallpaperFileButton: SettingsButton(defaultSettingsButton) {
 wallpaperFileIcon: icon {{ "info/info_media_photo", windowBoldFg }};
 wallpaperFileSkip: 8px;
 
-// Settings, with Telegram's list of categories.
+// Settings, with Telegram's list of categories, top bar and dividers.
 settingsBoxWidth: 440px;
+// Without a row of buttons at the bottom.
+settingsBox: Box(defaultBox) {
+	buttonPadding: margins(0px, 0px, 0px, 0px);
+	buttonHeight: 0px;
+}
+settingsHeaderHeight: 54px;
+settingsHeaderTitleLeft: 24px;
+settingsHeaderTitleTop: 15px;
+settingsHeaderBack: IconButton(defaultIconButton) {
+	width: 60px;
+	height: settingsHeaderHeight;
+
+	icon: icon {{ "info/info_back", windowBoldFg }};
+	iconOver: icon {{ "info/info_back", windowBoldFg }};
+	iconPosition: point(11px, -1px);
+
+	rippleAreaPosition: point(6px, 6px);
+	rippleAreaSize: 42px;
+	ripple: defaultRippleAnimation;
+}
+settingsHeaderClose: IconButton(boxTitleClose) {
+	width: settingsHeaderHeight;
+	height: settingsHeaderHeight;
+	rippleAreaPosition: point(7px, 7px);
+}
+settingsDividerSkip: 8px;
 settingsCategoriesSkip: 6px;
 settingsCategoryButton: SettingsButton(defaultSettingsButton) {
 	style: boxTextStyle;
