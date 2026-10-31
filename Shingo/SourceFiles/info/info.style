@@ -159,3 +159,11 @@ infoMyProfileCoverHeight: 136px;
 infoMyProfileCoverTop: 16px;
 infoMyProfileRowsPadding: margins(0px, 4px, 0px, 8px);
 infoEditProfileFieldPadding: margins(22px, 4px, 22px, 8px);
+
+// Changing our picture, with Telegram's camera on it.
+infoMyProfilePhotoBadgeSize: 32px;
+infoMyProfilePhotoBadgeBorder: 2px;
+infoMyProfilePhotoBadgeIcon: icon {{ "settings/photo", activeButtonFg }};
+infoMyProfileMenuChoose: icon {{ "menu/image", menuIconColor }};
+infoMyProfileMenuRemove: icon {{ "menu/delete", menuIconAttentionColor }};
+infoMyProfileHintPadding: margins(24px, 4px, 24px, 8px);

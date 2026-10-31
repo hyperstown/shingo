@@ -35,6 +35,8 @@ pub enum ProfileError {
     Server(String),
     #[error("avatar: {0}")]
     Avatar(#[from] crate::https::HttpsError),
+    #[error("no name to keep in the profile")]
+    NoName,
     #[error("avatar doesn't decrypt with the profile key")]
     AvatarDecryption,
     #[error("too long")]
@@ -208,6 +210,16 @@ pub async fn fetch(
     })
 }
 
+/// Our profile picture, in a profile update.
+pub enum AvatarChange {
+    /// The one the server has stays.
+    Keep,
+    Remove,
+    /// An image file, square and at most 512 pixels a side like
+    /// Signal-Desktop's processImageFile makes it.
+    Set(Vec<u8>),
+}
+
 /// What we change in our profile; everything else stays as `current`.
 pub struct ProfileUpdate {
     pub given_name: String,
@@ -216,6 +228,20 @@ pub struct ProfileUpdate {
     pub about_emoji: Option<String>,
     /// From the storage service's account record, if we know it.
     pub share_phone_number: Option<bool>,
+    pub avatar: AvatarChange,
+}
+
+/// Where a new avatar goes on CDN 0: an S3 form, which the profile update
+/// answers with.
+#[derive(Deserialize)]
+struct AvatarUploadForm {
+    acl: String,
+    algorithm: String,
+    credential: String,
+    date: String,
+    key: String,
+    policy: String,
+    signature: String,
 }
 
 #[derive(Serialize)]
@@ -233,9 +259,10 @@ struct ProfileRequest {
     phone_number_sharing: Option<String>,
 }
 
-/// Writes our profile: the new name and About, with the avatar, payment
+/// Writes our profile: the new name, About and avatar, with the payment
 /// address, visible badges and phone number sharing of `current`, which
-/// was just fetched, so nothing else changes.
+/// was just fetched, so nothing else changes. Mirrors Signal-Desktop's
+/// encryptProfileData and writeProfile.
 pub async fn write(
     chat: &AuthenticatedChatConnection,
     aci: Aci,
@@ -264,6 +291,12 @@ pub async fn write(
         None => current.phone_number_sharing.clone(),
     };
     let has_avatar = current.avatar.is_some();
+    let (avatar, same_avatar) = match &update.avatar {
+        // The avatar the server has for this profile version stays.
+        AvatarChange::Keep => (has_avatar, has_avatar),
+        AvatarChange::Remove => (false, false),
+        AvatarChange::Set(_) => (true, false),
+    };
     let body = ProfileRequest {
         version: key.get_profile_key_version(aci).as_ref().to_owned(),
         name: encrypt_padded(&name, NAME_LENGTHS, profile_key)?,
@@ -271,9 +304,8 @@ pub async fn write(
         about_emoji: optional(&update.about_emoji, ABOUT_EMOJI_LENGTHS)?,
         badge_ids: current.visible_badges.clone(),
         payment_address: current.payment_address.clone(),
-        // The avatar the server has for this profile version stays.
-        avatar: has_avatar,
-        same_avatar: has_avatar,
+        avatar,
+        same_avatar,
         commitment: BASE64.encode(zkgroup::serialize(&key.get_commitment(aci))),
         phone_number_sharing,
     };
@@ -299,6 +331,59 @@ pub async fn write(
     if !response.status.is_success() {
         return Err(ProfileError::Server(response.status.to_string()));
     }
+    if let AvatarChange::Set(image) = &update.avatar {
+        let form: AvatarUploadForm =
+            serde_json::from_slice(response.body.as_deref().unwrap_or_default())
+                .map_err(|error| ProfileError::Server(error.to_string()))?;
+        let encrypted = encrypt_field(image, profile_key).ok_or(ProfileError::BadKey)?;
+        upload_avatar(&form, &encrypted).await?;
+    }
+    Ok(())
+}
+
+/// The S3 form of Signal-Desktop's makePutParams, with the encrypted
+/// avatar as its file.
+fn avatar_form(form: &AvatarUploadForm, boundary: &str, encrypted: &[u8]) -> Vec<u8> {
+    let section = |name: &str, value: &str| {
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    let mut body = [
+        section("key", &form.key),
+        section("x-amz-credential", &form.credential),
+        section("acl", &form.acl),
+        section("x-amz-algorithm", &form.algorithm),
+        section("x-amz-date", &form.date),
+        section("policy", &form.policy),
+        section("x-amz-signature", &form.signature),
+        section("Content-Type", "application/octet-stream"),
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        ),
+    ]
+    .concat()
+    .into_bytes();
+    body.extend_from_slice(encrypted);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// Signal-Desktop's uploadAvatar.
+async fn upload_avatar(form: &AvatarUploadForm, encrypted: &[u8]) -> Result<(), ProfileError> {
+    let boundary = format!("----------------{:032x}", rand::random::<u128>());
+    let body = avatar_form(form, &boundary, encrypted);
+    let mut request = crate::https::Request::get(crate::https::CDN0_HOST, "/", 64 * 1024);
+    request.method = Method::POST;
+    request.headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))
+            .expect("valid header"),
+    );
+    request.body = body.into();
+    let response = crate::https::send(request).await?;
+    if !response.status.is_success() {
+        return Err(ProfileError::Server(format!("avatar upload: {}", response.status)));
+    }
     Ok(())
 }
 
@@ -323,6 +408,33 @@ mod tests {
         data.extend_from_slice(&buffer);
         data.extend_from_slice(&encryption.compute_tag());
         BASE64.encode(data)
+    }
+
+    #[test]
+    fn avatar_forms_are_signal_desktops() {
+        let form = AvatarUploadForm {
+            acl: "private".into(),
+            algorithm: "AWS4-HMAC-SHA256".into(),
+            credential: "cred".into(),
+            date: "20261031T000000Z".into(),
+            key: "profiles/abc".into(),
+            policy: "pol".into(),
+            signature: "sig".into(),
+        };
+        let body = avatar_form(&form, "b", &[1, 2]);
+        let mut expected = b"--b\r\nContent-Disposition: form-data; name=\"key\"\r\n\r\nprofiles/abc\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"x-amz-credential\"\r\n\r\ncred\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"acl\"\r\n\r\nprivate\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"x-amz-algorithm\"\r\n\r\nAWS4-HMAC-SHA256\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"x-amz-date\"\r\n\r\n20261031T000000Z\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"policy\"\r\n\r\npol\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"x-amz-signature\"\r\n\r\nsig\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"Content-Type\"\r\n\r\napplication/octet-stream\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            .to_vec();
+        expected.extend_from_slice(&[1, 2]);
+        expected.extend_from_slice(b"\r\n--b--\r\n");
+        assert_eq!(String::from_utf8_lossy(&body), String::from_utf8_lossy(&expected));
     }
 
     #[test]

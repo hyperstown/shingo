@@ -875,6 +875,15 @@ void Service::setProfile(
 	});
 }
 
+void Service::setAvatar(const QString &path) {
+	send(QCborMap{
+		{ u"type"_q, u"set_avatar"_q },
+		{ u"path"_q, path.isEmpty()
+			? QCborValue(QCborValue::Null)
+			: QCborValue(path) },
+	});
+}
+
 void Service::sendCallSignal(const QCborMap &signal) {
 	send(QCborMap{
 		{ u"type"_q, u"send_call_signal"_q },

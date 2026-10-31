@@ -329,6 +329,13 @@ pub enum Command {
         #[serde(default)]
         about: Option<String>,
     },
+    /// Our profile picture: `path` is an image file under tmp/, square
+    /// and at most 512 pixels a side, which is removed after; none
+    /// removes the picture.
+    SetAvatar {
+        #[serde(default)]
+        path: Option<String>,
+    },
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -1030,13 +1037,66 @@ impl Shared {
         }
     }
 
-    /// Writes our profile, keeping what we don't change as the server has
-    /// it. Mirrors Signal-Desktop's `ts/services/writeProfile.preload.ts`.
+    /// Writes our name and About line.
     async fn set_profile(
         self: Arc<Self>,
         given_name: String,
         family_name: Option<String>,
         about: Option<String>,
+    ) {
+        self.write_profile(move |current, share_phone_number| {
+            let about_emoji = about
+                .as_ref()
+                .filter(|about| !about.trim().is_empty())
+                .and(current.about_emoji.clone());
+            Some(profiles::ProfileUpdate {
+                given_name,
+                family_name,
+                about,
+                about_emoji,
+                share_phone_number,
+                avatar: profiles::AvatarChange::Keep,
+            })
+        })
+        .await;
+    }
+
+    /// Our new profile picture, an image file the UI made under tmp/, or
+    /// none.
+    async fn set_avatar(self: Arc<Self>, path: Option<String>) {
+        let avatar = match path {
+            Some(path) => {
+                let read = std::fs::read(&path);
+                let _ = std::fs::remove_file(&path);
+                match read {
+                    Ok(image) => profiles::AvatarChange::Set(image),
+                    Err(error) => {
+                        log::error!("can't read the new avatar: {error}");
+                        self.push_error("Couldn't change your profile picture.");
+                        return;
+                    }
+                }
+            }
+            None => profiles::AvatarChange::Remove,
+        };
+        self.write_profile(move |current, share_phone_number| {
+            Some(profiles::ProfileUpdate {
+                given_name: current.given_name.clone()?,
+                family_name: current.family_name.clone(),
+                about: current.about.clone(),
+                about_emoji: current.about_emoji.clone(),
+                share_phone_number,
+                avatar,
+            })
+        })
+        .await;
+    }
+
+    /// Writes our profile, keeping what we don't change as the server has
+    /// it. Mirrors Signal-Desktop's `ts/services/writeProfile.preload.ts`.
+    async fn write_profile(
+        self: Arc<Self>,
+        update: impl FnOnce(&profiles::Profile, Option<bool>) -> Option<profiles::ProfileUpdate>,
     ) {
         let Some(account) = self.account() else {
             return;
@@ -1048,24 +1108,16 @@ impl Shared {
         let Some(aci) = libsignal_core::Aci::parse_from_service_id_string(&account.aci) else {
             return;
         };
+        let share_phone_number = self
+            .store
+            .item(storage::SHARE_PHONE_NUMBER_ITEM)
+            .ok()
+            .flatten();
         let result = async {
             // The latest profile, so that what we keep is current.
             let current = profiles::fetch(&chat, aci, &account.profile_key).await?;
-            let about_emoji = about
-                .as_ref()
-                .filter(|about| !about.trim().is_empty())
-                .and(current.about_emoji.clone());
-            let update = profiles::ProfileUpdate {
-                given_name,
-                family_name,
-                about,
-                about_emoji,
-                share_phone_number: self
-                    .store
-                    .item(storage::SHARE_PHONE_NUMBER_ITEM)
-                    .ok()
-                    .flatten(),
-            };
+            let update = update(&current, share_phone_number)
+                .ok_or(profiles::ProfileError::NoName)?;
             profiles::write(&chat, aci, &account.profile_key, &current, &update).await
         }
         .await;
@@ -1073,6 +1125,7 @@ impl Shared {
             log::error!("failed to write our profile: {error}");
             self.push_error(match error {
                 profiles::ProfileError::TooLong => "That's too long for your profile.",
+                profiles::ProfileError::NoName => "Give yourself a name first.",
                 _ => "Couldn't change your profile.",
             });
             return;
@@ -3550,6 +3603,10 @@ impl Core {
             Command::CreateGroup { title, members } => {
                 self.runtime
                     .spawn(self.shared.clone().create_group(title, members));
+            }
+            Command::SetAvatar { path } => {
+                self.runtime
+                    .spawn(self.shared.clone().set_avatar(path));
             }
             Command::SetProfile {
                 given_name,

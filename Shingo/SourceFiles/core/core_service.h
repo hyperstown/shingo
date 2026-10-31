@@ -177,6 +177,10 @@ public:
 		const QString &givenName,
 		const QString &familyName,
 		const QString &about);
+	// Our profile picture from an image file under tmp/, square and at
+	// most 512 pixels a side, which the core removes; empty removes the
+	// picture. The new one arrives as selfProfileChanges.
+	void setAvatar(const QString &path);
 	// Sends a 1:1 call's signaling: the calls library's send_signal event.
 	void sendCallSignal(const QCborMap &signal);
 	// The TURN relays for a call, which come as an ice_servers call event.

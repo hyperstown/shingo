@@ -139,8 +139,9 @@ Early. Implemented so far:
   Archiving, pinning and marking stay on this computer, like muting,
   while what you change on your phone still comes through
 - A Telegram-style chat list and conversation view, and Telegram's side
-  menu: My Profile (with your username and About line; changing your
-  name and About line changes them on your phone too), Contacts (your
+  menu: My Profile (with your username and About line; your name, About
+  line and profile picture change right there, and on your phone too),
+  Contacts (your
   Signal contacts, to open a chat with anyone in them), Saved Messages
   (Note to Self), Settings and Night mode (Telegram's Night theme).
   Night mode follows the desktop's dark mode, as it changes, unless you

@@ -163,10 +163,7 @@ void MainWindow::showMainMenu() {
 }
 
 void MainWindow::showMyProfile(bool fromSettings) {
-	showBox(Box(Info::MyProfileBox, _service, fromSettings, [=](
-			object_ptr<Ui::BoxContent> box) {
-		showBox(std::move(box));
-	}));
+	showBox(Box(Info::MyProfileBox, _service, fromSettings));
 }
 
 void MainWindow::showNewGroup() {
