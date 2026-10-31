@@ -51,8 +51,13 @@ PRIVATE
     calls/calls_call.h
     calls/calls_fake_peer.cpp
     calls/calls_fake_peer.h
+    calls/calls_group_call.cpp
+    calls/calls_group_call.h
+    calls/calls_group_panel.cpp
+    calls/calls_group_panel.h
     calls/calls_instance.cpp
     calls/calls_instance.h
+    calls/calls_instance_group.cpp
     calls/calls_media.cpp
     calls/calls_media.h
     calls/calls_panel.cpp

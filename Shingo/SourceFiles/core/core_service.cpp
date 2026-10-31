@@ -527,7 +527,10 @@ void Service::handleEvent(const QCborMap &event) {
 		_callsLoaded.fire(std::move(calls));
 	} else if (type == u"call_signal"_q
 		|| type == u"call_signal_sent"_q
-		|| type == u"ice_servers"_q) {
+		|| type == u"ice_servers"_q
+		|| type == u"call_opaque"_q
+		|| type == u"group_call_auth"_q
+		|| type == u"group_call_update"_q) {
 		_callEvents.fire_copy(event);
 	} else if (type == u"conversation_cleared"_q) {
 		_conversationCleared.fire(event[u"conversation_id"_q].toString());
@@ -905,6 +908,63 @@ void Service::recordCall(
 		{ u"duration"_q, duration
 			? QCborValue(qint64(duration))
 			: QCborValue(QCborValue::Null) },
+	});
+}
+
+void Service::recordGroupCall(
+		const QString &conversationId,
+		int64 callId,
+		const QString &ringerId,
+		const QString &event) {
+	send(QCborMap{
+		{ u"type"_q, u"record_call"_q },
+		{ u"peer_id"_q, conversationId },
+		{ u"call_id"_q, callId },
+		{ u"mode"_q, u"group"_q },
+		{ u"kind"_q, u"group"_q },
+		{ u"direction"_q, (ringerId == _account.aci)
+			? u"outgoing"_q
+			: u"incoming"_q },
+		{ u"event"_q, event },
+		{ u"duration"_q, QCborValue(QCborValue::Null) },
+		{ u"ringer"_q, ringerId },
+	});
+}
+
+void Service::sendCallOpaque(const QCborMap &message) {
+	const auto recipient = message[u"recipient"_q];
+	send(QCborMap{
+		{ u"type"_q, u"send_call_opaque"_q },
+		{ u"recipients"_q, recipient.isByteArray()
+			? QCborArray{ recipient }
+			: message[u"recipients"_q] },
+		{ u"group_id"_q, message.contains(u"group_id"_q)
+			? message[u"group_id"_q]
+			: QCborValue(QCborValue::Null) },
+		{ u"data"_q, message[u"message"_q] },
+		{ u"urgent"_q, message[u"urgent"_q] },
+	});
+}
+
+void Service::requestGroupCallAuth(
+		const QString &conversationId,
+		bool proof) {
+	send(QCborMap{
+		{ u"type"_q, u"get_group_call_auth"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"proof"_q, proof },
+	});
+}
+
+void Service::sendGroupCallUpdate(
+		const QString &conversationId,
+		const QString &eraId) {
+	send(QCborMap{
+		{ u"type"_q, u"send_group_call_update"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"era_id"_q, eraId.isEmpty()
+			? QCborValue(QCborValue::Null)
+			: QCborValue(eraId) },
 	});
 }
 

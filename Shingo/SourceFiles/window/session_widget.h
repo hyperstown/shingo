@@ -51,7 +51,8 @@ public:
 
 private:
 	void updateGeometry();
-	void showCallBar(not_null<Calls::Call*> call);
+	void refreshCallBar();
+	void refreshGroupCallBar();
 	void openInWindow(const QString &id);
 	// The chat was deleted: it closes wherever it's open.
 	void closeChat(const QString &id);

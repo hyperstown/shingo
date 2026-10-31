@@ -42,7 +42,8 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
 use libsignal_bridge_types::net::chat::AuthenticatedChatConnection;
-use libsignal_core::ServiceId;
+use libsignal_core::{Aci, ServiceId};
+use serde_bytes::ByteBuf;
 use libsignal_protocol::IdentityKeyPair;
 use prost::Message as _;
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,31 @@ pub enum Command {
         direction: call_history::Direction,
         event: call_history::CallEvent,
         duration: Option<u64>,
+        /// Who called; for 1:1 calls it follows from the direction.
+        #[serde(default)]
+        ringer: Option<String>,
+    },
+    /// A group call's message from the calls library, as CallMessage.opaque:
+    /// to `recipients` (16-byte ACIs), or to every other member of the
+    /// group when there are none.
+    SendCallOpaque {
+        #[serde(default)]
+        recipients: Vec<ByteBuf>,
+        #[serde(default)]
+        group_id: Option<ByteBuf>,
+        data: ByteBuf,
+        urgent: bool,
+    },
+    /// What a group's call needs from the groups server: the members and,
+    /// if `proof`, the token. Answered with `group_call_auth`.
+    GetGroupCallAuth {
+        conversation_id: String,
+        proof: bool,
+    },
+    /// Tells the group we joined its call, so their apps look who's in it.
+    SendGroupCallUpdate {
+        conversation_id: String,
+        era_id: Option<String>,
     },
     /// The newest calls, answered with `calls`.
     LoadCalls,
@@ -323,6 +349,13 @@ impl From<&Account> for AccountInfo {
     }
 }
 
+/// A group member as the call server knows them.
+#[derive(Debug, Serialize)]
+pub struct GroupCallMember {
+    pub user_id: ByteBuf,
+    pub member_id: ByteBuf,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -347,6 +380,27 @@ pub enum Event {
     CallSignalSent {
         call_id: i64,
         sent: bool,
+    },
+    /// A group call's message for the calls library.
+    CallOpaque {
+        sender: ByteBuf,
+        sender_device: u32,
+        receiver_device: u32,
+        age_secs: u64,
+        data: ByteBuf,
+        urgent: bool,
+    },
+    /// See `GetGroupCallAuth`; `proof` is missing when it couldn't be had.
+    GroupCallAuth {
+        conversation_id: String,
+        group_id: ByteBuf,
+        proof: Option<ByteBuf>,
+        members: Vec<GroupCallMember>,
+    },
+    /// Someone joined a group's call.
+    GroupCallUpdate {
+        conversation_id: String,
+        era_id: Option<String>,
     },
     Calls {
         calls: Vec<call_history::CallRecord>,
@@ -2356,6 +2410,137 @@ impl Shared {
         }
     }
 
+    /// Fans a group call's message out to each recipient, as Shingo has
+    /// no sender keys yet.
+    async fn send_call_opaque(
+        self: Arc<Self>,
+        recipients: Vec<ByteBuf>,
+        group_id: Option<ByteBuf>,
+        data: ByteBuf,
+        urgent: bool,
+    ) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let mut destinations: Vec<ServiceId> = recipients
+            .iter()
+            .filter_map(|recipient| Aci::parse_from_service_id_binary(recipient))
+            .map(ServiceId::from)
+            .collect();
+        if destinations.is_empty()
+            && let Some(group_id) = group_id
+        {
+            let conversation_id = groups::conversation_id_of(&group_id);
+            match self.destination(&chat, &conversation_id).await {
+                Ok(Destination::Group { members, .. }) => destinations = members,
+                Ok(Destination::Direct(_)) => {}
+                Err(error) => {
+                    log::warn!("no recipients for a group call message: {error}");
+                    return;
+                }
+            }
+        }
+        let us = self.store.local_aci();
+        use proto::call_message::opaque::Urgency;
+        let message = proto::CallMessage {
+            opaque: Some(proto::call_message::Opaque {
+                data: Some(data.into_vec()),
+                urgency: Some(if urgent {
+                    Urgency::HandleImmediately
+                } else {
+                    Urgency::Droppable
+                }
+                .into()),
+            }),
+            ..Default::default()
+        };
+        for destination in destinations {
+            if destination.service_id_string() == us {
+                continue;
+            }
+            if let Err(error) = outgoing
+                .send_call_message(&chat, destination, message.clone(), urgent)
+                .await
+            {
+                log::warn!("failed to send a group call message: {error}");
+            }
+        }
+    }
+
+    /// Mirrors Signal-Desktop's `#getGroupCallMembers` and
+    /// `fetchMembershipProof`.
+    async fn group_call_auth(self: Arc<Self>, conversation_id: String, with_proof: bool) {
+        let Ok(Some(group)) = self.store.group(&conversation_id) else {
+            return;
+        };
+        let Some(secret) = groups::secret_params(&group.master_key) else {
+            return;
+        };
+        let members = group
+            .members
+            .iter()
+            .filter_map(|member| Aci::parse_from_service_id_string(member))
+            .map(|aci| {
+                let (user_id, member_id) = groups::call_member(&secret, aci);
+                GroupCallMember {
+                    user_id: ByteBuf::from(user_id),
+                    member_id: ByteBuf::from(member_id),
+                }
+            })
+            .collect();
+        let proof = if with_proof {
+            async {
+                let account = self.account()?;
+                let chat = self.chat.read().await.clone()?;
+                match groups::call_token(&chat, &self.store, &account, &secret).await {
+                    Ok(token) => Some(ByteBuf::from(token.into_bytes())),
+                    Err(error) => {
+                        log::warn!("failed to get a group call token: {error}");
+                        None
+                    }
+                }
+            }
+            .await
+        } else {
+            None
+        };
+        self.queue.push(Event::GroupCallAuth {
+            conversation_id,
+            group_id: ByteBuf::from(secret.get_group_identifier().to_vec()),
+            proof,
+            members,
+        });
+    }
+
+    async fn send_group_call_update(self: Arc<Self>, conversation_id: String, era_id: Option<String>) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let destination = match self.destination(&chat, &conversation_id).await {
+            Ok(destination) => destination,
+            Err(error) => {
+                log::warn!("can't tell the group about its call: {error}");
+                return;
+            }
+        };
+        let data = proto::DataMessage {
+            group_call_update: Some(proto::data_message::GroupCallUpdate { era_id }),
+            ..Default::default()
+        };
+        if let Err(error) = outgoing
+            .send(&chat, &destination, now_millis(), Outbound::Data(data))
+            .await
+        {
+            log::warn!("failed to tell the group about its call: {error}");
+        }
+    }
+
     async fn clear_call_history(self: Arc<Self>) {
         let before = now_millis();
         let removed = match self.store.clear_call_history(before, None) {
@@ -2895,14 +3080,15 @@ impl Core {
                 direction,
                 event,
                 duration,
+                ringer,
             } => {
                 let local_aci = self.shared.store.local_aci();
                 let details = call_history::CallEventDetails {
                     call_id,
-                    ringer: Some(match direction {
+                    ringer: Some(ringer.unwrap_or_else(|| match direction {
                         call_history::Direction::Incoming => peer_id.clone(),
                         call_history::Direction::Outgoing => local_aci,
-                    }),
+                    })),
                     peer_id,
                     mode,
                     kind,
@@ -2913,6 +3099,35 @@ impl Core {
                 };
                 self.runtime
                     .spawn(self.shared.clone().record_call(details));
+            }
+            Command::SendCallOpaque {
+                recipients,
+                group_id,
+                data,
+                urgent,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .send_call_opaque(recipients, group_id, data, urgent),
+                );
+            }
+            Command::GetGroupCallAuth {
+                conversation_id,
+                proof,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().group_call_auth(conversation_id, proof));
+            }
+            Command::SendGroupCallUpdate {
+                conversation_id,
+                era_id,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .send_group_call_update(conversation_id, era_id),
+                );
             }
             Command::LoadCalls => {
                 let shared = self.shared.clone();

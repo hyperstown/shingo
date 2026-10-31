@@ -166,7 +166,16 @@ void Media::send(const QVideoFrame &frame, crl::time interval) {
 }
 
 void Media::setReceiving(bool receiving) {
-	if (!receiving) {
+	_group = false;
+	setReceivingDemuxIds(receiving
+		? std::vector<uint32>{ 0 }
+		: std::vector<uint32>());
+}
+
+void Media::setReceivingDemuxIds(std::vector<uint32> demuxIds) {
+	_demuxIds = std::move(demuxIds);
+	_group = !_demuxIds.empty() && (_demuxIds != std::vector<uint32>{ 0 });
+	if (_demuxIds.empty()) {
 		_receiveTimer.cancel();
 		_receiveBuffer = std::vector<uchar>();
 		return;
@@ -181,24 +190,36 @@ rpl::producer<QImage> Media::remoteFrames() const {
 	return _remoteFrames.events();
 }
 
+auto Media::groupFrames() const
+-> rpl::producer<std::pair<uint32, QImage>> {
+	return _groupFrames.events();
+}
+
 void Media::receive() {
-	auto width = uint32_t();
-	auto height = uint32_t();
-	if (!shingo_calls_receive_video_frame(
-			_calls,
-			0,
+	for (const auto demuxId : _demuxIds) {
+		auto width = uint32_t();
+		auto height = uint32_t();
+		if (!shingo_calls_receive_video_frame(
+				_calls,
+				demuxId,
+				_receiveBuffer.data(),
+				_receiveBuffer.size(),
+				&width,
+				&height)) {
+			continue;
+		}
+		auto frame = QImage(
 			_receiveBuffer.data(),
-			_receiveBuffer.size(),
-			&width,
-			&height)) {
-		return;
+			int(width),
+			int(height),
+			int(width) * 4,
+			QImage::Format_RGBA8888).copy();
+		if (_group) {
+			_groupFrames.fire({ demuxId, std::move(frame) });
+		} else {
+			_remoteFrames.fire(std::move(frame));
+		}
 	}
-	_remoteFrames.fire(QImage(
-		_receiveBuffer.data(),
-		int(width),
-		int(height),
-		int(width) * 4,
-		QImage::Format_RGBA8888).copy());
 }
 
 } // namespace Calls

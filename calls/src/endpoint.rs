@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use ringrtc::common::{CallConfig, CallId, CallMediaType, DeviceId};
-use ringrtc::core::call_manager::CallManager;
-use ringrtc::core::group_call::{self, GroupId};
+use ringrtc::core::call_manager::{CallManager, CreateGroupCallParams};
+use ringrtc::core::group_call::{self, GroupId, RingId};
 use ringrtc::core::signaling;
 use ringrtc::lite::http;
-use ringrtc::lite::sfu::{DemuxId, UserId};
+use ringrtc::lite::sfu::{self, DemuxId, UserId};
 use ringrtc::native::{
     CallState, CallStateHandler, GroupUpdate, GroupUpdateHandler, NativeCallContext,
     NativePlatform, RejectReason, SignalingSender,
@@ -28,12 +28,17 @@ use ringrtc::webrtc::peer_connection_factory::{
 use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
 use serde_bytes::ByteBuf;
 
-use crate::messages::{AudioDevice, Command, Event, IceServer, Signal};
+use crate::messages::{
+    AudioDevice, AudioLevel as Level, Command, Event, IceServer, PeekDevice, PeekInfo,
+    RemoteDevice, Signal,
+};
 
 // What camera video is scaled down to before sending, as in electron.rs.
 const MAX_VIDEO_WIDTH: u16 = 960;
 const MAX_VIDEO_HEIGHT: u16 = 720;
 const MAX_VIDEO_FPS: u8 = 30;
+const GROUP_CALL_MAX_VIDEO_WIDTH: u16 = 640;
+const GROUP_CALL_MAX_VIDEO_HEIGHT: u16 = 480;
 
 // How often the call reports both sides' audio levels.
 const AUDIO_LEVELS_INTERVAL: Duration = Duration::from_millis(200);
@@ -107,23 +112,30 @@ impl SignalingSender for Reporter {
 
     fn send_call_message(
         &self,
-        _recipient_id: UserId,
-        _message: Vec<u8>,
-        _urgency: group_call::SignalingMessageUrgency,
+        recipient_id: UserId,
+        message: Vec<u8>,
+        urgency: group_call::SignalingMessageUrgency,
     ) -> ringrtc::common::Result<()> {
-        log::warn!("group call messages aren't supported yet");
-        Ok(())
+        self.send(Event::SendCallMessage {
+            recipient: ByteBuf::from(recipient_id),
+            message: ByteBuf::from(message),
+            urgent: urgency == group_call::SignalingMessageUrgency::HandleImmediately,
+        })
     }
 
     fn send_call_message_to_group(
         &self,
-        _group_id: GroupId,
-        _message: Vec<u8>,
-        _urgency: group_call::SignalingMessageUrgency,
-        _recipients_override: HashSet<UserId>,
+        group_id: GroupId,
+        message: Vec<u8>,
+        urgency: group_call::SignalingMessageUrgency,
+        recipients_override: HashSet<UserId>,
     ) -> ringrtc::common::Result<()> {
-        log::warn!("group call messages aren't supported yet");
-        Ok(())
+        self.send(Event::SendCallMessageToGroup {
+            group_id: ByteBuf::from(group_id),
+            message: ByteBuf::from(message),
+            urgent: urgency == group_call::SignalingMessageUrgency::HandleImmediately,
+            recipients: recipients_override.into_iter().map(ByteBuf::from).collect(),
+        })
     }
 
     fn send_call_message_to_adhoc_group(
@@ -256,15 +268,140 @@ impl CallStateHandler for Reporter {
     }
 }
 
-impl GroupUpdateHandler for Reporter {
-    fn handle_group_update(&self, _update: GroupUpdate) -> ringrtc::common::Result<()> {
-        Ok(())
+fn peek_info(info: sfu::PeekInfo) -> PeekInfo {
+    let device = |device: sfu::PeekDeviceInfo| PeekDevice {
+        demux_id: device.demux_id,
+        user_id: device.user_id.map(ByteBuf::from),
+    };
+    PeekInfo {
+        call_id: info
+            .era_id
+            .as_deref()
+            .map(|era| i64::from(RingId::from_era_id(era))),
+        devices: info.devices.into_iter().map(device).collect(),
+        pending_devices: info.pending_devices.into_iter().map(device).collect(),
+        creator: info.creator.map(ByteBuf::from),
+        era_id: info.era_id,
+        max_devices: info.max_devices,
     }
 }
 
-impl http::Delegate for Reporter {
-    fn send_request(&self, request_id: u32, _request: http::Request) {
-        log::warn!("HTTP request {request_id} for group calls isn't supported yet");
+impl GroupUpdateHandler for Reporter {
+    fn handle_group_update(&self, update: GroupUpdate) -> ringrtc::common::Result<()> {
+        use group_call::{ConnectionState, JoinState};
+        let event = match update {
+            GroupUpdate::RequestMembershipProof(client_id) => {
+                Event::RequestMembershipProof { client_id }
+            }
+            GroupUpdate::RequestGroupMembers(client_id) => Event::RequestGroupMembers { client_id },
+            GroupUpdate::ConnectionStateChanged(client_id, state) => Event::GroupConnectionState {
+                client_id,
+                state: match state {
+                    ConnectionState::NotConnected => "not_connected",
+                    ConnectionState::Connecting => "connecting",
+                    ConnectionState::Connected => "connected",
+                    ConnectionState::Reconnecting => "reconnecting",
+                },
+            },
+            GroupUpdate::JoinStateChanged(client_id, state) => {
+                let (state, demux_id) = match state {
+                    JoinState::NotJoined(_) => ("not_joined", None),
+                    JoinState::Joining => ("joining", None),
+                    JoinState::Pending(demux_id) => ("pending", Some(demux_id)),
+                    JoinState::Joined(demux_id) => ("joined", Some(demux_id)),
+                };
+                Event::GroupJoinState {
+                    client_id,
+                    state,
+                    demux_id,
+                }
+            }
+            GroupUpdate::RemoteDeviceStatesChanged(client_id, states) => {
+                Event::GroupRemoteDevices {
+                    client_id,
+                    devices: states
+                        .iter()
+                        .map(|state| RemoteDevice {
+                            demux_id: state.demux_id,
+                            user_id: ByteBuf::from(state.user_id.clone()),
+                            media_keys_received: state.media_keys_received,
+                            audio_muted: state.heartbeat_state.audio_muted,
+                            video_muted: state.heartbeat_state.video_muted,
+                            presenting: state.heartbeat_state.presenting,
+                            sharing_screen: state.heartbeat_state.sharing_screen,
+                            added_time: state.added_time_as_unix_millis(),
+                            speaker_time: state.speaker_time_as_unix_millis(),
+                            forwarding_video: state.forwarding_video,
+                        })
+                        .collect(),
+                }
+            }
+            GroupUpdate::PeekChanged {
+                client_id,
+                peek_info: info,
+            } => Event::GroupPeek {
+                client_id,
+                info: peek_info(info),
+            },
+            GroupUpdate::PeekResult {
+                request_id,
+                peek_result,
+            } => match peek_result {
+                Ok(info) => Event::PeekResult {
+                    request_id,
+                    status: 200,
+                    info: Some(peek_info(info)),
+                },
+                Err(status) => Event::PeekResult {
+                    request_id,
+                    status: status.code,
+                    info: None,
+                },
+            },
+            GroupUpdate::Ended(client_id, reason, _summary) => Event::GroupCallEnded {
+                client_id,
+                reason: format!("{reason:?}"),
+            },
+            GroupUpdate::Ring {
+                group_id,
+                ring_id,
+                sender_id,
+                update,
+            } => Event::GroupRing {
+                group_id: ByteBuf::from(group_id),
+                ring_id: i64::from(ring_id),
+                sender: ByteBuf::from(sender_id),
+                update: format!("{update:?}"),
+            },
+            GroupUpdate::AudioLevels(client_id, captured, received) => Event::GroupAudioLevels {
+                client_id,
+                captured,
+                received: received
+                    .into_iter()
+                    .map(|level| Level {
+                        demux_id: level.demux_id,
+                        level: level.level,
+                    })
+                    .collect(),
+            },
+            GroupUpdate::NetworkRouteChanged(client_id, route) => Event::GroupNetworkRoute {
+                client_id,
+                relayed: route.local_relayed || route.remote_relayed,
+            },
+            GroupUpdate::Reactions(client_id, reactions) => Event::GroupReactions {
+                client_id,
+                reactions: reactions
+                    .into_iter()
+                    .map(|reaction| (reaction.demux_id, reaction.value))
+                    .collect(),
+            },
+            GroupUpdate::RaisedHands(client_id, demux_ids) => Event::GroupRaisedHands {
+                client_id,
+                demux_ids,
+            },
+            _ => return Ok(()),
+        };
+        self.send(event)
     }
 }
 
@@ -339,7 +476,9 @@ impl Endpoint {
             Box::new(reporter.clone()),
             Box::new(reporter.clone()),
         );
-        let call_manager = CallManager::new(platform, http::DelegatingClient::new(reporter.clone()))?;
+        let (requests, http_requests) = crate::http::requests();
+        let call_manager = CallManager::new(platform, http::DelegatingClient::new(requests))?;
+        crate::http::start(call_manager.clone(), http_requests);
 
         Ok(Self {
             call_manager,
@@ -454,8 +593,176 @@ impl Endpoint {
             Command::SetAudioOutput { index } => {
                 self.factory.set_audio_playout_device(index.into())?;
             }
+            command => self.handle_group(command)?,
         }
         Ok(())
+    }
+
+    /// Group calls and call links, after RingRTC's Electron endpoint.
+    fn handle_group(&mut self, command: Command) -> Result<()> {
+        let cm = &mut self.call_manager;
+        match command {
+            Command::SetSelf { uuid } => cm.set_self_uuid(uuid.into_vec())?,
+            Command::CreateGroupCall { group_id, sfu_url } => {
+                self.video_source.adapt_output_format(
+                    GROUP_CALL_MAX_VIDEO_WIDTH,
+                    GROUP_CALL_MAX_VIDEO_HEIGHT,
+                    MAX_VIDEO_FPS,
+                );
+                let client_id = cm.create_group_call_client(CreateGroupCallParams {
+                    group_id: group_id.to_vec(),
+                    sfu_url,
+                    hkdf_extra_info: Vec::new(),
+                    audio_levels_interval: Some(AUDIO_LEVELS_INTERVAL),
+                    dred_duration: 0,
+                    svc_config: None,
+                    peer_connection_factory: Some(self.factory.clone()),
+                    outgoing_audio_track: self.audio_track.clone(),
+                    outgoing_video_track: self.video_track.clone(),
+                    incoming_video_sink: Some(Box::new(self.incoming_video.clone())),
+                })?;
+                self.reporter.send(Event::GroupCallCreated {
+                    group_id,
+                    client_id,
+                })?;
+            }
+            Command::Connect { client_id } => cm.connect(client_id),
+            Command::Join { client_id } => {
+                self.video_track.set_content_hint(false);
+                cm.join(client_id);
+            }
+            Command::Leave { client_id } => {
+                self.stop_sending();
+                self.call_manager.leave(client_id);
+            }
+            Command::Disconnect { client_id } => {
+                self.stop_sending();
+                self.call_manager.disconnect(client_id);
+            }
+            Command::DeleteGroupCall { client_id } => {
+                cm.delete_group_call_client(client_id);
+                self.incoming_video.clear();
+            }
+            Command::SetMembershipProof { client_id, proof } => {
+                cm.set_membership_proof(client_id, proof.into_vec())
+            }
+            Command::SetGroupMembers { client_id, members } => cm.set_group_members(
+                client_id,
+                members
+                    .into_iter()
+                    .map(|member| sfu::GroupMember {
+                        user_id: member.user_id.into_vec(),
+                        member_id: member.member_id.into_vec(),
+                    })
+                    .collect(),
+            ),
+            Command::SetGroupAudioMuted { client_id, muted } => {
+                self.audio_track.set_enabled(!muted);
+                self.call_manager.set_outgoing_audio_muted(client_id, muted);
+            }
+            Command::SetGroupVideoMuted { client_id, muted } => {
+                self.video_track.set_enabled(!muted);
+                self.call_manager.set_outgoing_video_muted(client_id, muted);
+            }
+            Command::SetGroupScreenShare { client_id, enabled } => {
+                cm.reconfigure_video_encoder_for_screenshare(
+                    client_id,
+                    self.video_track.clone(),
+                    enabled,
+                );
+                let (width, height, fps) = if enabled {
+                    (0, 0, 0)
+                } else {
+                    (
+                        GROUP_CALL_MAX_VIDEO_WIDTH,
+                        GROUP_CALL_MAX_VIDEO_HEIGHT,
+                        MAX_VIDEO_FPS,
+                    )
+                };
+                self.video_source.adapt_output_format(width, height, fps);
+                let cm = &mut self.call_manager;
+                cm.set_sharing_screen(client_id, enabled);
+                cm.set_presenting(client_id, enabled);
+            }
+            Command::RequestVideo {
+                client_id,
+                resolutions,
+                active_speaker_height,
+            } => cm.request_video(
+                client_id,
+                resolutions
+                    .into_iter()
+                    .map(|request| group_call::VideoRequest {
+                        demux_id: request.demux_id,
+                        width: request.width,
+                        height: request.height,
+                        framerate: None,
+                    })
+                    .collect(),
+                active_speaker_height,
+            ),
+            Command::GroupRing {
+                client_id,
+                recipient,
+            } => cm.group_ring(client_id, recipient.map(ByteBuf::into_vec)),
+            Command::CancelGroupRing {
+                group_id,
+                ring_id,
+                declined,
+                busy,
+            } => cm.cancel_group_ring(
+                group_id.into_vec(),
+                RingId::from(ring_id),
+                if declined {
+                    Some(group_call::RingCancelReason::DeclinedByUser)
+                } else if busy {
+                    Some(group_call::RingCancelReason::Busy)
+                } else {
+                    None
+                },
+            )?,
+            Command::React { client_id, value } => cm.react(client_id, value),
+            Command::RaiseHand { client_id, raise } => cm.raise_hand(client_id, raise),
+            Command::ReceivedCallMessage {
+                sender,
+                sender_device,
+                local_device,
+                data,
+                age_secs,
+            } => cm.received_call_message(
+                sender.into_vec(),
+                sender_device,
+                local_device,
+                data.into_vec(),
+                Duration::from_secs(age_secs),
+            ),
+            Command::PeekGroupCall {
+                request_id,
+                sfu_url,
+                proof,
+                members,
+            } => cm.peek_group_call(
+                request_id,
+                sfu_url,
+                proof.into_vec(),
+                members
+                    .into_iter()
+                    .map(|member| sfu::GroupMember {
+                        user_id: member.user_id.into_vec(),
+                        member_id: member.member_id.into_vec(),
+                    })
+                    .collect(),
+            ),
+            _ => unreachable!("1:1 commands are handled before"),
+        }
+        Ok(())
+    }
+
+    /// Leaving a group call stops sending at once, like electron.rs.
+    fn stop_sending(&self) {
+        self.audio_track.set_enabled(false);
+        self.video_track.set_enabled(false);
+        self.video_track.set_content_hint(false);
     }
 
     fn proceed(&mut self, call_id: i64, ice_servers: Vec<IceServer>, hide_ip: bool) {

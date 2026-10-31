@@ -5,6 +5,8 @@
 #include "calls/calls_api.h"
 #include "calls/calls_call.h"
 #include "calls/calls_fake_peer.h"
+#include "calls/calls_group_call.h"
+#include "calls/calls_group_panel.h"
 #include "calls/calls_media.h"
 #include "calls/calls_panel.h"
 #include "core/core_service.h"
@@ -14,6 +16,7 @@
 #include <QtCore/QCborArray>
 #include <QtCore/QCborMap>
 #include <QtCore/QCborValue>
+#include <QtCore/QUuid>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QMediaPlayer>
 
@@ -25,6 +28,9 @@ constexpr auto kEndedShowDuration = crl::time(1500);
 
 // CallMessage.Hangup.Type.HANGUP_NEED_PERMISSION.
 constexpr auto kHangupNeedPermission = 4;
+
+// How long the fake group takes to ring us.
+constexpr auto kFakeRingDelay = crl::time(2000);
 
 [[nodiscard]] Call::EndReason ParseEndReason(const QString &reason) {
 	using Reason = Call::EndReason;
@@ -57,6 +63,10 @@ Instance::Instance(not_null<Data::Session*> session)
 	if (!_calls) {
 		return;
 	}
+	send(QCborMap{
+		{ u"type"_q, u"set_self"_q },
+		{ u"uuid"_q, QUuid(_session->service()->account().aci).toRfc4122() },
+	});
 	_session->service()->callEvents(
 	) | rpl::on_next([=](const QCborMap &event) {
 		handleCoreEvent(event);
@@ -68,6 +78,18 @@ Instance::Instance(not_null<Data::Session*> session)
 }
 
 void Instance::startFakePeer(const QString &mode) {
+	// "group": group calls join without a call server; "group-ring:<chat
+	// id>": someone rings that group.
+	if (mode.startsWith(u"group"_q)) {
+		_fakeGroup = true;
+		if (mode.startsWith(u"group-ring:"_q)) {
+			const auto id = mode.mid(11);
+			base::call_delayed(kFakeRingDelay, this, [=] {
+				fakeGroupRing(id);
+			});
+		}
+		return;
+	}
 	_fakePeer = std::make_unique<FakePeer>(
 		_session->service()->account().aci,
 		[=](QCborMap command) {
@@ -91,6 +113,8 @@ void Instance::startFakePeer(const QString &mode) {
 }
 
 Instance::~Instance() {
+	_groupPanel = nullptr;
+	_groupCall = nullptr;
 	_panel = nullptr;
 	_media = nullptr;
 	_call = nullptr;
@@ -143,14 +167,21 @@ rpl::producer<Call*> Instance::currentValue() const {
 void Instance::showPanel() {
 	if (_panel) {
 		_panel->showAndActivate();
+	} else if (_groupPanel) {
+		_groupPanel->showAndActivate();
 	}
 }
 
 void Instance::startCall(const QString &peerId, bool video) {
 	if (!_calls) {
 		return;
+	} else if (peerId.startsWith(u"group:"_q)) {
+		startGroupCall(peerId, video);
+		return;
 	} else if (_call) {
 		showPanel();
+		return;
+	} else if (_groupCall) {
 		return;
 	}
 	createCall(peerId, false, video);
@@ -200,7 +231,9 @@ void Instance::createCall(
 
 void Instance::handleCoreEvent(const QCborMap &event) {
 	const auto type = event[u"type"_q].toString();
-	if (type == u"call_signal"_q) {
+	if (handleGroupCoreEvent(type, event)) {
+		return;
+	} else if (type == u"call_signal"_q) {
 		const auto signal = event[u"signal"_q].toMap();
 		const auto offer = (signal[u"kind"_q].toString() == u"offer"_q);
 		const auto callId = event[u"call_id"_q].toInteger();
@@ -253,6 +286,9 @@ void Instance::handleCoreEvent(const QCborMap &event) {
 
 void Instance::handleEvent(const QCborMap &event) {
 	const auto type = event[u"type"_q].toString();
+	if (handleGroupEvent(type, event)) {
+		return;
+	}
 	const auto callId = event[u"call_id"_q].toInteger();
 	const auto ours = _call && _call->id() == callId;
 	if (type == u"send_signal"_q) {
@@ -273,6 +309,7 @@ void Instance::handleEvent(const QCborMap &event) {
 		const auto conversation = _session->conversation(peerId);
 		// Signal-Desktop doesn't ring for blocked or muted chats either.
 		if (_call
+			|| _groupCall
 			|| !conversation
 			|| conversation->blocked
 			|| conversation->muted) {

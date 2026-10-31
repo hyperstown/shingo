@@ -114,6 +114,19 @@ Widget::Widget(
 , _callButton(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarCall))
+, _groupCallBar(Ui::CreateChild<Ui::RpWidget>(this))
+, _groupCallTitle(Ui::CreateChild<Ui::FlatLabel>(
+	_groupCallBar.get(),
+	u"Group call"_q,
+	st::historyTopBarTitle))
+, _groupCallStatus(Ui::CreateChild<Ui::FlatLabel>(
+	_groupCallBar.get(),
+	QString(),
+	st::historyTopBarStatus))
+, _groupCallJoin(Ui::CreateChild<Ui::RoundButton>(
+	_groupCallBar.get(),
+	rpl::single(u"Join"_q),
+	st::historyGroupCallJoin))
 , _menuToggle(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarMenu))
@@ -214,6 +227,22 @@ void Widget::setupTopBar() {
 	_callButton->setClickedCallback([=] {
 		_callRequests.fire(false);
 	});
+	_groupCallJoin->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
+	_groupCallJoin->setClickedCallback([=] {
+		_callRequests.fire(false);
+	});
+	_groupCallBar->hide();
+	_groupCallBar->paintRequest(
+	) | rpl::on_next([=](QRect clip) {
+		auto p = QPainter(_groupCallBar);
+		p.fillRect(clip, st::topBarBg);
+		p.fillRect(
+			0,
+			_groupCallBar->height() - st::lineWidth,
+			_groupCallBar->width(),
+			st::lineWidth,
+			st::shadowFg);
+	}, _groupCallBar->lifetime());
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_topBar->setCursor(style::cur_pointer);
@@ -932,6 +961,14 @@ rpl::producer<bool> Widget::callRequests() const {
 	return _callRequests.events();
 }
 
+void Widget::setGroupCall(int participants) {
+	_groupCallStatus->setText((participants == 1)
+		? u"1 participant"_q
+		: u"%1 participants"_q.arg(participants));
+	_groupCallBar->setVisible(participants > 0 && !_id.isEmpty());
+	updateGeometry();
+}
+
 rpl::producer<> Widget::searchRequests() const {
 	return _searchRequests.events();
 }
@@ -1053,9 +1090,13 @@ void Widget::updateTitle() {
 	const auto timer = conversation ? conversation->expireTimer : 0;
 	_unblock->setVisible(conversation && conversation->blocked);
 	_callButton->setVisible(conversation
-		&& !conversation->group
 		&& !conversation->blocked
+		&& !conversation->left
 		&& !_session->isSelf(_id));
+	const auto group = conversation && conversation->group;
+	_callButton->setIconOverride(
+		group ? &st::historyTopBarGroupCallIcon : nullptr,
+		group ? &st::historyTopBarGroupCallIconOver : nullptr);
 	_field->setVisible(sending);
 	_send->setVisible(sending);
 	_attach->setVisible(sending);
@@ -1219,12 +1260,32 @@ void Widget::updateGeometry() {
 		panel->raise();
 		bottom = panel->height();
 	}
+	const auto &groupPadding = st::historyGroupCallBarPadding;
+	const auto groupCall = _groupCallBar->isHidden()
+		? 0
+		: st::historyGroupCallBarHeight;
+	_groupCallBar->setGeometry(0, barHeight, width(), groupCall);
+	_groupCallJoin->moveToRight(
+		groupPadding.right(),
+		(st::historyGroupCallBarHeight - _groupCallJoin->height()) / 2);
+	const auto groupLabelWidth = std::max(
+		width()
+			- groupPadding.left()
+			- groupPadding.right()
+			- _groupCallJoin->width(),
+		1);
+	_groupCallTitle->resizeToWidth(groupLabelWidth);
+	_groupCallStatus->resizeToWidth(groupLabelWidth);
+	_groupCallTitle->moveToLeft(groupPadding.left(), groupPadding.top());
+	_groupCallStatus->moveToLeft(
+		groupPadding.left(),
+		st::historyGroupCallBarStatusTop);
 	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
 	_scroll->setGeometry(
 		0,
-		barHeight,
+		barHeight + groupCall,
 		width(),
-		height() - barHeight - bottom);
+		height() - barHeight - groupCall - bottom);
 	if (_list) {
 		_list->resizeToWidth(width());
 		if (wasAtBottom) {

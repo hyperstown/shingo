@@ -160,6 +160,8 @@ fn transition_group(
         _ if status == Some(S::Deleted) => S::Deleted,
         _ if status == Some(S::Accepted) => S::Accepted,
         E::RemoteNotAccepted | E::RemoteObserved => return None,
+        // Seeing a call again doesn't undo joining or declining it.
+        E::Started if status.is_some() => status?,
         E::Accepted | E::RemoteAccepted => match status {
             None | Some(S::GenericGroupCall) => S::Joined,
             Some(S::Ringing | S::Missed | S::Declined) => S::Accepted,
@@ -236,11 +238,16 @@ fn sync_event(status: CallStatus) -> Option<call_event::Event> {
     }
 }
 
-/// Whether a call shows in its chat: incoming calls once they're
-/// decided, like Telegram's call messages.
-fn shows_message(direction: Direction, status: CallStatus) -> bool {
-    !matches!(status, CallStatus::Deleted | CallStatus::Ringing)
-        && !(direction == Direction::Incoming && status == CallStatus::Pending)
+/// Whether a call shows in its chat: incoming 1:1 calls once they're
+/// decided, like Telegram's call messages, group calls from the start.
+fn shows_message(mode: CallMode, direction: Direction, status: CallStatus) -> bool {
+    match mode {
+        CallMode::Direct => {
+            !matches!(status, CallStatus::Deleted | CallStatus::Ringing)
+                && !(direction == Direction::Incoming && status == CallStatus::Pending)
+        }
+        _ => status != CallStatus::Deleted,
+    }
 }
 
 /// The call's line in its chat, the chat list and notifications, in
@@ -358,7 +365,7 @@ impl Store {
 
         let mut update = CallUpdate::default();
         let mut message_id = previous.as_ref().and_then(|previous| previous.message_id);
-        if !shows_message(event.direction, status) {
+        if !shows_message(event.mode, event.direction, status) {
             if let Some(id) = message_id.take() {
                 self.connection()
                     .execute("DELETE FROM messages WHERE id = ?1", [id])?;
@@ -424,7 +431,7 @@ impl Store {
             status,
             duration: None,
         };
-        let message_id = if shows_message(call.direction, status) {
+        let message_id = if shows_message(call.mode, call.direction, status) {
             self.insert_call_message(call, &item, call.timestamp, Some(read))?
         } else {
             None
@@ -775,6 +782,8 @@ mod tests {
         assert_eq!(transition_group(Some(S::Ringing), E::Accepted, Incoming), Some(S::Accepted));
         assert_eq!(transition_group(Some(S::Ringing), E::Hangup, Incoming), Some(S::Declined));
         assert_eq!(transition_group(None, E::RemoteNotAccepted, Incoming), None);
+        // Peeking at a call again doesn't undo having joined it.
+        assert_eq!(transition_group(Some(S::Joined), E::Started, Incoming), Some(S::Joined));
     }
 
     #[test]

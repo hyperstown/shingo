@@ -7,6 +7,7 @@
 //! and too frequent for CBOR.
 
 mod endpoint;
+mod http;
 mod messages;
 #[cfg(test)]
 mod tests;

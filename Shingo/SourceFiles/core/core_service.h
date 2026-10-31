@@ -198,6 +198,22 @@ public:
 		bool incoming,
 		const QString &event,
 		crl::time duration = 0);
+	// The same for a group's call, which `ringerId` started.
+	void recordGroupCall(
+		const QString &conversationId,
+		int64 callId,
+		const QString &ringerId,
+		const QString &event);
+	// A group call's message from the calls library: its send_call_message
+	// or send_call_message_to_group event as it is.
+	void sendCallOpaque(const QCborMap &message);
+	// What a group's call needs: the members and, with `proof`, the token
+	// from the groups server. Comes as a group_call_auth call event.
+	void requestGroupCallAuth(const QString &conversationId, bool proof);
+	// Tells the group we joined or left its call, so their apps look.
+	void sendGroupCallUpdate(
+		const QString &conversationId,
+		const QString &eraId);
 
 	[[nodiscard]] auto conversationsLoaded() const
 		-> rpl::producer<std::vector<Data::Conversation>>;
@@ -221,7 +237,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::ExportResult> exportResults() const;
 	[[nodiscard]] rpl::producer<QString> groupCreated() const;
 	// What the network says about calls, for the calls library: the
-	// call_signal, call_signal_sent and ice_servers events as they come.
+	// call_signal, call_signal_sent, ice_servers, call_opaque,
+	// group_call_auth and group_call_update events as they come.
 	[[nodiscard]] rpl::producer<QCborMap> callEvents() const;
 	[[nodiscard]] auto callsLoaded() const
 		-> rpl::producer<std::vector<Data::CallRecord>>;

@@ -76,6 +76,11 @@ struct Sender {
     e164: Option<String>,
 }
 
+/// Group call updates only mean something in groups.
+fn group_conversation(conversation_id: &str) -> bool {
+    conversation_id.starts_with("group:")
+}
+
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -520,7 +525,30 @@ impl Receiver {
         sender: &Sender,
         message: &proto::CallMessage,
     ) -> Result<Vec<Event>> {
-        if sender.service_id == self.aci.service_id_string()
+        let ours = sender.service_id == self.aci.service_id_string();
+        // Group calls' own messages, also from our other devices, as when
+        // a ring was answered there.
+        if let Some(opaque) = &message.opaque {
+            let (Some(data), Some(aci)) = (
+                opaque.data.clone(),
+                Aci::parse_from_service_id_string(&sender.service_id),
+            ) else {
+                return Ok(Vec::new());
+            };
+            if !ours && self.is_blocked(&sender.service_id, &sender.service_id)? {
+                return Ok(Vec::new());
+            }
+            use proto::call_message::opaque::Urgency;
+            return Ok(vec![Event::CallOpaque {
+                sender: serde_bytes::ByteBuf::from(aci.service_id_binary()),
+                sender_device: sender.device.into(),
+                receiver_device: self.device_id.into(),
+                age_secs: now_millis().saturating_sub(envelope.server_timestamp()) / 1000,
+                data: serde_bytes::ByteBuf::from(data),
+                urgent: opaque.urgency() == Urgency::HandleImmediately,
+            }]);
+        }
+        if ours
             || message
                 .destination_device_id
                 .is_some_and(|device| device != u32::from(self.device_id))
@@ -569,7 +597,7 @@ impl Receiver {
             _ => {}
         }
         let update = self.store.apply_call_event(&details)?;
-        Ok(self.call_update_events(&details.peer_id, update)?)
+        self.call_update_events(&details.peer_id, update)
     }
 
     fn call_update_events(
@@ -700,6 +728,17 @@ impl Receiver {
             self.conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
         if self.is_blocked(&sender.service_id, &conversation_id)? {
             return Ok(Vec::new());
+        }
+        // Someone joined the group's call: a nudge to look who's in it,
+        // not a message; mirrors Signal-Desktop's
+        // handleGroupCallUpdateMessage.
+        if let Some(update) = &message.group_call_update
+            && group_conversation(&conversation_id)
+        {
+            return Ok(vec![Event::GroupCallUpdate {
+                conversation_id,
+                era_id: update.era_id.clone(),
+            }]);
         }
         if let Some(delete) = &message.delete {
             return self.apply_remote_delete(
@@ -1574,6 +1613,47 @@ mod tests {
         receiver.handle_message_request_response(&block).unwrap();
         let events = deliver(&receiver, &our_address, &mut alice, &offer(4, None), 4000);
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn group_call_messages_go_to_the_calls_library() {
+        let (receiver, our_address, mut alice) = setup();
+        let opaque = proto::Content {
+            content: Some(proto::content::Content::CallMessage(proto::CallMessage {
+                opaque: Some(proto::call_message::Opaque {
+                    data: Some(vec![7, 8]),
+                    urgency: Some(proto::call_message::opaque::Urgency::HandleImmediately.into()),
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let events = deliver(&receiver, &our_address, &mut alice, &opaque, 1000);
+        let [Event::CallOpaque { sender, data, urgent, .. }] = &events[..] else {
+            panic!("expected a group call message, got {events:?}");
+        };
+        assert_eq!(sender.as_slice(), alice.aci.service_id_binary().as_slice());
+        assert_eq!(data.as_slice(), [7, 8]);
+        assert!(*urgent);
+
+        // Someone joined a group's call: no message, a nudge to peek.
+        let update = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                timestamp: Some(2000),
+                group_call_update: Some(proto::data_message::GroupCallUpdate {
+                    era_id: Some("abc".into()),
+                }),
+                group_v2: Some(proto::GroupContextV2 {
+                    master_key: Some(vec![4u8; 32]),
+                    revision: Some(1),
+                    group_change: None,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let events = deliver(&receiver, &our_address, &mut alice, &update, 2000);
+        assert!(matches!(&events[..], [Event::GroupCallUpdate { era_id: Some(era), .. }] if era == "abc"));
     }
 
     #[test]

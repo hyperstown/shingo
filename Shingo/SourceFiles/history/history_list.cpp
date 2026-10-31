@@ -1107,8 +1107,8 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	if (pressed.call) {
-		const auto &call = _elements[pressed.element].data.call;
-		if (call && !call->group) {
+		// In a group it joins the group's call.
+		if (const auto &call = _elements[pressed.element].data.call) {
 			_callRequests.fire_copy(call->video);
 		}
 	} else if (pressed.link) {

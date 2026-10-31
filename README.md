@@ -81,6 +81,13 @@ Early. Implemented so far:
   calls with people outside your contacts go through Signal's relay so
   they don't learn your IP address (Settings > Always relay calls does
   that for everyone)
+- Group calls through Signal's call server: Telegram's group call button
+  in a group's header starts or joins its call, ringing the members of
+  groups under 16 like Signal; a bar over the chat shows when its call
+  is on, with Join, and incoming rings come with Decline and Accept. The
+  call window shows everyone in a grid, with their video or photo, who
+  is muted and who speaks, and has the same camera, screen sharing and
+  mute controls
 - Call history like Telegram's: calls show in their chat as call
   messages (click one to call back), a bar over the chats while a call
   goes on, and Calls in the side menu lists them all. It syncs with your
@@ -133,8 +140,7 @@ Early. Implemented so far:
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the
 composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
-group invites, sealed sender for outgoing messages, group calls, call
-links, stories. The local database and attachments are not encrypted at
+group invites, sealed sender for outgoing messages, call links, stories. The local database and attachments are not encrypted at
 rest yet.
 
 ## Building

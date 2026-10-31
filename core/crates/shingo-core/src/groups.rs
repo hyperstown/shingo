@@ -311,6 +311,45 @@ pub async fn fetch(
     Ok(decrypt_state(secret, group))
 }
 
+/// The token that proves to the call server we're in the group, from
+/// /v2/groups/token; mirrors Signal-Desktop's `fetchMembershipProof`.
+pub async fn call_token(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    secret: &GroupSecretParams,
+) -> Result<String> {
+    let credential = auth_credential(chat, store, account).await?;
+    let mut request = https::Request::get(https::STORAGE_HOST, "/v2/groups/token", MAX_GROUP_SIZE);
+    request
+        .headers
+        .insert(http::header::AUTHORIZATION, group_auth(secret, &credential));
+    request.headers.insert(
+        http::header::ACCEPT,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    let response = https::send(request).await?;
+    match response.status {
+        StatusCode::FORBIDDEN => return Err(GroupError::NotMember),
+        status if !status.is_success() => {
+            return Err(GroupError::Server(format!("group call token: {status}")));
+        }
+        _ => {}
+    }
+    proto::ExternalGroupCredential::decode(response.body.as_slice())
+        .map(|credential| credential.token)
+        .map_err(|_| GroupError::Malformed("group call token"))
+}
+
+/// A member as the call server knows them: their ACI's bytes and that ACI
+/// encrypted for the group.
+pub fn call_member(secret: &GroupSecretParams, aci: Aci) -> (Vec<u8>, Vec<u8>) {
+    (
+        aci.service_id_binary(),
+        zkgroup::serialize(&secret.encrypt_service_id(aci.into())),
+    )
+}
+
 #[derive(Deserialize)]
 struct CredentialResponse {
     credential: Option<String>,

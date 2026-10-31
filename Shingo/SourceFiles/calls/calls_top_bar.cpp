@@ -1,8 +1,9 @@
 // This file is part of Shingo, a native Signal client.
-// Mirrors Telegram Desktop's calls/calls_top_bar.cpp for 1:1 calls.
+// Mirrors Telegram Desktop's calls/calls_top_bar.cpp.
 #include "calls/calls_top_bar.h"
 
 #include "calls/calls_call.h"
+#include "calls/calls_group_call.h"
 #include "data/data_session.h"
 #include "ui/abstract_button.h"
 #include "ui/painter.h"
@@ -18,14 +19,53 @@ TopBar::TopBar(
 	QWidget *parent,
 	not_null<Data::Session*> session,
 	not_null<Call*> call)
+: TopBar(parent, session, Source{
+	.peerId = call->peerId(),
+	.muted = [=] { return call->muted(); },
+	.mutedValue = call->mutedValue(),
+	.setMuted = [=](bool muted) { call->setMuted(muted); },
+	.hangup = [=] { call->hangup(); },
+	.startedAt = [=] {
+		return (call->state() == Call::State::Established)
+			? call->establishedAt()
+			: crl::time(0);
+	},
+	.stateChanges = call->stateValue() | rpl::to_empty,
+}) {
+}
+
+TopBar::TopBar(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	not_null<GroupCall*> call)
+: TopBar(parent, session, Source{
+	.peerId = call->conversationId(),
+	.group = true,
+	.muted = [=] { return call->muted(); },
+	.mutedValue = call->mutedValue(),
+	.setMuted = [=](bool muted) { call->setMuted(muted); },
+	.hangup = [=] { call->leave(); },
+	.startedAt = [=] {
+		return (call->state() == GroupCall::State::Joined)
+			? call->joinedAt()
+			: crl::time(0);
+	},
+	.stateChanges = call->stateValue() | rpl::to_empty,
+}) {
+}
+
+TopBar::TopBar(
+	QWidget *parent,
+	not_null<Data::Session*> session,
+	Source source)
 : RpWidget(parent)
-, _call(call)
+, _source(std::move(source))
 , _mute(Ui::CreateChild<Ui::IconButton>(this, st::callBarMuteToggle))
 , _duration(Ui::CreateChild<Ui::FlatLabel>(this, st::callBarLabel))
 , _info(Ui::CreateChild<Ui::AbstractButton>(this))
 , _name(Ui::CreateChild<Ui::FlatLabel>(
 	this,
-	session->name(call->peerId()),
+	session->name(_source.peerId),
 	st::callBarInfoLabel))
 , _hangup(Ui::CreateChild<Ui::IconButton>(this, st::callBarHangup))
 , _durationTimer([=] { updateDuration(); }) {
@@ -35,21 +75,23 @@ TopBar::TopBar(
 	_info->lower();
 
 	_mute->setClickedCallback([=] {
-		_call->setMuted(!_call->muted());
+		_source.setMuted(!_source.muted());
 	});
 	_hangup->setClickedCallback([=] {
-		_call->hangup();
+		_source.hangup();
 	});
-	_call->mutedValue(
+	std::move(
+		_source.mutedValue
 	) | rpl::on_next([=](bool muted) {
 		_mute->setIconOverride(
 			muted ? &st::callBarUnmuteIcon : nullptr,
 			muted ? &st::callBarUnmuteIcon : nullptr);
 		update();
 	}, lifetime());
-	_call->stateValue(
-	) | rpl::on_next([=](Call::State state) {
-		if (state == Call::State::Established) {
+	std::move(
+		_source.stateChanges
+	) | rpl::on_next([=] {
+		if (_source.startedAt()) {
 			_durationTimer.callEach(1000);
 		} else {
 			_durationTimer.cancel();
@@ -58,15 +100,14 @@ TopBar::TopBar(
 	}, lifetime());
 	session->conversationsChanged(
 	) | rpl::on_next([=] {
-		_name->setText(session->name(_call->peerId()));
+		_name->setText(session->name(_source.peerId));
 		updateControlsGeometry();
 	}, lifetime());
 
 	paintRequest(
 	) | rpl::on_next([=](QRect clip) {
-		QPainter(this).fillRect(
-			clip,
-			_call->muted() ? st::callBarBgMuted : st::callBarBg);
+		auto p = QPainter(this);
+		paint(p, clip);
 	}, lifetime());
 	widthValue(
 	) | rpl::on_next([=] {
@@ -74,13 +115,31 @@ TopBar::TopBar(
 	}, lifetime());
 }
 
+// Telegram fills 1:1 calls' bar plainly and group calls' with its live
+// gradient, green while we talk and blue while muted.
+void TopBar::paint(QPainter &p, QRect clip) {
+	const auto muted = _source.muted();
+	if (!_source.group) {
+		p.fillRect(clip, muted ? st::callBarBgMuted : st::callBarBg);
+		return;
+	}
+	auto gradient = QLinearGradient(0, 0, width(), 0);
+	gradient.setColorAt(0., muted
+		? st::groupCallMuted1->c
+		: st::groupCallLive1->c);
+	gradient.setColorAt(1., muted
+		? st::groupCallMuted2->c
+		: st::groupCallLive2->c);
+	p.fillRect(clip, gradient);
+}
+
 rpl::producer<> TopBar::panelRequests() const {
 	return _info->clicks() | rpl::to_empty;
 }
 
 void TopBar::updateDuration() {
-	const auto since = _call->establishedAt();
-	if (!since || _call->state() == Call::State::Ended) {
+	const auto since = _source.startedAt();
+	if (!since) {
 		_duration->setText(QString());
 	} else {
 		const auto seconds = int((crl::now() - since) / 1000);

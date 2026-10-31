@@ -2,6 +2,7 @@
 #include "window/session_widget.h"
 
 #include "calls/calls_call.h"
+#include "calls/calls_group_call.h"
 #include "calls/calls_instance.h"
 #include "calls/calls_top_bar.h"
 #include "chat_helpers/spelling.h"
@@ -117,13 +118,18 @@ SessionWidget::SessionWidget(
 	) | rpl::on_next([=](bool video) {
 		_calls->startCall(history->conversationId(), video);
 	}, lifetime());
-	_calls->currentValue(
-	) | rpl::on_next([=](Calls::Call *call) {
-		_callBar = nullptr;
-		if (call) {
-			showCallBar(call);
-		}
-		updateGeometry();
+	rpl::merge(
+		_calls->currentValue() | rpl::to_empty,
+		_calls->currentGroupValue() | rpl::to_empty
+	) | rpl::on_next([=] {
+		refreshCallBar();
+		refreshGroupCallBar();
+	}, lifetime());
+	_calls->peekUpdates(
+	) | rpl::filter([=](const QString &id) {
+		return (id == history->conversationId());
+	}) | rpl::on_next([=] {
+		refreshGroupCallBar();
 	}, lifetime());
 
 	sizeValue(
@@ -132,22 +138,54 @@ SessionWidget::SessionWidget(
 	}, lifetime());
 }
 
-void SessionWidget::showCallBar(not_null<Calls::Call*> call) {
-	_callBar = base::make_unique_q<Calls::TopBar>(this, _session.get(), call);
-	const auto bar = _callBar.get();
-	bar->panelRequests(
-	) | rpl::on_next([=] {
-		_calls->showPanel();
-	}, bar->lifetime());
-	// Like Telegram, once the call is on, not while it rings here.
-	call->stateValue(
-	) | rpl::on_next([=](Calls::Call::State state) {
-		using State = Calls::Call::State;
-		const auto ringing = call->incoming()
-			&& (state == State::Starting || state == State::Ringing);
-		bar->setVisible(!ringing && state != State::Ended);
-		updateGeometry();
-	}, bar->lifetime());
+void SessionWidget::refreshCallBar() {
+	_callBar = nullptr;
+	if (const auto call = _calls->current()) {
+		_callBar = base::make_unique_q<Calls::TopBar>(
+			this,
+			_session.get(),
+			call);
+		const auto bar = _callBar.get();
+		// Like Telegram, once the call is on, not while it rings here.
+		call->stateValue(
+		) | rpl::on_next([=](Calls::Call::State state) {
+			using State = Calls::Call::State;
+			const auto ringing = call->incoming()
+				&& (state == State::Starting || state == State::Ringing);
+			bar->setVisible(!ringing && state != State::Ended);
+			updateGeometry();
+		}, bar->lifetime());
+	} else if (const auto group = _calls->currentGroup()) {
+		_callBar = base::make_unique_q<Calls::TopBar>(
+			this,
+			_session.get(),
+			group);
+		const auto bar = _callBar.get();
+		group->stateValue(
+		) | rpl::on_next([=](Calls::GroupCall::State state) {
+			using State = Calls::GroupCall::State;
+			bar->setVisible(state != State::Ringing && state != State::Ended);
+			updateGeometry();
+			refreshGroupCallBar();
+		}, bar->lifetime());
+	}
+	if (const auto bar = _callBar.get()) {
+		bar->panelRequests(
+		) | rpl::on_next([=] {
+			_calls->showPanel();
+		}, bar->lifetime());
+	}
+	updateGeometry();
+}
+
+void SessionWidget::refreshGroupCallBar() {
+	const auto history = _chat->history();
+	const auto &id = history->conversationId();
+	const auto group = _calls->currentGroup();
+	const auto inIt = group
+		&& group->conversationId() == id
+		&& group->state() != Calls::GroupCall::State::Ringing;
+	history->setGroupCall(inIt ? 0 : _calls->peekCount(id));
 }
 
 void SessionWidget::updateGeometry() {
@@ -245,6 +283,11 @@ void SessionWidget::showConversation(const QString &id) {
 	}
 	_dialogs->setActive(id);
 	_chat->showConversation(id);
+	// Like Signal-Desktop, opening a group looks whether its call is on.
+	if (id.startsWith(u"group:"_q)) {
+		_calls->peek(id);
+	}
+	refreshGroupCallBar();
 }
 
 } // namespace Window

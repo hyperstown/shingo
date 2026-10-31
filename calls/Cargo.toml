@@ -18,6 +18,9 @@ crate-type = ["cdylib"]
 ringrtc = { git = "https://github.com/signalapp/ringrtc", tag = "v2.72.1", features = ["prebuilt_webrtc"] }
 
 anyhow = "1.0.100"
+hex = "0.4.3"
+# The call server's HTTPS, on rustls so nothing meets OpenSSL.
+ureq = { version = "3.1.4", default-features = false, features = ["rustls"] }
 ciborium = "0.2"
 env_logger = "0.11.7"
 log = "0.4.29"

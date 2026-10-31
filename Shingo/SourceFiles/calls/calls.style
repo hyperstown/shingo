@@ -283,3 +283,31 @@ callCameraReDial: IconButton(callReDial) {
 	icon: icon {{ "calls/call_camera_active", menuIconFg }};
 	iconOver: icon {{ "calls/call_camera_active", menuIconFgOver }};
 }
+
+// A group's call, after Telegram's group call window.
+groupCallHeaderHeight: 56px;
+groupCallTitleTop: 8px;
+groupCallSubtitleTop: 30px;
+groupCallTitleLabel: FlatLabel(defaultFlatLabel) {
+	maxHeight: 22px;
+	textFg: groupCallMembersFg;
+	align: align(top);
+	style: TextStyle(defaultTextStyle) {
+		font: font(14px semibold);
+	}
+}
+groupCallSubtitleLabel: FlatLabel(defaultFlatLabel) {
+	maxHeight: 18px;
+	textFg: groupCallMemberNotJoinedStatus;
+	align: align(top);
+}
+groupCallTileSkip: 6px;
+groupCallTileRadius: 10px;
+groupCallTileShadowHeight: 40px;
+groupCallTileNameLeft: 15px;
+groupCallTileNameBottom: 10px;
+groupCallTilePhotoSize: 72px;
+groupCallTileMutedIcon: icon {{ "calls/video_mini_mute", groupCallVideoTextFg }};
+groupCallTileMutedSkip: 6px;
+groupCallTileMutedLine: 2px;
+groupCallTileSpeakingWidth: 2px;

@@ -36,6 +36,20 @@ historyTopBarCall: IconButton(historyTopBarInfo) {
 	icon: icon {{ "top_bar_call", menuIconFg }};
 	iconOver: icon {{ "top_bar_call", menuIconFgOver }};
 }
+historyTopBarGroupCallIcon: icon {{ "top_bar_group_call", menuIconFg }};
+historyTopBarGroupCallIconOver: icon {{ "top_bar_group_call", menuIconFgOver }};
+
+// A group's call that goes on, over its chat like Telegram's video chat
+// bar.
+historyGroupCallBarHeight: 48px;
+historyGroupCallBarPadding: margins(16px, 6px, 12px, 6px);
+historyGroupCallBarStatusTop: 24px;
+historyGroupCallJoin: RoundButton(defaultActiveButton) {
+	width: -28px;
+	height: 28px;
+	textTop: 5px;
+	radius: 14px;
+}
 historyTopBarMenu: IconButton(historyTopBarInfo) {
 	width: 44px;
 	icon: menuToggleIcon;

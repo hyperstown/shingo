@@ -17,6 +17,7 @@ class BoxContent;
 class FlatButton;
 class FlatLabel;
 class IconButton;
+class RoundButton;
 class IconButtonWithText;
 class InputField;
 class PopupMenu;
@@ -58,8 +59,11 @@ public:
 	[[nodiscard]] rpl::producer<> infoToggleRequests() const;
 	// The search button: search messages in this chat.
 	[[nodiscard]] rpl::producer<> searchRequests() const;
-	// The call button, or a video call from the menu.
+	// The call button, or a video call from the menu; in a group, joining
+	// its call.
 	[[nodiscard]] rpl::producer<bool> callRequests() const;
+	// How many are in the group's call, 0 for none or if we're in it.
+	void setGroupCall(int participants);
 	// The chat a search is limited to, which keeps our button pressed.
 	void setSearchInChat(const QString &id);
 	// Without a chat list next to it there is nowhere to search.
@@ -128,6 +132,10 @@ private:
 	not_null<Ui::IconButton*> _infoToggle;
 	not_null<Ui::IconButton*> _searchButton;
 	not_null<Ui::IconButton*> _callButton;
+	not_null<Ui::RpWidget*> _groupCallBar;
+	not_null<Ui::FlatLabel*> _groupCallTitle;
+	not_null<Ui::FlatLabel*> _groupCallStatus;
+	not_null<Ui::RoundButton*> _groupCallJoin;
 	not_null<Ui::IconButton*> _menuToggle;
 	rpl::event_stream<> _infoToggleRequests;
 	rpl::event_stream<> _searchRequests;
