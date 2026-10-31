@@ -86,3 +86,17 @@ wallpaperFileButton: SettingsButton(defaultSettingsButton) {
 }
 wallpaperFileIcon: icon {{ "info/info_media_photo", windowBoldFg }};
 wallpaperFileSkip: 8px;
+
+// Settings, with Telegram's list of categories.
+settingsBoxWidth: 440px;
+settingsCategoriesSkip: 6px;
+settingsCategoryButton: SettingsButton(defaultSettingsButton) {
+	style: boxTextStyle;
+	padding: margins(60px, 10px, 22px, 10px);
+	iconLeft: 20px;
+}
+settingsIconAccount: icon {{ "menu/profile", menuIconFg }};
+settingsIconNotifications: icon {{ "menu/info_notifications", menuIconFg }};
+settingsIconChat: icon {{ "menu/chat_bubble", menuIconFg }};
+settingsIconCalls: icon {{ "menu/unmute", menuIconFg }};
+settingsIconAdvanced: icon {{ "menu/manage", menuIconFg }};

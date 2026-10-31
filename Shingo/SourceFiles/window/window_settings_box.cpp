@@ -5,6 +5,7 @@
 #include "chat_helpers/dictionaries_box.h"
 #include "chat_helpers/spelling.h"
 #include "core/settings.h"
+#include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
@@ -121,57 +122,70 @@ void CooldownBox(not_null<Ui::GenericBox*> box) {
 	});
 }
 
-} // namespace
+void AddSection(not_null<Ui::GenericBox*> box, const QString &title) {
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(box, title, st::settingsSectionTitle),
+		st::settingsSectionTitlePadding);
+}
 
-void SettingsBox(
+not_null<Ui::SettingsButton*> AddToggle(
 		not_null<Ui::GenericBox*> box,
-		bool trayAvailable,
-		Calls::Devices *devices,
+		const QString &text,
+		bool value,
+		Fn<void(bool)> save) {
+	const auto button = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(text),
+			st::settingsToggle),
+		style::margins());
+	button->toggleOn(rpl::single(value));
+	button->toggledChanges(
+	) | rpl::on_next(std::move(save), button->lifetime());
+	return button;
+}
+
+void AddAbout(not_null<Ui::GenericBox*> box, const QString &text) {
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(box, text, st::boxDividerLabel),
+		st::settingsAboutPadding);
+}
+
+// A page of the settings, which goes back to their list when closed.
+void SetupPage(not_null<Ui::GenericBox*> box, const QString &title) {
+	box->setTitle(rpl::single(title));
+	box->setWidth(st::settingsBoxWidth);
+	box->addButton(rpl::single(u"Close"_q), [=] {
+		box->closeBox();
+	});
+}
+
+void FinishPage(not_null<Ui::GenericBox*> box) {
+	box->addSkip(st::settingsBottomSkip);
+}
+
+void NotificationsPage(
+		not_null<Ui::GenericBox*> box,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
-	box->setTitle(rpl::single(u"Settings"_q));
-	box->setWidth(st::boxWideWidth);
-
-	const auto section = [&](const QString &title) {
-		box->addRow(
-			object_ptr<Ui::FlatLabel>(box, title, st::settingsSectionTitle),
-			st::settingsSectionTitlePadding);
-	};
-	const auto toggle = [&](
-			const QString &text,
-			bool value,
-			Fn<void(bool)> save) {
-		const auto button = box->addRow(
-			object_ptr<Ui::SettingsButton>(
-				box,
-				rpl::single(text),
-				st::settingsToggle),
-			style::margins());
-		button->toggleOn(rpl::single(value));
-		button->toggledChanges(
-		) | rpl::on_next(std::move(save), button->lifetime());
-		return button;
-	};
-
-	section(u"Night mode"_q);
-	toggle(
-		u"Match the system's dark mode"_q,
-		Theme::AutoNightMode(),
-		Theme::SetAutoNightMode);
-
-	section(u"Notifications"_q);
-	toggle(
+	SetupPage(box, u"Notifications and Sounds"_q);
+	AddSection(box, u"Notifications"_q);
+	AddToggle(
+		box,
 		u"Desktop notifications"_q,
 		Core::NotificationsSetting(),
 		Core::SetNotificationsSetting);
-	toggle(
+	AddToggle(
+		box,
 		u"Show sender and message"_q,
 		Core::NotificationPreviewSetting(),
 		Core::SetNotificationPreviewSetting);
-	toggle(
+	AddToggle(
+		box,
 		u"Sound"_q,
 		Core::NotificationSoundSetting(),
 		Core::SetNotificationSoundSetting);
-	const auto cooldown = toggle(
+	const auto cooldown = AddToggle(
+		box,
 		u"Notification cooldown"_q,
 		Core::NotificationCooldownSetting(),
 		Core::SetNotificationCooldownSetting);
@@ -196,17 +210,49 @@ void SettingsBox(
 	cooldownTime->entity()->setClickedCallback([=] {
 		showBox(Box(CooldownBox));
 	});
+	FinishPage(box);
+}
 
-	// Signal-Desktop's Settings > Calls, with Telegram's device buttons.
-	section(u"Calls"_q);
-	toggle(
-		u"Enable incoming calls"_q,
-		Core::IncomingCallsSetting(),
-		Core::SetIncomingCallsSetting);
-	toggle(
-		u"Play calling sounds"_q,
-		Core::CallSoundsSetting(),
-		Core::SetCallSoundsSetting);
+void ChatPage(
+		not_null<Ui::GenericBox*> box,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
+	SetupPage(box, u"Chat Settings"_q);
+	AddSection(box, u"Night mode"_q);
+	AddToggle(
+		box,
+		u"Match the system's dark mode"_q,
+		Theme::AutoNightMode(),
+		Theme::SetAutoNightMode);
+	// Like Telegram's Settings > Advanced > Spell checker.
+	AddSection(box, u"Spell checker"_q);
+	AddToggle(
+		box,
+		u"Spell checker"_q,
+		Core::SpellcheckerSetting(),
+		Spelling::SetSpellcheckerEnabled);
+	AddToggle(
+		box,
+		u"Download dictionaries automatically"_q,
+		Core::AutoDownloadDictionariesSetting(),
+		Spelling::SetAutoDownload);
+	const auto manage = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(u"Manage dictionaries"_q),
+			st::settingsToggle),
+		style::margins());
+	manage->setClickedCallback([=] {
+		showBox(Box(Spelling::ManageDictionariesBox));
+	});
+	FinishPage(box);
+}
+
+// Telegram's "Speakers and Camera" with Signal-Desktop's Settings > Calls.
+void CallsPage(
+		not_null<Ui::GenericBox*> box,
+		Calls::Devices *devices,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
+	SetupPage(box, u"Speakers and Camera"_q);
 	if (devices) {
 		struct Kind {
 			QString title;
@@ -242,6 +288,7 @@ void SettingsBox(
 					kind.choose));
 			});
 		};
+		AddSection(box, u"Devices"_q);
 		device({
 			.title = u"Speakers"_q,
 			.names = [=] { return devices->speakers(); },
@@ -261,46 +308,85 @@ void SettingsBox(
 			.choose = [=](int index) { devices->chooseCamera(index); },
 		});
 	}
-	toggle(
+	AddSection(box, u"Calls"_q);
+	AddToggle(
+		box,
+		u"Enable incoming calls"_q,
+		Core::IncomingCallsSetting(),
+		Core::SetIncomingCallsSetting);
+	AddToggle(
+		box,
+		u"Play calling sounds"_q,
+		Core::CallSoundsSetting(),
+		Core::SetCallSoundsSetting);
+	AddToggle(
+		box,
 		u"Always relay calls"_q,
 		Core::AlwaysRelayCallsSetting(),
 		Core::SetAlwaysRelayCallsSetting);
-	box->addRow(
-		object_ptr<Ui::FlatLabel>(
-			box,
-			u"Calls go through Signal's server, so even your contacts "
-				"don't learn your IP address. The quality is lower."_q,
-			st::boxDividerLabel),
-		st::settingsAboutPadding);
+	AddAbout(
+		box,
+		u"Calls go through Signal's server, so even your contacts "
+			"don't learn your IP address. The quality is lower."_q);
+	FinishPage(box);
+}
 
-	if (trayAvailable) {
-		section(u"System integration"_q);
-		toggle(
-			u"Show tray icon"_q,
-			Core::TrayIconSetting(),
-			Core::SetTrayIconSetting);
+void AdvancedPage(not_null<Ui::GenericBox*> box) {
+	SetupPage(box, u"Advanced"_q);
+	AddSection(box, u"System integration"_q);
+	AddToggle(
+		box,
+		u"Show tray icon"_q,
+		Core::TrayIconSetting(),
+		Core::SetTrayIconSetting);
+	FinishPage(box);
+}
+
+} // namespace
+
+void SettingsBox(
+		not_null<Ui::GenericBox*> box,
+		bool trayAvailable,
+		Calls::Devices *devices,
+		SettingsActions actions) {
+	box->setTitle(rpl::single(u"Settings"_q));
+	box->setWidth(st::settingsBoxWidth);
+	box->addSkip(st::settingsCategoriesSkip);
+
+	const auto showBox = actions.showBox;
+	const auto category = [&](
+			const QString &text,
+			const style::icon &icon,
+			Fn<void()> open) {
+		const auto button = box->addRow(
+			object_ptr<Ui::SettingsButton>(
+				box,
+				rpl::single(text),
+				st::settingsCategoryButton),
+			style::margins());
+		Ui::AddButtonIcon(button, icon);
+		button->setClickedCallback(std::move(open));
+	};
+	if (const auto showProfile = actions.showProfile) {
+		category(u"My Account"_q, st::settingsIconAccount, showProfile);
 	}
-	// Like Telegram's Settings > Advanced > Spell checker.
-	section(u"Spell checker"_q);
-	toggle(
-		u"Spell checker"_q,
-		Core::SpellcheckerSetting(),
-		Spelling::SetSpellcheckerEnabled);
-	toggle(
-		u"Download dictionaries automatically"_q,
-		Core::AutoDownloadDictionariesSetting(),
-		Spelling::SetAutoDownload);
-	const auto manage = box->addRow(
-		object_ptr<Ui::SettingsButton>(
-			box,
-			rpl::single(u"Manage dictionaries"_q),
-			st::settingsToggle),
-		style::margins());
-	manage->setClickedCallback([=] {
-		showBox(Box(Spelling::ManageDictionariesBox));
+	category(
+		u"Notifications and Sounds"_q,
+		st::settingsIconNotifications,
+		[=] { showBox(Box(NotificationsPage, showBox)); });
+	category(u"Chat Settings"_q, st::settingsIconChat, [=] {
+		showBox(Box(ChatPage, showBox));
 	});
+	category(u"Speakers and Camera"_q, st::settingsIconCalls, [=] {
+		showBox(Box(CallsPage, devices, showBox));
+	});
+	if (trayAvailable) {
+		category(u"Advanced"_q, st::settingsIconAdvanced, [=] {
+			showBox(Box(AdvancedPage));
+		});
+	}
 
-	box->addSkip(st::settingsBottomSkip);
+	box->addSkip(st::settingsCategoriesSkip);
 	box->addButton(rpl::single(u"Close"_q), [=] {
 		box->closeBox();
 	});

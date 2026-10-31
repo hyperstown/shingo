@@ -123,8 +123,13 @@ void MainWindow::showSettings() {
 	_layer->showBox(
 		Box(SettingsBox, _tray->available(), _session
 			? _session->calls()->devices().get()
-			: nullptr, [=](object_ptr<Ui::BoxContent> box) {
-			showBox(std::move(box));
+			: nullptr, SettingsActions{
+			.showBox = [=](object_ptr<Ui::BoxContent> box) {
+				showBox(std::move(box));
+			},
+			.showProfile = _session
+				? Fn<void()>([=] { showMyProfile(); })
+				: nullptr,
 		}),
 		Ui::LayerOption::CloseOther,
 		anim::type::normal);
