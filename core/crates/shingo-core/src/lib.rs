@@ -413,10 +413,12 @@ pub enum Event {
         data: ByteBuf,
         urgent: bool,
     },
-    /// See `GetGroupCallAuth`; `proof` is missing when it couldn't be had.
+    /// See `GetGroupCallAuth`; `proof` is missing when it wasn't asked
+    /// for, as `with_proof` says, or couldn't be had.
     GroupCallAuth {
         conversation_id: String,
         group_id: ByteBuf,
+        with_proof: bool,
         proof: Option<ByteBuf>,
         members: Vec<GroupCallMember>,
     },
@@ -2562,6 +2564,7 @@ impl Shared {
         self.queue.push(Event::GroupCallAuth {
             conversation_id,
             group_id: ByteBuf::from(secret.get_group_identifier().to_vec()),
+            with_proof,
             proof,
             members,
         });

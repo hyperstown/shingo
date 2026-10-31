@@ -402,24 +402,16 @@ bool Instance::handleGroupCoreEvent(
 		if (i == end(_authRequests)) {
 			return true;
 		}
-		const auto request = i->second;
-		_authRequests.erase(i);
+		// The members come back sooner than the token, so an answer
+		// settles only what it was asked for.
+		auto &request = i->second;
+		const auto withProof = event[u"with_proof"_q].toBool();
 		const auto proof = event[u"proof"_q];
 		const auto members = event[u"members"_q];
-		if ((request.proof || request.peek) && !proof.isByteArray()) {
-			qWarning() << "Calls: no group call token from the core";
-		}
 		const auto clientId = (_groupCall
 			&& _groupCall->conversationId() == conversationId)
 			? _groupCall->clientId()
 			: 0;
-		if (clientId && request.proof && proof.isByteArray()) {
-			send(QCborMap{
-				{ u"type"_q, u"set_membership_proof"_q },
-				{ u"client_id"_q, clientId },
-				{ u"proof"_q, proof },
-			});
-		}
 		if (clientId && (request.proof || request.members)) {
 			send(QCborMap{
 				{ u"type"_q, u"set_group_members"_q },
@@ -427,16 +419,32 @@ bool Instance::handleGroupCoreEvent(
 				{ u"members"_q, members },
 			});
 		}
-		if (request.peek && proof.isByteArray()) {
-			const auto requestId = ++_peekRequestId;
-			_peekRequests.emplace(requestId, conversationId);
-			send(QCborMap{
-				{ u"type"_q, u"peek_group_call"_q },
-				{ u"request_id"_q, requestId },
-				{ u"sfu_url"_q, CallServerUrl() },
-				{ u"proof"_q, proof },
-				{ u"members"_q, members },
-			});
+		request.members = false;
+		if (withProof) {
+			if (!proof.isByteArray()) {
+				qWarning() << "Calls: no group call token from the core";
+			} else if (clientId && request.proof) {
+				send(QCborMap{
+					{ u"type"_q, u"set_membership_proof"_q },
+					{ u"client_id"_q, clientId },
+					{ u"proof"_q, proof },
+				});
+			}
+			if (request.peek && proof.isByteArray()) {
+				const auto requestId = ++_peekRequestId;
+				_peekRequests.emplace(requestId, conversationId);
+				send(QCborMap{
+					{ u"type"_q, u"peek_group_call"_q },
+					{ u"request_id"_q, requestId },
+					{ u"sfu_url"_q, CallServerUrl() },
+					{ u"proof"_q, proof },
+					{ u"members"_q, members },
+				});
+			}
+			request.proof = request.peek = false;
+		}
+		if (!request.proof && !request.members && !request.peek) {
+			_authRequests.erase(i);
 		}
 	} else if (type == u"group_call_update"_q) {
 		peek(event[u"conversation_id"_q].toString());
