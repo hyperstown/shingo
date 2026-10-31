@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "window/window_wallpaper.h"
 
 namespace Ui {
 class IconButton;
@@ -10,17 +11,20 @@ class RoundButton;
 
 namespace History {
 
-// Telegram's "Select theme" under a chat: the themes as tiny chats, one
-// card for none, and the way to a wallpaper of the chat's own.
+// Telegram's theme panel under a chat for Signal's chat color: the
+// colors as tiny chats over the chat's wallpaper, one card for the
+// default. The wallpaper is chosen apart, as in Signal.
 class ChooseTheme final : public Ui::RpWidget {
 public:
-	// `applied` is the chat's theme now, empty for none.
-	ChooseTheme(QWidget *parent, const QString &applied);
+	// `applied` is the chat's color theme now, empty for none.
+	ChooseTheme(
+		QWidget *parent,
+		const QString &applied,
+		Window::Theme::Wallpaper wallpaper);
 
-	// The theme to try in the chat, empty for none.
+	// The colors to try in the chat, empty for the default.
 	[[nodiscard]] rpl::producer<QString> chosen() const;
 	[[nodiscard]] rpl::producer<QString> applyRequests() const;
-	[[nodiscard]] rpl::producer<> wallpaperRequests() const;
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 
 protected:
@@ -43,13 +47,13 @@ private:
 	[[nodiscard]] Entry *entryAt(QPoint position);
 
 	const QString _applied;
+	const Window::Theme::Wallpaper _wallpaper;
 	rpl::variable<QString> _chosen;
 	std::vector<Entry> _entries;
 	not_null<Ui::RpWidget*> _list;
 	not_null<Ui::RpWidget*> _cards;
 	not_null<Ui::IconButton*> _close;
 	not_null<Ui::RoundButton*> _apply;
-	not_null<Ui::RoundButton*> _wallpaper;
 	std::optional<QPoint> _pressPosition;
 	std::optional<QPoint> _dragStart;
 	int _dragStartLeft = 0;

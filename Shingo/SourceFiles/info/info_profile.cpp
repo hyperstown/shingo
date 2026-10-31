@@ -7,6 +7,7 @@
 #include "info/info_nickname_box.h"
 #include "info/info_peer_list.h"
 #include "info/info_safety_box.h"
+#include "window/window_wallpaper_box.h"
 #include "ui/button_icon.h"
 #include "ui/format.h"
 #include "ui/layers/generic_box.h"
@@ -486,8 +487,9 @@ void ProfileWidget::setupCover(bool chatOpen) {
 	});
 	cover->addButton(mute);
 
-	// Signal's chat color, next to the notifications like Telegram's
-	// buttons; only for the chat that's open, whose colors it shows.
+	// Signal's chat color and wallpaper, apart like in Signal, next to
+	// the notifications like Telegram's buttons; only for the chat that's
+	// open, whose colors the color panel shows.
 	if (chatOpen) {
 		const auto color = Ui::CreateChild<ActionButton>(
 			cover,
@@ -497,6 +499,14 @@ void ProfileWidget::setupCover(bool chatOpen) {
 			_colorRequests.fire({});
 		});
 		cover->addButton(color);
+		const auto wallpaper = Ui::CreateChild<ActionButton>(
+			cover,
+			st::infoActionWallpaper,
+			u"Wallpaper"_q);
+		wallpaper->setClickedCallback([=] {
+			_showBox(Box(Window::WallpaperBox, _id));
+		});
+		cover->addButton(wallpaper);
 	}
 
 	// Signal's nickname, where Telegram has Gift.

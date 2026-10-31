@@ -305,6 +305,25 @@ void SetChatWallpaperSetting(
 	Changes().fire({});
 }
 
+QStringList ThemedChatsSetting() {
+	auto settings = Settings();
+	settings.beginGroup(u"themes"_q);
+	auto result = QStringList();
+	for (const auto &key : settings.childKeys()) {
+		result.push_back(QString::fromUtf8(
+			QByteArray::fromHex(key.toLatin1())));
+	}
+	return result;
+}
+
+bool ThemeWallpapersSplitSetting() {
+	return Get(u"theme_wallpapers_split"_q, false);
+}
+
+void SetThemeWallpapersSplitSetting() {
+	Set(u"theme_wallpapers_split"_q, true);
+}
+
 QString ChatThemeSetting(const QString &conversationId) {
 	return Settings().value(ThemeKey(conversationId)).toString();
 }

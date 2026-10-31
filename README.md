@@ -61,8 +61,9 @@ Early. Implemented so far:
   in the chat info and mark contacts verified, synced with your phone
   both ways; a notice when a contact's safety number changes, and a
   prompt before sending to a verified contact whose number changed
-- Signal's chat settings in Telegram's chat info: Mute, Color (the chat's
-  theme and wallpaper) and Nickname buttons under the photo, groups in
+- Signal's chat settings in Telegram's chat info: Mute, Color (the
+  bubbles' colors, in Telegram's theme panel), Wallpaper and Nickname
+  buttons under the photo, groups in
   common, and Block and Report spam (their confirm buttons count down
   two seconds). Blocking syncs with your phone and drops the person's
   messages; reports go to Signal with their latest messages. Nicknames
@@ -120,10 +121,10 @@ Early. Implemented so far:
   anyone in your contacts) and messages, which open scrolled to the
   message; or in one chat with the search button in its header (Ctrl+F),
   stepping through what it found with the arrow keys
-- The chat's menu (⋮ in its header), like Telegram's: muting, a theme
-  for the chat (Telegram's "Select theme": its pattern over a gradient
-  with bubbles to match, or a wallpaper of your own: a color or a
-  picture; on this computer only), clearing the chat's history and
+- The chat's menu (⋮ in its header), like Telegram's: muting, a
+  wallpaper for the chat (Telegram's patterns over a gradient, a color or
+  a picture; on this computer only, like the chat's color), clearing the
+  chat's history and
   deleting the chat, which deletes its messages on your phone and other
   devices too, the way Signal does
 - Exporting a chat's history like Telegram does: HTML pages that look

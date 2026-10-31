@@ -39,7 +39,12 @@ struct BubbleColors {
 };
 [[nodiscard]] BubbleColors OutgoingBubbleColors(const ChatTheme &theme);
 
-// The theme's wallpaper, or the chat's own picked over it.
+// The chat's wallpaper; its theme's colors don't change it, as Signal's
+// chat color and wallpaper are apart.
 [[nodiscard]] Wallpaper ChatBackgroundFor(const QString &conversationId);
+
+// Themes once brought their wallpaper: chats that had one keep it as
+// their own. Once, at startup.
+void SplitThemeWallpapers();
 
 } // namespace Window::Theme

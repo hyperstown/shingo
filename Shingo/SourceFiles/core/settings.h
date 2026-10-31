@@ -90,6 +90,13 @@ void SetChatWallpaperSetting(
 // The emoji of a chat's theme, empty for none.
 [[nodiscard]] QString ChatThemeSetting(const QString &conversationId);
 void SetChatThemeSetting(const QString &conversationId, const QString &emoji);
+// The chats that have a theme.
+[[nodiscard]] QStringList ThemedChatsSetting();
+
+// Themes once came with their wallpaper; whether the themed chats got it
+// as their own since.
+[[nodiscard]] bool ThemeWallpapersSplitSetting();
+void SetThemeWallpapersSplitSetting();
 
 // The emoji picked lately, newest first.
 [[nodiscard]] QStringList RecentEmojiSetting();

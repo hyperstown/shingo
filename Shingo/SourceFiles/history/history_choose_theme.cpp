@@ -18,18 +18,16 @@
 namespace History {
 namespace {
 
-// What the card without a theme shows, from Telegram.
+// What the card of the default colors shows, from Telegram's card for no
+// theme.
 const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
 
-[[nodiscard]] QImage GeneratePreview(const Window::Theme::ChatTheme *theme) {
+[[nodiscard]] QImage GeneratePreview(
+		const Window::Theme::ChatTheme *theme,
+		const Window::Theme::Wallpaper &wallpaper) {
 	const auto size = st::chatThemePreviewSize;
-	const auto ratio = style::DevicePixelRatio();
-	auto result = QImage();
-	if (theme) {
-		result = Window::Theme::PrepareWallpaperPreview(
-			theme->background(),
-			size);
-		const auto colors = Window::Theme::OutgoingBubbleColors(*theme);
+	auto result = Window::Theme::PrepareWallpaperPreview(wallpaper, size);
+	{
 		const auto &bubble = st::chatThemeBubbleSize;
 		const auto &position = st::chatThemeBubblePosition;
 		const auto sent = QRect(
@@ -43,26 +41,21 @@ const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
 		const auto radius = st::chatThemeBubbleRadius;
 		auto p = QPainter(&result);
 		auto hq = PainterHighQualityEnabler(p);
-		auto gradient = QLinearGradient(sent.topLeft(), sent.bottomLeft());
-		gradient.setColorAt(0., colors.top);
-		gradient.setColorAt(1., colors.bottom);
 		p.setPen(Qt::NoPen);
-		p.setBrush(gradient);
+		if (theme) {
+			const auto colors = Window::Theme::OutgoingBubbleColors(*theme);
+			auto gradient = QLinearGradient(
+				sent.topLeft(),
+				sent.bottomLeft());
+			gradient.setColorAt(0., colors.top);
+			gradient.setColorAt(1., colors.bottom);
+			p.setBrush(gradient);
+		} else {
+			p.setBrush(st::msgOutBg);
+		}
 		p.drawRoundedRect(sent, radius, radius);
 		p.setBrush(st::msgInBg);
 		p.drawRoundedRect(received, radius, radius);
-	} else {
-		result = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
-		result.setDevicePixelRatio(ratio);
-		result.fill(st::windowBgOver->c);
-		auto p = QPainter(&result);
-		const auto top = st::chatThemeEmptyPreviewTop;
-		p.setPen(st::menuIconFg);
-		p.setFont(st::semiboldFont);
-		p.drawText(
-			QRect(0, top, size.width(), size.height() - top),
-			u"No Theme"_q,
-			style::al_top);
 	}
 	auto shape = QPainterPath();
 	shape.addRoundedRect(
@@ -74,20 +67,20 @@ const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
 
 } // namespace
 
-ChooseTheme::ChooseTheme(QWidget *parent, const QString &applied)
+ChooseTheme::ChooseTheme(
+	QWidget *parent,
+	const QString &applied,
+	Window::Theme::Wallpaper wallpaper)
 : RpWidget(parent)
 , _applied(applied)
+, _wallpaper(std::move(wallpaper))
 , _chosen(applied)
 , _list(Ui::CreateChild<Ui::RpWidget>(this))
 , _cards(Ui::CreateChild<Ui::RpWidget>(_list.get()))
 , _close(Ui::CreateChild<Ui::IconButton>(this, st::boxTitleClose))
 , _apply(Ui::CreateChild<Ui::RoundButton>(
 	this,
-	rpl::single(u"Apply Theme"_q),
-	st::defaultLightButton))
-, _wallpaper(Ui::CreateChild<Ui::RoundButton>(
-	this,
-	rpl::single(u"Change Wallpaper"_q),
+	rpl::single(u"Apply Color"_q),
 	st::defaultLightButton)) {
 	_entries.push_back({});
 	for (const auto &theme : Window::Theme::ChatThemes()) {
@@ -112,7 +105,8 @@ ChooseTheme::ChooseTheme(QWidget *parent, const QString &applied)
 void ChooseTheme::preparePreviews() {
 	for (auto &entry : _entries) {
 		entry.preview = GeneratePreview(
-			Window::Theme::FindChatTheme(entry.emoji));
+			Window::Theme::FindChatTheme(entry.emoji),
+			_wallpaper);
 	}
 }
 
@@ -220,12 +214,9 @@ void ChooseTheme::setupButtons() {
 		widthValue(),
 		_chosen.value()
 	) | rpl::on_next([=](int width, const QString &chosen) {
-		const auto changed = (chosen != _applied);
-		_apply->setVisible(changed);
-		_wallpaper->setVisible(!changed);
-		const auto shown = changed ? _apply : _wallpaper;
-		shown->moveToLeft(
-			(width - shown->width()) / 2,
+		_apply->setVisible(chosen != _applied);
+		_apply->moveToLeft(
+			(width - _apply->width()) / 2,
 			_list->y() + _list->height());
 	}, lifetime());
 }
@@ -274,7 +265,7 @@ int ChooseTheme::resizeGetHeight(int newWidth) {
 	_close->moveToRight(0, 0, newWidth);
 	return top
 		+ _cards->height()
-		+ _wallpaper->height()
+		+ _apply->height()
 		+ st::chatThemeButtonMargin.bottom();
 }
 
@@ -285,7 +276,7 @@ void ChooseTheme::paintEvent(QPaintEvent *e) {
 	const auto &title = st::chatThemeTitlePadding;
 	p.setFont(st::boxTitle.style.font);
 	p.setPen(st::boxTitleFg);
-	p.drawTextLeft(title.left(), title.top(), width(), u"Select theme"_q);
+	p.drawTextLeft(title.left(), title.top(), width(), u"Chat color"_q);
 }
 
 void ChooseTheme::keyPressEvent(QKeyEvent *e) {
@@ -302,10 +293,6 @@ rpl::producer<QString> ChooseTheme::chosen() const {
 
 rpl::producer<QString> ChooseTheme::applyRequests() const {
 	return _applyRequests.events();
-}
-
-rpl::producer<> ChooseTheme::wallpaperRequests() const {
-	return _wallpaper->clicks() | rpl::to_empty;
 }
 
 rpl::producer<> ChooseTheme::closeRequests() const {

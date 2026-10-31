@@ -125,14 +125,20 @@ BubbleColors OutgoingBubbleColors(const ChatTheme &theme) {
 }
 
 Wallpaper ChatBackgroundFor(const QString &conversationId) {
-	const auto own = ChatWallpaper(conversationId);
-	if (own.type != Wallpaper::Type::Default) {
-		return own;
-	} else if (const auto theme = FindChatTheme(
-			ChatThemeEmoji(conversationId))) {
-		return theme->background();
+	return ChatWallpaper(conversationId);
+}
+
+void SplitThemeWallpapers() {
+	if (Core::ThemeWallpapersSplitSetting()) {
+		return;
 	}
-	return own;
+	for (const auto &id : Core::ThemedChatsSetting()) {
+		const auto theme = FindChatTheme(ChatThemeEmoji(id));
+		if (theme && ChatWallpaper(id).type == Wallpaper::Type::Default) {
+			SetChatWallpaper(id, theme->background());
+		}
+	}
+	Core::SetThemeWallpapersSplitSetting();
 }
 
 } // namespace Window::Theme

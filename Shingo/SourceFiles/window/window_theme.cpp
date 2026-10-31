@@ -3,6 +3,7 @@
 
 #include "base/event_filter.h"
 #include "core/settings.h"
+#include "window/window_chat_theme.h"
 #include "ui/image/image_prepare.h"
 #include "ui/style/style_core_palette.h"
 #include "ui/style/style_palette_colorizer.h"
@@ -165,6 +166,7 @@ void FollowSystem() {
 } // namespace
 
 void Start() {
+	SplitThemeWallpapers();
 	if (Core::AutoNightModeSetting()
 		? SystemDarkMode()
 		: Core::NightModeSetting()) {

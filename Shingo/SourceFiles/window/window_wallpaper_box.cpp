@@ -30,7 +30,6 @@ public:
 		QWidget *parent,
 		std::vector<Wallpaper> wallpapers,
 		Wallpaper current,
-		Wallpaper base,
 		Fn<void(Wallpaper)> chosen);
 
 protected:
@@ -48,7 +47,6 @@ private:
 
 	const std::vector<Wallpaper> _wallpapers;
 	const Wallpaper _current;
-	const Wallpaper _base;
 	const Fn<void(Wallpaper)> _chosen;
 	std::vector<QImage> _thumbnails;
 	int _over = -1;
@@ -60,12 +58,10 @@ Grid::Grid(
 	QWidget *parent,
 	std::vector<Wallpaper> wallpapers,
 	Wallpaper current,
-	Wallpaper base,
 	Fn<void(Wallpaper)> chosen)
 : RpWidget(parent)
 , _wallpapers(std::move(wallpapers))
 , _current(std::move(current))
-, _base(std::move(base))
 , _chosen(std::move(chosen))
 , _thumbnails(_wallpapers.size()) {
 	setMouseTracking(true);
@@ -115,11 +111,8 @@ void Grid::paintEvent(QPaintEvent *e) {
 		}
 		auto &thumbnail = _thumbnails[i];
 		if (thumbnail.isNull()) {
-			const auto &wallpaper = _wallpapers[i];
 			thumbnail = Theme::PrepareWallpaperPreview(
-				(wallpaper.type == Wallpaper::Type::Default
-					? _base
-					: wallpaper),
+				_wallpapers[i],
 				tile.size());
 		}
 		p.drawImage(tile.topLeft(), thumbnail);
@@ -217,14 +210,11 @@ void WallpaperBox(
 	});
 	box->addSkip(st::wallpaperFileSkip);
 	box->addRow(object_ptr<Ui::BoxContentDivider>(box), style::margins());
-	const auto theme = Theme::FindChatTheme(
-		Theme::ChatThemeEmoji(conversationId));
 	box->addRow(
 		object_ptr<Grid>(
 			box,
 			std::move(wallpapers),
 			current,
-			theme ? theme->background() : Wallpaper(),
 			chosen),
 		style::margins());
 

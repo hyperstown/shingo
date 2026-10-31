@@ -307,7 +307,7 @@ void Widget::showMenu() {
 	const auto session = _session;
 	const auto showBox = _showBox;
 	addAction(u"Set Wallpaper"_q, [=] {
-		showChooseTheme();
+		showBox(Box(Window::WallpaperBox, id));
 	}, &st::historyMenuIconWallpaper);
 	addAction(u"Export chat history"_q, [=] {
 		showBox(Box(Export::SettingsBox, session, id, [=] {
@@ -352,7 +352,8 @@ void Widget::showChooseTheme() {
 	}
 	_chooseTheme = base::make_unique_q<ChooseTheme>(
 		this,
-		Window::Theme::ChatThemeEmoji(_id));
+		Window::Theme::ChatThemeEmoji(_id),
+		Window::Theme::ChatBackgroundFor(_id));
 	const auto raw = _chooseTheme.get();
 	// The panel can't go away while it tells us something.
 	const auto hideLater = [=] {
@@ -365,15 +366,8 @@ void Widget::showChooseTheme() {
 	}, raw->lifetime());
 	raw->applyRequests(
 	) | rpl::on_next([=](const QString &emoji) {
-		// The theme brings its own wallpaper.
-		Window::Theme::SetChatWallpaper(_id, {});
 		Window::Theme::SetChatThemeEmoji(_id, emoji);
 		hideLater();
-	}, raw->lifetime());
-	raw->wallpaperRequests(
-	) | rpl::on_next([=] {
-		hideLater();
-		_showBox(Box(Window::WallpaperBox, _id));
 	}, raw->lifetime());
 	raw->closeRequests(
 	) | rpl::on_next(hideLater, raw->lifetime());
@@ -401,12 +395,8 @@ void Widget::refreshTheme() {
 			? std::make_optional(OutgoingBubbleColors(*theme))
 			: std::nullopt);
 	}
-	// A theme being tried shows with its own wallpaper.
-	auto wallpaper = !_themePreview
-		? ChatBackgroundFor(_id)
-		: theme
-		? theme->background()
-		: ChatWallpaper(_id);
+	// Colors being tried show over the chat's wallpaper as it is.
+	auto wallpaper = ChatBackgroundFor(_id);
 	if (wallpaper != _wallpaper) {
 		_wallpaper = std::move(wallpaper);
 		refreshBackground();
