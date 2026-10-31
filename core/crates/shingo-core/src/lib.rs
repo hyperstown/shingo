@@ -2454,7 +2454,8 @@ impl Shared {
     }
 
     /// Fans a group call's message out to each recipient, as Shingo has
-    /// no sender keys yet.
+    /// no sender keys yet. One to us alone goes to our other devices, as
+    /// when a group's ring was answered here.
     async fn send_call_opaque(
         self: Arc<Self>,
         recipients: Vec<ByteBuf>,
@@ -2468,6 +2469,7 @@ impl Shared {
         let Some(chat) = self.chat.read().await.clone() else {
             return;
         };
+        let to_group = group_id.is_some();
         let mut destinations: Vec<ServiceId> = recipients
             .iter()
             .filter_map(|recipient| Aci::parse_from_service_id_binary(recipient))
@@ -2501,7 +2503,7 @@ impl Shared {
             ..Default::default()
         };
         for destination in destinations {
-            if destination.service_id_string() == us {
+            if to_group && destination.service_id_string() == us {
                 continue;
             }
             if let Err(error) = outgoing

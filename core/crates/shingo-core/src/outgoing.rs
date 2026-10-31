@@ -513,7 +513,15 @@ impl Outgoing {
             content: Some(proto::content::Content::CallMessage(message)),
             ..Default::default()
         };
-        self.send_to(chat, destination, now_millis(), Payload::Message(&pad(&content)), urgent)
+        let content = pad(&content);
+        // To ourselves, as a group call's ring answered here: our other
+        // devices, like Signal-Desktop's send to our own conversation.
+        let payload = if destination == ServiceId::from(self.aci) {
+            Payload::SyncToOurDevices(&content)
+        } else {
+            Payload::Message(&content)
+        };
+        self.send_to(chat, destination, now_millis(), payload, urgent)
             .await
     }
 
