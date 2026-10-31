@@ -62,8 +62,8 @@ Early. Implemented so far:
   both ways; a notice when a contact's safety number changes, and a
   prompt before sending to a verified contact whose number changed
 - Signal's chat settings in Telegram's chat info: Mute, Color (the
-  bubbles' colors, in Telegram's theme panel), Wallpaper and Nickname
-  buttons under the photo, groups in
+  bubbles' colors, in Telegram's theme panel) and Nickname buttons under
+  the photo, groups in
   common, and Block and Report spam (their confirm buttons count down
   two seconds). Blocking syncs with your phone and drops the person's
   messages; reports go to Signal with their latest messages. Nicknames
