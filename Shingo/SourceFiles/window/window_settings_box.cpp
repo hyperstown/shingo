@@ -605,7 +605,6 @@ void SettingsBox(
 				rpl::single(u"Device name"_q),
 				st::settingsToggle),
 			style::margins());
-		device->setAttribute(Qt::WA_TransparentForMouseEvents);
 		AddRightLabel(
 			device,
 			st::settingsToggle,
@@ -614,10 +613,22 @@ void SettingsBox(
 			) | rpl::map([=] {
 				return service->account().deviceName;
 			}));
-		AddAbout(
-			box,
-			u"To change the name of this device, open Signal on your "
-				"phone and go to Settings > Linked devices."_q);
+		// How to rename it shows when the name is clicked.
+		const auto about = box->addRow(
+			object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
+				box,
+				object_ptr<Ui::FlatLabel>(
+					box,
+					u"To change the name of this device, open Signal on "
+						"your phone and go to Settings > Linked devices."_q,
+					st::boxDividerLabel),
+				st::settingsAboutPadding),
+			style::margins());
+		about->hide(anim::type::instant);
+		device->setClickedCallback([=] {
+			about->toggle(!about->toggled(), anim::type::normal);
+		});
+		box->addSkip(st::settingsCategoriesSkip);
 	}
 }
 
