@@ -94,6 +94,23 @@ void SetChatThemeEmoji(const QString &conversationId, const QString &emoji) {
 	NotifyChatWallpaperChanged(conversationId);
 }
 
+QString DefaultChatThemeEmoji() {
+	const auto emoji = Core::DefaultChatThemeSetting();
+	return FindChatTheme(emoji) ? emoji : QString();
+}
+
+void SetDefaultChatThemeEmoji(const QString &emoji) {
+	if (DefaultChatThemeEmoji() == emoji) {
+		return;
+	}
+	Core::SetDefaultChatThemeSetting(emoji);
+	NotifyChatWallpaperChanged(QString());
+}
+
+const ChatTheme *ChatThemeFor(const QString &own) {
+	return FindChatTheme(own.isEmpty() ? DefaultChatThemeEmoji() : own);
+}
+
 BubbleColors OutgoingBubbleColors(const ChatTheme &theme) {
 	const auto hue = theme.hue;
 	if (IsNightMode()) {

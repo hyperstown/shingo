@@ -71,6 +71,42 @@ void SetNightModeSetting(bool enabled) {
 	Set(u"night_mode"_q, enabled);
 }
 
+QString DayThemeSetting() {
+	return Settings().value(u"theme/day"_q, u"classic"_q).toString();
+}
+
+void SetDayThemeSetting(const QString &theme) {
+	Settings().setValue(u"theme/day"_q, theme);
+	Changes().fire({});
+}
+
+QString NightThemeSetting() {
+	return Settings().value(u"theme/night"_q, u"night"_q).toString();
+}
+
+void SetNightThemeSetting(const QString &theme) {
+	Settings().setValue(u"theme/night"_q, theme);
+	Changes().fire({});
+}
+
+QString DefaultChatThemeSetting() {
+	return Settings().value(u"theme/chat"_q).toString();
+}
+
+void SetDefaultChatThemeSetting(const QString &emoji) {
+	Settings().setValue(u"theme/chat"_q, emoji);
+	Changes().fire({});
+}
+
+int InterfaceScaleSetting() {
+	return Settings().value(u"interface_scale"_q, 0).toInt();
+}
+
+void SetInterfaceScaleSetting(int scale) {
+	Settings().setValue(u"interface_scale"_q, scale);
+	Changes().fire({});
+}
+
 bool AutoNightModeSetting() {
 	return Get(u"auto_night_mode"_q, true);
 }

@@ -14,6 +14,23 @@ void SetNightModeSetting(bool enabled);
 [[nodiscard]] bool AutoNightModeSetting();
 void SetAutoNightModeSetting(bool enabled);
 
+// Telegram's color themes for day and for night mode: "classic" or
+// "day", and "night" or "tinted".
+[[nodiscard]] QString DayThemeSetting();
+void SetDayThemeSetting(const QString &theme);
+[[nodiscard]] QString NightThemeSetting();
+void SetNightThemeSetting(const QString &theme);
+
+// The color theme of chats that have none of their own, like Signal's
+// default chat color: its emoji, empty for Telegram's colors.
+[[nodiscard]] QString DefaultChatThemeSetting();
+void SetDefaultChatThemeSetting(const QString &emoji);
+
+// Telegram's interface scale in percent, 0 to follow the screen. It
+// applies from the next start.
+[[nodiscard]] int InterfaceScaleSetting();
+void SetInterfaceScaleSetting(int scale);
+
 [[nodiscard]] bool NotificationsSetting();
 void SetNotificationsSetting(bool enabled);
 

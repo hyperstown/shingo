@@ -18,6 +18,9 @@ namespace {
 
 // Telegram's "Night" theme, recolored from its green accent to this one.
 constexpr auto kNightPalette = ":/gui/night.tdesktop-palette";
+// Its "Day" and "Tinted" themes, as they are.
+constexpr auto kDayPalette = ":/gui/day.tdesktop-palette";
+constexpr auto kTintedPalette = ":/gui/tinted.tdesktop-palette";
 constexpr auto kNightBaseAccent = "3fc1b0";
 constexpr auto kNightAccent = "a58ed2";
 
@@ -26,6 +29,19 @@ constexpr auto kNightAccent = "a58ed2";
 constexpr auto kBackgroundSide = 64;
 
 rpl::variable<bool> NightMode = false;
+ColorTheme Current = ColorTheme::Classic;
+
+[[nodiscard]] ColorTheme DayTheme() {
+	return (Core::DayThemeSetting() == u"day"_q)
+		? ColorTheme::Day
+		: ColorTheme::Classic;
+}
+
+[[nodiscard]] ColorTheme NightTheme() {
+	return (Core::NightThemeSetting() == u"tinted"_q)
+		? ColorTheme::Tinted
+		: ColorTheme::Night;
+}
 
 [[nodiscard]] style::colorizer::Color HsvFromHex(std::string_view hex) {
 	auto result = style::colorizer::Color();
@@ -120,19 +136,28 @@ void LoadPalette(
 }
 
 void Apply(bool night) {
-	if (night) {
-		auto file = QFile(QString::fromLatin1(kNightPalette));
+	const auto theme = night ? NightTheme() : DayTheme();
+	if (theme == ColorTheme::Classic) {
+		style::main_palette::reset();
+	} else {
+		const auto path = (theme == ColorTheme::Day)
+			? kDayPalette
+			: (theme == ColorTheme::Tinted)
+			? kTintedPalette
+			: kNightPalette;
+		auto file = QFile(QString::fromLatin1(path));
 		if (!file.open(QIODevice::ReadOnly)) {
 			return;
 		}
-		const auto colorizer = NightColorizer();
+		const auto colorizer = (theme == ColorTheme::Night)
+			? NightColorizer()
+			: style::colorizer();
 		auto palette = style::palette();
 		LoadPalette(palette, file.readAll(), colorizer);
 		palette.finalize(colorizer);
 		style::main_palette::apply(palette);
-	} else {
-		style::main_palette::reset();
 	}
+	Current = theme;
 	NightMode = night;
 	style::NotifyPaletteChanged();
 }
@@ -167,11 +192,9 @@ void FollowSystem() {
 
 void Start() {
 	SplitThemeWallpapers();
-	if (Core::AutoNightModeSetting()
+	Apply(Core::AutoNightModeSetting()
 		? SystemDarkMode()
-		: Core::NightModeSetting()) {
-		Apply(true);
-	}
+		: Core::NightModeSetting());
 	QObject::connect(
 		QGuiApplication::styleHints(),
 		&QStyleHints::colorSchemeChanged,
@@ -214,12 +237,45 @@ void SetAutoNightMode(bool enabled) {
 	FollowSystem();
 }
 
+bool IsNightTheme(ColorTheme theme) {
+	return (theme == ColorTheme::Tinted) || (theme == ColorTheme::Night);
+}
+
+ColorTheme CurrentColorTheme() {
+	return Current;
+}
+
+void ChooseColorTheme(ColorTheme theme) {
+	const auto night = IsNightTheme(theme);
+	if (night) {
+		Core::SetNightThemeSetting((theme == ColorTheme::Tinted)
+			? u"tinted"_q
+			: u"night"_q);
+	} else {
+		Core::SetDayThemeSetting((theme == ColorTheme::Day)
+			? u"day"_q
+			: u"classic"_q);
+	}
+	if (AutoNightMode() && night != SystemDarkMode()) {
+		Core::SetAutoNightModeSetting(false);
+	}
+	Core::SetNightModeSetting(night);
+	Apply(night);
+}
+
+// The solid backgrounds come from Telegram's theme files.
 QImage ChatBackground() {
 	const auto size = QSize(kBackgroundSide, kBackgroundSide);
-	if (IsNightMode()) {
+	const auto solid = [&](QColor color) {
 		auto result = QImage(size, QImage::Format_ARGB32_Premultiplied);
-		result.fill(QColor(0x18, 0x19, 0x1d));
+		result.fill(color);
 		return result;
+	};
+	switch (Current) {
+	case ColorTheme::Classic: break;
+	case ColorTheme::Day: return solid(QColor(0x74, 0xb4, 0xe0));
+	case ColorTheme::Tinted: return solid(QColor(0x0e, 0x16, 0x21));
+	case ColorTheme::Night: return solid(QColor(0x18, 0x19, 0x1d));
 	}
 	return Images::GenerateGradient(size, {
 		QColor(0xdb, 0xdd, 0xbb),

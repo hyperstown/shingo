@@ -19,9 +19,17 @@ struct ChatTheme {
 [[nodiscard]] const std::vector<ChatTheme> &ChatThemes();
 [[nodiscard]] const ChatTheme *FindChatTheme(const QString &emoji);
 
-// The emoji of a chat's theme, empty for none.
+// The emoji of a chat's own theme, empty for none.
 [[nodiscard]] QString ChatThemeEmoji(const QString &conversationId);
 void SetChatThemeEmoji(const QString &conversationId, const QString &emoji);
+
+// The theme of chats without one of their own, like Signal's default
+// chat color; empty for Telegram's colors.
+[[nodiscard]] QString DefaultChatThemeEmoji();
+void SetDefaultChatThemeEmoji(const QString &emoji);
+// The theme a chat shows with `own`, its own or one being tried: that,
+// else the default. Null for Telegram's colors.
+[[nodiscard]] const ChatTheme *ChatThemeFor(const QString &own);
 
 // Our bubbles in a themed chat, for day or night as it is now. The fill
 // goes from `top` to `bottom` across the visible part of the chat.

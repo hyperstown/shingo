@@ -1,6 +1,8 @@
 <RCC>
   <qresource prefix="/gui">
     <file>night.tdesktop-palette</file>
+    <file>day.tdesktop-palette</file>
+    <file>tinted.tdesktop-palette</file>
     <file>art/shingo.svg</file>
     <file>art/shingo-shape.svg</file>
     <file>art/background.tgv</file>

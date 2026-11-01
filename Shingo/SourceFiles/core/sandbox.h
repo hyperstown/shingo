@@ -35,6 +35,13 @@ public:
 		return *static_cast<Sandbox*>(QCoreApplication::instance());
 	}
 
+	// Quits, and starts Shingo again once the core is gone, like
+	// Telegram's Core::Restart, as for a new interface scale.
+	void restart();
+	// Starts the next Shingo when restart() asked for it; main() calls it
+	// after the core is gone, so the two never share the data directory.
+	void startRestarted();
+
 private:
 	struct PostponedCall {
 		int loopNestingLevel = 0;
@@ -59,6 +66,7 @@ private:
 	int _loopNestingLevel = 0;
 	std::vector<int> _previousLoopNestingLevels;
 	std::vector<PostponedCall> _postponedCalls;
+	bool _restart = false;
 
 };
 

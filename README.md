@@ -146,9 +146,12 @@ Early. Implemented so far:
   line and profile picture change right there, and on your phone too),
   Contacts (your
   Signal contacts, to open a chat with anyone in them), Saved Messages
-  (Note to Self), Settings and Night mode (Telegram's Night theme).
-  Night mode follows the desktop's dark mode, as it changes, unless you
-  turn that off in Settings to switch it yourself
+  (Note to Self), Settings and Night mode.
+  Settings > Appearance has Telegram's color themes (Classic, Day, Tinted
+  and Night; picking one switches night mode to its side), night mode,
+  which follows the desktop's dark mode as it changes unless you turn
+  that off, the default chat color for chats without their own, and
+  Telegram's zoom level (interface scale, applied after a restart)
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the

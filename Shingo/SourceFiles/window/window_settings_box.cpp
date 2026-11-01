@@ -5,6 +5,7 @@
 #include "chat_helpers/dictionaries_box.h"
 #include "chat_helpers/spelling.h"
 #include "core/core_service.h"
+#include "core/sandbox.h"
 #include "core/settings.h"
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
@@ -16,7 +17,10 @@
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/slide_wrap.h"
+#include "window/window_appearance.h"
+#include "window/window_chat_theme.h"
 #include "window/window_theme.h"
+#include "ui/style/style_core_scale.h"
 
 #include "styles/style_layers.h"
 #include "styles/style_window.h"
@@ -298,14 +302,8 @@ void ChatPage(
 		not_null<Ui::GenericBox*> box,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	SetupPage(box, u"Chat Settings"_q);
-	AddSection(box, u"Night mode"_q, true);
-	AddToggle(
-		box,
-		u"Match the system's dark mode"_q,
-		Theme::AutoNightMode(),
-		Theme::SetAutoNightMode);
 	// Like Telegram's Settings > Advanced > Spell checker.
-	AddSection(box, u"Spell checker"_q);
+	AddSection(box, u"Spell checker"_q, true);
 	AddToggle(
 		box,
 		u"Spell checker"_q,
@@ -325,6 +323,123 @@ void ChatPage(
 	manage->setClickedCallback([=] {
 		showBox(Box(Spelling::ManageDictionariesBox));
 	});
+	FinishPage(box);
+}
+
+// Asks to restart for a new interface scale, which otherwise applies
+// from the next start, like Telegram's.
+void RestartBox(not_null<Ui::GenericBox*> box) {
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			u"Restart Shingo now to change the zoom level? Otherwise it "
+				"changes the next time Shingo starts."_q,
+			st::boxLabel),
+		st::boxPadding);
+	box->addButton(rpl::single(u"Restart"_q), [=] {
+		Core::Sandbox::Instance().restart();
+	});
+	box->addButton(rpl::single(u"Later"_q), [=] {
+		box->closeBox();
+	});
+}
+
+// Signal-Desktop's Settings > Appearance with Telegram's theme cards,
+// night mode and interface scale.
+void AppearancePage(
+		not_null<Ui::GenericBox*> box,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
+	SetupPage(box, u"Appearance"_q);
+	AddSection(box, u"Theme"_q, true);
+	box->addRow(CreateThemeCards(box), style::margins());
+
+	AddSection(box, u"Night mode"_q);
+	const auto system = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(u"Match the system's dark mode"_q),
+			st::settingsToggle),
+		style::margins());
+	// Picking a theme can stop following the desktop.
+	system->toggleOn(rpl::single(rpl::empty) | rpl::then(
+		Core::SettingsChanges()
+	) | rpl::map(Theme::AutoNightMode));
+	system->toggledChanges(
+	) | rpl::on_next(Theme::SetAutoNightMode, system->lifetime());
+	const auto night = box->addRow(
+		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+			box,
+			object_ptr<Ui::SettingsButton>(
+				box,
+				rpl::single(u"Night mode"_q),
+				st::settingsToggle)),
+		style::margins());
+	night->toggleOn(system->toggledValue() | rpl::map(!rpl::mappers::_1));
+	night->finishAnimating();
+	night->entity()->toggleOn(Theme::IsNightModeValue());
+	night->entity()->toggledChanges(
+	) | rpl::on_next(Theme::SetNightMode, night->lifetime());
+
+	AddSection(box, u"Chat color"_q);
+	const auto color = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(u"Default chat color"_q),
+			st::settingsToggle),
+		style::margins());
+	AddRightLabel(
+		color,
+		st::settingsToggle,
+		rpl::single(rpl::empty) | rpl::then(
+			Core::SettingsChanges()
+		) | rpl::map([] {
+			const auto emoji = Theme::DefaultChatThemeEmoji();
+			return emoji.isEmpty() ? u"Telegram's"_q : emoji;
+		}));
+	color->setClickedCallback([=] {
+		showBox(Box(DefaultChatColorBox));
+	});
+	AddAbout(
+		box,
+		u"Chats without a color of their own have this one. The "
+			"wallpaper is in each chat's menu."_q);
+
+	// Signal's zoom level is Telegram's interface scale.
+	AddSection(box, u"Zoom level"_q);
+	const auto offerRestart = [=](int scale) {
+		Core::SetInterfaceScaleSetting(scale);
+		showBox(Box(RestartBox));
+	};
+	const auto screen = box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(u"Match the screen"_q),
+			st::settingsToggle),
+		style::margins());
+	screen->toggleOn(rpl::single(rpl::empty) | rpl::then(
+		Core::SettingsChanges()
+	) | rpl::map([] {
+		return (Core::InterfaceScaleSetting() == style::kScaleAuto);
+	}));
+	screen->toggledChanges(
+	) | rpl::filter([](bool matches) {
+		return matches != (Core::InterfaceScaleSetting() == style::kScaleAuto);
+	}) | rpl::on_next([=](bool matches) {
+		if (matches) {
+			offerRestart(style::kScaleAuto);
+		} else {
+			Core::SetInterfaceScaleSetting(style::Scale());
+		}
+	}, screen->lifetime());
+	box->addRow(
+		CreateScaleSlider(box, [=](int scale) {
+			if (scale != style::Scale()) {
+				offerRestart(scale);
+			} else {
+				Core::SetInterfaceScaleSetting(scale);
+			}
+		}),
+		st::settingsScalePadding);
 	FinishPage(box);
 }
 
@@ -461,6 +576,9 @@ void SettingsBox(
 		u"Notifications and Sounds"_q,
 		st::settingsIconNotifications,
 		[=] { showBox(Box(NotificationsPage, showBox)); });
+	category(u"Appearance"_q, st::settingsIconAppearance, [=] {
+		showBox(Box(AppearancePage, showBox));
+	});
 	category(u"Chat Settings"_q, st::settingsIconChat, [=] {
 		showBox(Box(ChatPage, showBox));
 	});

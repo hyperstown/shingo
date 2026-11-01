@@ -22,7 +22,9 @@ namespace {
 // theme.
 const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
 
-[[nodiscard]] QImage GeneratePreview(
+} // namespace
+
+QImage ChatColorPreview(
 		const Window::Theme::ChatTheme *theme,
 		const Window::Theme::Wallpaper &wallpaper) {
 	const auto size = st::chatThemePreviewSize;
@@ -65,8 +67,6 @@ const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
 	return Ui::MaskedImage(std::move(result), shape);
 }
 
-} // namespace
-
 ChooseTheme::ChooseTheme(
 	QWidget *parent,
 	const QString &applied,
@@ -104,8 +104,8 @@ ChooseTheme::ChooseTheme(
 
 void ChooseTheme::preparePreviews() {
 	for (auto &entry : _entries) {
-		entry.preview = GeneratePreview(
-			Window::Theme::FindChatTheme(entry.emoji),
+		entry.preview = ChatColorPreview(
+			Window::Theme::ChatThemeFor(entry.emoji),
 			_wallpaper);
 	}
 }

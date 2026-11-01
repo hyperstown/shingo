@@ -31,7 +31,7 @@ struct Wallpaper {
 void SetChatWallpaper(
 	const QString &conversationId,
 	const Wallpaper &wallpaper);
-// The chats whose wallpaper or theme changed.
+// The chats whose wallpaper or theme changed, empty for all of them.
 [[nodiscard]] rpl::producer<QString> ChatWallpaperChanges();
 void NotifyChatWallpaperChanged(const QString &conversationId);
 

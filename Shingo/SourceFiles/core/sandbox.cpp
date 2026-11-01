@@ -2,6 +2,7 @@
 #include "core/sandbox.h"
 
 #include <QtCore/QPointer>
+#include <QtCore/QProcess>
 
 namespace Core {
 
@@ -30,6 +31,17 @@ void Sandbox::checkForEmptyLoopNestingLevel() {
 
 		_loopNestingLevel = _previousLoopNestingLevels.back();
 		_previousLoopNestingLevels.pop_back();
+	}
+}
+
+void Sandbox::restart() {
+	_restart = true;
+	quit();
+}
+
+void Sandbox::startRestarted() {
+	if (_restart) {
+		QProcess::startDetached(applicationFilePath(), arguments().mid(1));
 	}
 }
 

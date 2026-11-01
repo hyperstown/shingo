@@ -163,6 +163,8 @@ PRIVATE
     ui/timer_menu.h
     ui/userpic.cpp
     ui/userpic.h
+    ui/widgets/continuous_sliders.cpp
+    ui/widgets/continuous_sliders.h
     window/main_window.cpp
     window/main_window.h
     window/session_widget.cpp
@@ -171,6 +173,8 @@ PRIVATE
     window/window_chat.h
     window/window_chat_columns.cpp
     window/window_chat_columns.h
+    window/window_appearance.cpp
+    window/window_appearance.h
     window/window_chat_theme.cpp
     window/window_chat_theme.h
     window/window_launcher.cpp

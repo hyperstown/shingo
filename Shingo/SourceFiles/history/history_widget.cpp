@@ -161,7 +161,7 @@ Widget::Widget(
 	}, lifetime());
 	Window::Theme::ChatWallpaperChanges(
 	) | rpl::filter([=](const QString &id) {
-		return (id == _id);
+		return id.isEmpty() || (id == _id);
 	}) | rpl::on_next([=] {
 		refreshTheme();
 	}, lifetime());
@@ -388,8 +388,8 @@ void Widget::hideChooseTheme() {
 
 void Widget::refreshTheme() {
 	using namespace Window::Theme;
-	const auto emoji = _themePreview.value_or(ChatThemeEmoji(_id));
-	const auto theme = FindChatTheme(emoji);
+	const auto theme = ChatThemeFor(
+		_themePreview.value_or(ChatThemeEmoji(_id)));
 	if (_list) {
 		_list->setBubbleColors(theme
 			? std::make_optional(OutgoingBubbleColors(*theme))

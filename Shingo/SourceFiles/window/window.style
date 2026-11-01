@@ -146,3 +146,25 @@ settingsIconNotifications: icon {{ "menu/info_notifications", menuIconFg }};
 settingsIconChat: icon {{ "menu/chat_bubble", menuIconFg }};
 settingsIconCalls: icon {{ "menu/unmute", menuIconFg }};
 settingsIconAdvanced: icon {{ "menu/manage", menuIconFg }};
+
+// Appearance: Telegram's theme cards and interface scale slider.
+settingsThemesTopSkip: 10px;
+settingsThemesBottomSkip: 8px;
+settingsThemesPadding: 22px;
+settingsThemePreviewSize: size(80px, 92px);
+settingsThemeBubbleSize: size(40px, 14px);
+settingsThemeBubbleRadius: 2px;
+settingsThemeBubblePosition: point(6px, 8px);
+settingsThemeBubbleSkip: 6px;
+settingsThemeRadioBottom: 12px;
+settingsThemeOutlineWidth: 2px;
+settingsThemeNameTop: 99px;
+settingsScale: MediaSlider(defaultContinuousSlider) {
+	seekSize: size(15px, 15px);
+}
+settingsScaleLabel: FlatLabel(defaultFlatLabel) {
+	textFg: windowActiveTextFg;
+}
+settingsScaleLabelSkip: 12px;
+settingsScalePadding: margins(22px, 6px, 22px, 10px);
+settingsIconAppearance: icon {{ "menu/colors", menuIconFg }};

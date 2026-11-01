@@ -2,7 +2,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
-#include "window/window_wallpaper.h"
+#include "window/window_chat_theme.h"
 
 namespace Ui {
 class IconButton;
@@ -11,9 +11,14 @@ class RoundButton;
 
 namespace History {
 
+// A chat color as a tiny chat over `wallpaper`; null for Telegram's.
+[[nodiscard]] QImage ChatColorPreview(
+	const Window::Theme::ChatTheme *theme,
+	const Window::Theme::Wallpaper &wallpaper);
+
 // Telegram's theme panel under a chat for Signal's chat color: the
 // colors as tiny chats over the chat's wallpaper, one card for the
-// default. The wallpaper is chosen apart, as in Signal.
+// default chat color. The wallpaper is chosen apart, as in Signal.
 class ChooseTheme final : public Ui::RpWidget {
 public:
 	// `applied` is the chat's color theme now, empty for none.

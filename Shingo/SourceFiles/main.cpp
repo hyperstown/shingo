@@ -2,6 +2,7 @@
 #include "core/core_service.h"
 #include "core/integrations.h"
 #include "core/sandbox.h"
+#include "core/settings.h"
 #include "media/media_prepare.h"
 #include "window/main_window.h"
 #include "window/window_launcher.h"
@@ -301,7 +302,11 @@ int main(int argc, char *argv[]) {
 
 	const auto ratio = std::clamp(qCeil(sandbox.devicePixelRatio()), 1, 3);
 	style::SetDevicePixelRatio(ratio);
-	const auto scale = ChooseScale(ratio);
+	// Telegram's interface scale, or the screen's.
+	const auto chosen = Core::InterfaceScaleSetting();
+	const auto scale = (chosen != style::kScaleAuto)
+		? std::clamp(chosen, style::kScaleMin, style::MaxScaleForRatio(ratio))
+		: ChooseScale(ratio);
 
 	auto base = Core::BaseIntegration(argc, argv);
 	base::Integration::Set(&base);
@@ -310,6 +315,8 @@ int main(int argc, char *argv[]) {
 	Ui::Integration::Set(&ui);
 
 	Media::ClearTemporaryDir();
+	// Gone after the core, so a restart starts the next Shingo then.
+	const auto restart = gsl::finally([&] { sandbox.startRestarted(); });
 	auto service = Core::Service(Core::WorkingDir());
 	if (!service.valid()) {
 		qCritical() << "Could not start the Signal core in" << Core::WorkingDir();
