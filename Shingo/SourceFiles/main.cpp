@@ -319,6 +319,8 @@ int main(int argc, char *argv[]) {
 	auto window = std::unique_ptr<Window::MainWindow>();
 	InvokeQueued(&sandbox, [&] {
 		new Ui::Animations::Manager();
+		// Icons size themselves by this, the rest by the manager's.
+		style::SetScale(scale);
 		style::StartManager(scale);
 		Window::Theme::Start();
 		Ui::Emoji::Init();
