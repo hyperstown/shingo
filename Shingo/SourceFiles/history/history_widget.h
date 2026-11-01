@@ -92,6 +92,11 @@ private:
 	void createList();
 	void setupComposer();
 	void setupEditBar();
+	void refreshEditBar();
+	void paintLinkPreview(QPainter &p, int width);
+	void setupLinkPreview();
+	void checkLinkPreview();
+	void clearLinkPreview();
 	void startEditing(const Data::Message &message);
 	void cancelEditing();
 	void startReplying(const Data::Message &message);
@@ -156,6 +161,19 @@ private:
 	not_null<Ui::IconButton*> _editCancel;
 	std::optional<Data::Message> _editing;
 	std::optional<Data::Message> _replyTo;
+
+	// Telegram's preview of a link being written, sent along with it.
+	struct LinkPreview {
+		QString url;
+		bool loading = true;
+		Data::OutgoingLinkPreview data;
+		QImage thumbnail;
+	};
+	std::optional<LinkPreview> _linkPreview;
+	// Links whose preview was closed, or that have none, until the
+	// field is empty again.
+	base::flat_set<QString> _linkPreviewExcluded;
+	base::Timer _linkPreviewTimer;
 	std::vector<QString> _approvedSafety;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;

@@ -225,6 +225,7 @@ mod tests {
                 expire_timer,
                 expires_at: None,
                 body_ranges: &[],
+                link_preview: None,
             })
             .unwrap()
             .unwrap()

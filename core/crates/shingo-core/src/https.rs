@@ -1,6 +1,7 @@
 //! HTTPS requests to Signal hosts that aren't reachable through the chat
 //! socket: the CDNs and the storage service (which also serves groups).
 //! Uses libsignal's BoringSSL; every Signal host is behind Signal's own CA.
+//! Websites, for link previews, are trusted by the system's authorities.
 
 use std::time::Duration;
 
@@ -215,6 +216,121 @@ pub async fn download_to_file(
     }
     file.sync_all().map_err(io_error)?;
     Ok(())
+}
+
+/// Where Linux distributions keep their certificate authorities, as Go's
+/// crypto/x509 looks for them.
+const SYSTEM_ROOTS: [&str; 6] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+fn system_roots() -> Option<std::path::PathBuf> {
+    std::env::var_os("SSL_CERT_FILE")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .chain(SYSTEM_ROOTS.iter().map(std::path::PathBuf::from))
+        .find(|path| path.is_file())
+}
+
+/// A website's answer. Redirects come back as they are.
+pub struct WebResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+    /// The body went on past the limit; `body` has only its start.
+    pub truncated: bool,
+}
+
+/// GETs `url` from any website, like a browser would trust it. At most
+/// `max_body` bytes of the body are read.
+pub async fn get_web(
+    url: &url::Url,
+    headers: HeaderMap,
+    max_body: usize,
+) -> Result<WebResponse, HttpsError> {
+    tokio::time::timeout(TIMEOUT, get_web_inner(url, headers, max_body))
+        .await
+        .map_err(|_| HttpsError::Timeout)?
+}
+
+async fn get_web_inner(
+    url: &url::Url,
+    headers: HeaderMap,
+    max_body: usize,
+) -> Result<WebResponse, HttpsError> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| HttpsError::Connect("no host".to_owned()))?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    let roots = system_roots()
+        .ok_or_else(|| HttpsError::Connect("no certificate authorities".to_owned()))?;
+    let mut builder = SslConnector::builder(SslMethod::tls()).map_err(connect_error)?;
+    builder.set_ca_file(roots).map_err(connect_error)?;
+    let config = builder.build().configure().map_err(connect_error)?;
+
+    let tcp = tokio::net::TcpStream::connect((host, port))
+        .await
+        .map_err(connect_error)?;
+    let tls = tokio_boring::connect(config, host, tcp)
+        .await
+        .map_err(connect_error)?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .map_err(connect_error)?;
+    tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            log::debug!("HTTPS connection ended: {error}");
+        }
+    });
+
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let path = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
+    let mut builder = http::Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(http::header::HOST, authority);
+    if let Some(request_headers) = builder.headers_mut() {
+        request_headers.extend(headers);
+    }
+    let request = builder
+        .body(Full::new(Bytes::new()))
+        .map_err(connect_error)?;
+    let response = sender.send_request(request).await.map_err(connect_error)?;
+
+    let status = response.status();
+    let headers = response.headers().clone();
+    let mut body = Vec::new();
+    let mut truncated = false;
+    let mut incoming = response.into_body();
+    while let Some(frame) = incoming.frame().await {
+        let Ok(data) = frame.map_err(connect_error)?.into_data() else {
+            continue;
+        };
+        let room = max_body - body.len();
+        if data.len() > room {
+            body.extend_from_slice(&data[..room]);
+            truncated = true;
+            break;
+        }
+        body.extend_from_slice(&data);
+    }
+    Ok(WebResponse {
+        status,
+        headers,
+        body,
+        truncated,
+    })
 }
 
 #[cfg(test)]

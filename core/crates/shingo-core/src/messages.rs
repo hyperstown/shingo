@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
+use crate::link_previews::{self, LinkPreview, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::call_history::CallItem;
 use crate::text::BodyRange;
@@ -135,6 +136,8 @@ pub struct Message {
     pub body_ranges: Vec<BodyRange>,
     /// A call rather than something written; the body says it in words.
     pub call: Option<CallItem>,
+    /// What a link in the body is, as the sender's app saw it.
+    pub link_preview: Option<LinkPreview>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -243,6 +246,7 @@ pub struct NewMessage<'a> {
     pub expire_timer: u32,
     pub expires_at: Option<u64>,
     pub body_ranges: &'a [BodyRange],
+    pub link_preview: Option<&'a NewLinkPreview>,
 }
 
 /// How an attachment is shown.
@@ -490,33 +494,48 @@ pub(crate) fn insert_message_row(
     }
     let id = connection.last_insert_rowid();
     for (position, attachment) in message.attachments.iter().enumerate() {
-        connection.execute(
-            "INSERT INTO attachments
-                (message_id, position, kind, content_type, file_name, size,
-                 width, height, blur_hash, pointer, plaintext_hash, file, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                id,
-                position as i64,
-                attachment.kind.column(),
-                attachment.content_type,
-                attachment.file_name,
-                attachment.size as i64,
-                attachment.width,
-                attachment.height,
-                attachment.blur_hash,
-                attachment.pointer,
-                attachment.plaintext_hash,
-                attachment.file,
-                attachment.state.column(),
-            ],
-        )?;
+        insert_attachment_row(connection, id, position as i64, attachment)?;
+    }
+    if let Some(preview) = message.link_preview {
+        link_previews::insert(connection, id, preview)?;
     }
     connection.execute(
         "UPDATE conversations SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
         params![message.conversation_id, message.sent_at as i64],
     )?;
     Ok(Some(id))
+}
+
+/// Stores one of a message's attachments; a link preview's picture is at
+/// position -1, out of the message's list.
+pub(crate) fn insert_attachment_row(
+    connection: &rusqlite::Connection,
+    message_id: i64,
+    position: i64,
+    attachment: &NewAttachment,
+) -> Result<()> {
+    connection.execute(
+        "INSERT INTO attachments
+            (message_id, position, kind, content_type, file_name, size,
+             width, height, blur_hash, pointer, plaintext_hash, file, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            message_id,
+            position,
+            attachment.kind.column(),
+            attachment.content_type,
+            attachment.file_name,
+            attachment.size as i64,
+            attachment.width,
+            attachment.height,
+            attachment.blur_hash,
+            attachment.pointer,
+            attachment.plaintext_hash,
+            attachment.file,
+            attachment.state.column(),
+        ],
+    )?;
+    Ok(())
 }
 
 impl Store {
@@ -1018,6 +1037,7 @@ impl Store {
             expires_at: None,
             body_ranges: Vec::new(),
             call: None,
+            link_preview: None,
         }))
     }
 
@@ -1156,6 +1176,7 @@ impl Store {
             message.quote = Some(self.resolve_quote(connection, quote)?);
         }
         message.reactions = self.reactions_of(connection, message.id)?;
+        message.link_preview = self.link_preview_of(connection, message.id)?;
         Ok(message)
     }
 
@@ -1287,7 +1308,7 @@ impl Store {
         let first = connection
             .query_row(
                 "SELECT content_type, file_name FROM attachments
-                 WHERE message_id = ?1 ORDER BY position LIMIT 1",
+                 WHERE message_id = ?1 AND position >= 0 ORDER BY position LIMIT 1",
                 [id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
@@ -1327,7 +1348,7 @@ impl Store {
         };
         let mut statement = connection.prepare(
             "SELECT kind, content_type, file_name, size, width, height, blur_hash, pointer, file
-             FROM attachments WHERE message_id = ?1 ORDER BY position",
+             FROM attachments WHERE message_id = ?1 AND position >= 0 ORDER BY position",
         )?;
         let attachments = statement
             .query_map([id], |row| {
@@ -1361,7 +1382,7 @@ impl Store {
     ) -> Result<Vec<Attachment>> {
         let mut statement = connection.prepare_cached(&format!(
             "SELECT {ATTACHMENT_COLUMNS} FROM attachments a
-             WHERE a.message_id = ?1 ORDER BY a.position"
+             WHERE a.message_id = ?1 AND a.position >= 0 ORDER BY a.position"
         ))?;
         let rows = statement.query_map([message_id], |row| self.attachment_from_row(row, 0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1592,6 +1613,8 @@ impl Store {
         };
         self.connection()
             .execute("DELETE FROM attachments WHERE message_id = ?1", [message_id])?;
+        self.connection()
+            .execute("DELETE FROM link_previews WHERE message_id = ?1", [message_id])?;
         for file in files {
             self.remove_file(&file);
         }
@@ -1604,7 +1627,7 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection.prepare(
             "SELECT pointer FROM attachments
-             WHERE message_id = ?1 AND pointer IS NOT NULL ORDER BY position",
+             WHERE message_id = ?1 AND position >= 0 AND pointer IS NOT NULL ORDER BY position",
         )?;
         let rows = statement.query_map([message_id], |row| row.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -1775,8 +1798,10 @@ const CONVERSATION_QUERY: &str = concat!(
         m.body, m.author, m.kind, m.data,
         (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = c.id),
         g.is_member,
-        (SELECT a.kind FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
-        (SELECT a.file_name FROM attachments a WHERE a.message_id = m.id ORDER BY a.position LIMIT 1),
+        (SELECT a.kind FROM attachments a
+            WHERE a.message_id = m.id AND a.position >= 0 ORDER BY a.position LIMIT 1),
+        (SELECT a.file_name FROM attachments a
+            WHERE a.message_id = m.id AND a.position >= 0 ORDER BY a.position LIMIT 1),
         m.deleted,
         m.body_ranges,
         c.muted_until,
@@ -1953,6 +1978,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             expires_at: row.get::<_, Option<i64>>(17)?.map(|at| at as u64),
             body_ranges: ranges_from_column(row.get(18)?),
             call,
+            link_preview: None,
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {
@@ -2124,6 +2150,7 @@ mod tests {
             expire_timer: 0,
             expires_at: None,
             body_ranges: &[],
+            link_preview: None,
         }
     }
 

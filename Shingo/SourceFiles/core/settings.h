@@ -123,6 +123,11 @@ void SetRecentEmojiSetting(const QStringList &list);
 [[nodiscard]] QStringList EmojiVariantsSetting();
 void SetEmojiVariantsSetting(const QStringList &list);
 
+// Fetching previews of links we write from their websites, like
+// Signal's "Generate link previews". Received previews always show.
+[[nodiscard]] bool LinkPreviewsSetting();
+void SetLinkPreviewsSetting(bool enabled);
+
 // Underlining misspelled words, with the dictionaries enabled by their
 // language ids, and downloading the ones for our languages by itself.
 [[nodiscard]] bool SpellcheckerSetting();

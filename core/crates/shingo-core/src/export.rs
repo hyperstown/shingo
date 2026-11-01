@@ -1255,6 +1255,7 @@ mod tests {
             expires_at: None,
             body_ranges: Vec::new(),
             call: None,
+            link_preview: None,
         }
     }
 

@@ -82,6 +82,21 @@ private:
 		// Relative to the bubble.
 		QRect rect;
 	};
+	// A link's preview under the text, like Telegram's.
+	struct Preview {
+		Ui::Text::String title;
+		Ui::Text::String description;
+		ClickHandlerPtr link;
+		// The picture spans the block under the text, not beside it.
+		bool large = false;
+		// The block, relative to the bubble.
+		QRect rect;
+		// Relative to the block; empty without one.
+		QRect photo;
+		int textWidth = 0;
+		int titleLines = 0;
+		int descriptionLines = 0; // -1 for all of it.
+	};
 	struct Element {
 		Data::Message data;
 		Ui::Text::String text;
@@ -106,6 +121,7 @@ private:
 		std::vector<QRect> reactionRects;
 		// A call's time and how long it was.
 		QString callStatus;
+		std::optional<Preview> preview;
 	};
 	struct Hit {
 		int element = -1;
@@ -129,6 +145,13 @@ private:
 	void relayout();
 	[[nodiscard]] int layout(int width);
 	void layoutElement(Element &element, int width, int top) const;
+	[[nodiscard]] int layoutPreview(
+		Preview &preview,
+		const Data::LinkPreview &data,
+		int width) const;
+	[[nodiscard]] static int PreviewNaturalWidth(
+		const Preview &preview,
+		const Data::LinkPreview &data);
 	void loadOlder();
 
 	void requestImage(const Data::Attachment &attachment);
@@ -147,6 +170,12 @@ private:
 	void paintElement(Painter &p, const Element &element) const;
 	void paintBubble(QPainter &p, const Element &element) const;
 	void paintQuote(QPainter &p, const Element &element) const;
+	void paintPreview(Painter &p, const Element &element) const;
+	void paintPreviewPhoto(
+		QPainter &p,
+		const Data::Attachment &image,
+		QRect rect,
+		QColor placeholder) const;
 	void paintReactions(QPainter &p, const Element &element) const;
 	void paintCall(Painter &p, const Element &element) const;
 	void toggleReaction(const Data::Message &message, const QString &emoji);
@@ -207,8 +236,16 @@ private:
 		bool attachedBottom = false;
 	};
 
+	// A link preview's picture as shown.
+	struct PreparedPhoto {
+		QImage image;
+		qint64 source = 0;
+		QSize size;
+	};
+
 	base::flat_map<int64, QImage> _images;
 	mutable base::flat_map<int64, Prepared> _prepared;
+	mutable base::flat_map<int64, PreparedPhoto> _previewPhotos;
 	mutable base::flat_map<int64, QImage> _blurs;
 	base::flat_set<int64> _decoding;
 	base::flat_map<QString, QImage> _thumbnails;

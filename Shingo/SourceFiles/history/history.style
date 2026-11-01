@@ -196,10 +196,18 @@ historyQuoteThumbSize: 34px;
 historyQuoteThumbSkip: 8px;
 historyQuoteThumbRadius: 4px;
 
+// A link's preview in its message, like Telegram's.
+historyPagePadding: margins(10px, 5px, 8px, 7px);
+historyPageSkip: 6px;
+historyPagePhotoDelta: 8px;
+historyPagePhotoSkip: 6px;
+historyPagePhotoRadius: 6px;
+
 historyReplyHeight: 49px;
 historyReplySkip: 53px;
 historyReplyIconPosition: point(7px, 7px);
 historyEditIcon: icon {{ "chat/input_edit", historyReplyIconFg }};
+historyLinkIcon: icon {{ "chat/input_link_settings", historyReplyIconFg }};
 historyReplyIcon: icon {{ "chat/input_reply_settings", historyReplyIconFg }};
 historyEditTitleTop: 7px;
 historyEditTextTop: 26px;

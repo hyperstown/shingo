@@ -290,6 +290,25 @@ constexpr auto kTextStyles = std::array{
 	};
 }
 
+[[nodiscard]] auto ParseLinkPreview(const QCborValue &value)
+-> std::optional<Data::LinkPreview> {
+	if (!value.isMap()) {
+		return std::nullopt;
+	}
+	const auto map = value.toMap();
+	const auto image = map[u"image"_q];
+	return Data::LinkPreview{
+		.url = map[u"url"_q].toString(),
+		.domain = map[u"domain"_q].toString(),
+		.title = map[u"title"_q].toString(),
+		.description = map[u"description"_q].toString(),
+		.date = uint64(map[u"date"_q].toInteger()),
+		.image = (image.isMap()
+			? std::make_optional(ParseAttachment(image.toMap()))
+			: std::nullopt),
+	};
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -314,6 +333,7 @@ constexpr auto kTextStyles = std::array{
 		.expiresAt = uint64(map[u"expires_at"_q].toInteger()),
 		.bodyRanges = ParseRanges(map[u"body_ranges"_q].toArray()),
 		.call = ParseCall(map[u"call"_q]),
+		.linkPreview = ParseLinkPreview(map[u"link_preview"_q]),
 	};
 }
 
@@ -412,6 +432,18 @@ void Service::handleEvent(const QCborMap &event) {
 	} else if (type == u"device_name"_q) {
 		_account.deviceName = event[u"name"_q].toString();
 		_accountChanges.fire({});
+	} else if (type == u"link_preview"_q) {
+		const auto preview = event[u"preview"_q];
+		const auto map = preview.toMap();
+		_linkPreviewFetched.fire({
+			.url = event[u"url"_q].toString(),
+			.found = preview.isMap(),
+			.title = map[u"title"_q].toString(),
+			.description = map[u"description"_q].toString(),
+			.date = uint64(map[u"date"_q].toInteger()),
+			.image = map[u"image"_q].toString(),
+			.imageType = map[u"image_content_type"_q].toString(),
+		});
 	} else if (type == u"self_profile"_q) {
 		_selfProfile = SelfProfile{
 			.name = event[u"name"_q].toString(),
@@ -692,14 +724,48 @@ void Service::markRead(const QString &conversationId) {
 void Service::sendText(
 		const QString &conversationId,
 		const Data::FormattedText &text,
-		int64 quoteId) {
+		int64 quoteId,
+		const std::optional<Data::OutgoingLinkPreview> &preview) {
+	auto serialized = QCborValue(nullptr);
+	if (preview) {
+		auto map = QCborMap{
+			{ u"url"_q, preview->url },
+			{ u"title"_q, preview->title },
+			{ u"description"_q, preview->description },
+		};
+		if (preview->date) {
+			map.insert(u"date"_q, qint64(preview->date));
+		}
+		if (const auto &image = preview->image) {
+			map.insert(u"image"_q, QCborMap{
+				{ u"path"_q, image->path },
+				{ u"content_type"_q, image->contentType },
+				{ u"width"_q, std::max(image->dimensions.width(), 0) },
+				{ u"height"_q, std::max(image->dimensions.height(), 0) },
+			});
+		}
+		serialized = map;
+	}
 	send(QCborMap{
 		{ u"type"_q, u"send_text"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, text.body },
 		{ u"ranges"_q, SerializeRanges(text.ranges) },
 		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
+		{ u"preview"_q, serialized },
 	});
+}
+
+void Service::fetchLinkPreview(const QString &url) {
+	send(QCborMap{
+		{ u"type"_q, u"fetch_link_preview"_q },
+		{ u"url"_q, url },
+	});
+}
+
+auto Service::linkPreviewFetched() const
+-> rpl::producer<FetchedLinkPreview> {
+	return _linkPreviewFetched.events();
 }
 
 void Service::sendFiles(

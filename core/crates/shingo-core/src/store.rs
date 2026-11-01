@@ -283,6 +283,15 @@ const MIGRATIONS: &[&str] = &[
         expiration INTEGER,
         created_at INTEGER NOT NULL
     );",
+    // 24: link previews, one per message; the picture is an attachment
+    // at position -1.
+    "CREATE TABLE link_previews (
+        message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+        url TEXT NOT NULL,
+        title TEXT,
+        description TEXT,
+        date INTEGER
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -529,6 +538,7 @@ impl Store {
              DELETE FROM attachments;
              DELETE FROM receipts;
              DELETE FROM reactions;
+             DELETE FROM link_previews;
              DELETE FROM messages;
              DELETE FROM group_members;
              DELETE FROM groups;

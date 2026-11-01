@@ -30,6 +30,7 @@ use serde::Deserialize;
 
 use crate::account::Account;
 use crate::disappearing::Timer;
+use crate::link_previews::NewLinkPreview;
 use crate::text::BodyRange;
 use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage, NewQuote};
 use crate::proto;
@@ -209,6 +210,7 @@ impl Outgoing {
         attachments: &[NewAttachment],
         quote: Option<&NewQuote>,
         timer: Timer,
+        link_preview: Option<&NewLinkPreview>,
     ) -> Result<Message> {
         let sent_at = now_millis();
         self.store
@@ -226,6 +228,7 @@ impl Outgoing {
                 expire_timer: timer.seconds,
                 expires_at: timer.expires_at(sent_at),
                 body_ranges,
+                link_preview,
             })?
             .ok_or(SendError::Server("duplicate message timestamp".into()))
     }

@@ -100,6 +100,12 @@ constexpr auto kMinDimensions = 512;
 
 } // namespace
 
+std::optional<Data::OutgoingFile> PrepareLinkPreviewImage(
+		const QString &path,
+		const QString &mime) {
+	return PreparePhoto(path, mime);
+}
+
 QString TemporaryDir() {
 	return Core::WorkingDir() + u"tmp/"_q;
 }

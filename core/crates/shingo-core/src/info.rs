@@ -151,7 +151,7 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT a.kind, COUNT(*) FROM attachments a
              JOIN messages m ON m.id = a.message_id
-             WHERE m.conversation_id = ?1 AND m.deleted = 0
+             WHERE m.conversation_id = ?1 AND m.deleted = 0 AND a.position >= 0
              GROUP BY a.kind",
         )?;
         let counts = statement.query_map([id], |row| {
@@ -176,7 +176,8 @@ impl Store {
         let mut statement = connection.prepare(&format!(
             "SELECT m.id, m.sent_at, {ATTACHMENT_COLUMNS} FROM attachments a
              JOIN messages m ON m.id = a.message_id
-             WHERE m.conversation_id = ?1 AND m.deleted = 0 AND a.kind IN ({})
+             WHERE m.conversation_id = ?1 AND m.deleted = 0 AND a.position >= 0
+                AND a.kind IN ({})
              ORDER BY m.sent_at DESC, a.position DESC
              LIMIT {MEDIA_LIMIT}",
             kind.columns(),
@@ -272,6 +273,7 @@ mod tests {
                     expire_timer: 0,
                     expires_at: None,
                     body_ranges: &[],
+                    link_preview: None,
                 })
                 .unwrap();
         }

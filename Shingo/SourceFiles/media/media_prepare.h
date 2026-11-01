@@ -15,6 +15,11 @@ namespace Media {
 [[nodiscard]] std::optional<Data::OutgoingFile> PrepareImage(
 	const QImage &image);
 
+// A link preview's picture from its website, re-encoded like photos.
+[[nodiscard]] std::optional<Data::OutgoingFile> PrepareLinkPreviewImage(
+	const QString &path,
+	const QString &mime);
+
 // Where prepared files wait until the core has copied them.
 [[nodiscard]] QString TemporaryDir();
 void ClearTemporaryDir();

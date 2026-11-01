@@ -33,6 +33,7 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+idna = { workspace = true }
 log = { workspace = true }
 mp3lame-sys = { workspace = true }
 prost = { workspace = true }
@@ -46,6 +47,7 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-boring = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 
 [features]

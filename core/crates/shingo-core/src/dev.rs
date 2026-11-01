@@ -9,6 +9,7 @@ use libsignal_protocol::IdentityKeyPair;
 
 use crate::account::Account;
 use crate::groups::{self, GroupChange, GroupState, GroupUpdate, Member};
+use crate::link_previews::NewLinkPreview;
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
 };
@@ -90,6 +91,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
                 expire_timer: 0,
                 expires_at: None,
                 body_ranges: &[],
+                link_preview: None,
             })?;
         }
     }
@@ -303,6 +305,7 @@ fn seed_replies(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             expire_timer: 0,
             expires_at: None,
             body_ranges: &[],
+            link_preview: None,
         })?;
     }
     Ok(())
@@ -403,6 +406,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         expire_timer: 0,
         expires_at: None,
         body_ranges: &[],
+        link_preview: None,
     })?;
     for (author, ago, body, attachments) in messages {
         store.insert_message(&NewMessage {
@@ -423,6 +427,70 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             expire_timer: 0,
             expires_at: None,
             body_ranges: &[],
+            link_preview: None,
+        })?;
+    }
+    // Link previews: a wide picture shows big, a square one small.
+    let previews = [
+        (
+            bob,
+            100 * MINUTE,
+            "The hut has a page now https://www.alpenverein.example.org/huts/oberhaus",
+            NewLinkPreview {
+                url: "https://www.alpenverein.example.org/huts/oberhaus".into(),
+                title: Some("Oberhaus Hut (2,310 m)".into()),
+                description: Some(
+                    "Open from June to September. 42 beds, half board, \
+                     reservations by phone. The hut sits on the ridge above the lake."
+                        .into(),
+                ),
+                date: None,
+                image: Some(attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)),
+            },
+        ),
+        (
+            us,
+            95 * MINUTE,
+            "Same client as on the phone: https://github.com/signalapp/Signal-Desktop",
+            NewLinkPreview {
+                url: "https://github.com/signalapp/Signal-Desktop".into(),
+                title: Some("GitHub - signalapp/Signal-Desktop: A private messenger for Windows, macOS, and Linux.".into()),
+                description: Some("A private messenger for Windows, macOS, and Linux. - signalapp/Signal-Desktop".into()),
+                date: None,
+                image: Some(attachment(AttachmentKind::Image, "image/webp", None, 21_000, (512, 512), Some(&sticker), AttachmentState::Ready)),
+            },
+        ),
+        (
+            bob,
+            90 * MINUTE,
+            "https://news.ycombinator.com/",
+            NewLinkPreview {
+                url: "https://news.ycombinator.com/".into(),
+                title: Some("Hacker News".into()),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (author, ago, body, preview) in previews {
+        store.insert_message(&NewMessage {
+            conversation_id: bob,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: Some(&preview),
         })?;
     }
     Ok(())
@@ -523,6 +591,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             expire_timer: 0,
             expires_at: None,
             body_ranges: &[],
+            link_preview: None,
         })?;
         if author == us {
             for (recipient, status, received_ago) in receipts {
@@ -572,6 +641,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         expire_timer: 0,
         expires_at: None,
         body_ranges: &ranges,
+        link_preview: None,
     })?;
     Ok(())
 }

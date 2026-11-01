@@ -302,8 +302,19 @@ void ChatPage(
 		not_null<Ui::GenericBox*> box,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	SetupPage(box, u"Chat Settings"_q);
+	// Signal-Desktop's Settings > Chats > Generate link previews.
+	AddSection(box, u"Link previews"_q, true);
+	AddToggle(
+		box,
+		u"Generate link previews"_q,
+		Core::LinkPreviewsSetting(),
+		Core::SetLinkPreviewsSetting);
+	AddAbout(
+		box,
+		u"Retrieve link previews directly from websites for messages "
+			"you send."_q);
 	// Like Telegram's Settings > Advanced > Spell checker.
-	AddSection(box, u"Spell checker"_q, true);
+	AddSection(box, u"Spell checker"_q);
 	AddToggle(
 		box,
 		u"Spell checker"_q,

@@ -117,6 +117,25 @@ struct OutgoingFile {
 	QSize dimensions;
 };
 
+// What a link in a message is, as the sender's app saw it.
+struct LinkPreview {
+	QString url;
+	QString domain;
+	QString title;
+	QString description;
+	uint64 date = 0;
+	std::optional<Attachment> image;
+};
+
+// A preview over the composer, sent along with the text.
+struct OutgoingLinkPreview {
+	QString url;
+	QString title;
+	QString description;
+	uint64 date = 0;
+	std::optional<OutgoingFile> image;
+};
+
 enum class TextStyle {
 	Bold,
 	Italic,
@@ -217,6 +236,7 @@ struct Message {
 	std::vector<BodyRange> bodyRanges;
 	// A call rather than something written.
 	std::optional<CallItem> call;
+	std::optional<LinkPreview> linkPreview;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

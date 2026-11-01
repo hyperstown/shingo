@@ -61,6 +61,19 @@ struct TransferFailure {
 	QString reason;
 };
 
+// What a link's website says about it, for the preview over the composer.
+struct FetchedLinkPreview {
+	QString url;
+	// False when the link has no preview.
+	bool found = false;
+	QString title;
+	QString description;
+	uint64 date = 0;
+	// The picture as the website has it, under tmp/.
+	QString image;
+	QString imageType;
+};
+
 // Owns the Rust core. Commands are sent as CBOR maps; events come back on
 // the main thread and are fanned out into typed rpl streams.
 class Service final : public base::has_weak_ptr {
@@ -104,7 +117,12 @@ public:
 	void sendText(
 		const QString &conversationId,
 		const Data::FormattedText &text,
-		int64 quoteId = 0);
+		int64 quoteId = 0,
+		const std::optional<Data::OutgoingLinkPreview> &preview = {});
+	// Answered by linkPreviewFetched().
+	void fetchLinkPreview(const QString &url);
+	[[nodiscard]] auto linkPreviewFetched() const
+		-> rpl::producer<FetchedLinkPreview>;
 	void sendFiles(
 		const QString &conversationId,
 		const Data::FormattedText &caption,
@@ -284,6 +302,7 @@ private:
 	rpl::variable<State> _state = State::Starting;
 	AccountInfo _account;
 	rpl::event_stream<> _accountChanges;
+	rpl::event_stream<FetchedLinkPreview> _linkPreviewFetched;
 	SelfProfile _selfProfile;
 	rpl::event_stream<> _selfProfileChanges;
 	std::vector<QString> _preferredReactions;

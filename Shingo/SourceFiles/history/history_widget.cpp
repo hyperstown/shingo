@@ -5,6 +5,7 @@
 #include "chat_helpers/emoji_panel.h"
 #include "chat_helpers/spelling.h"
 #include "core/core_service.h"
+#include "core/settings.h"
 #include "data/data_session.h"
 #include "data/data_text.h"
 #include "base/event_filter.h"
@@ -30,6 +31,7 @@
 #include "ui/text/text_utilities.h"
 #include "ui/mute_menu.h"
 #include "ui/format.h"
+#include "ui/masked_image.h"
 #include "ui/timer_menu.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/checkbox.h"
@@ -42,6 +44,8 @@
 #include <QtCore/QFile>
 #include <QtCore/QMimeData>
 #include <QtCore/QUuid>
+#include <QtGui/QImageReader>
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QTextEdit>
 #include "styles/palette.h"
@@ -56,6 +60,9 @@ namespace {
 
 // A resized chat redraws its wallpaper once the resizing stops.
 constexpr auto kBackgroundRefreshDelay = crl::time(150);
+
+// Signal-Desktop looks for a link this long after typing stops.
+constexpr auto kLinkPreviewDelay = crl::time(200);
 
 // Signal's default limit for deleting a message for everyone, from
 // Signal-Desktop's ts/util/getDeleteMaxAgeMs.dom.ts.
@@ -85,6 +92,60 @@ constexpr auto kDeleteForEveryoneMaxAge = int64(24 * 60 * 60 * 1000);
 	return (conversation.phone != conversation.title)
 		? conversation.phone
 		: QString();
+}
+
+// The picture as a small rounded square, for the bar over the field.
+[[nodiscard]] QImage PrepareThumbnail(
+		const QString &path,
+		int side,
+		const QPainterPath &shape) {
+	const auto ratio = style::DevicePixelRatio();
+	const auto pixels = QSize(side, side) * ratio;
+	auto reader = QImageReader(path);
+	reader.setAutoTransform(true);
+	const auto image = reader.read();
+	if (image.isNull()) {
+		return QImage();
+	}
+	const auto scaled = image.scaled(
+		pixels,
+		Qt::KeepAspectRatioByExpanding,
+		Qt::SmoothTransformation);
+	auto result = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	{
+		auto p = QPainter(&result);
+		p.drawImage(
+			(pixels.width() - scaled.width()) / 2,
+			(pixels.height() - scaled.height()) / 2,
+			scaled);
+	}
+	result.setDevicePixelRatio(ratio);
+	return Ui::MaskedImage(std::move(result), shape);
+}
+
+// Like Signal-Desktop's findLinks: the links in the text, but not the one
+// being typed, which the caret is in before the end of the text.
+[[nodiscard]] std::vector<QString> FindLinks(
+		const QString &text,
+		std::optional<int> caret = std::nullopt) {
+	auto links = TextWithEntities{ text };
+	TextUtilities::ParseEntities(links, TextParseLinks);
+	auto result = std::vector<QString>();
+	for (const auto &entity : links.entities) {
+		if (entity.type() != EntityType::Url) {
+			continue;
+		}
+		const auto from = entity.offset();
+		const auto till = from + entity.length();
+		const auto typing = caret
+			&& !(till == text.size() && *caret == text.size())
+			&& (from <= *caret && *caret <= till);
+		if (!typing) {
+			result.push_back(text.mid(from, entity.length()));
+		}
+	}
+	return result;
 }
 
 } // namespace
@@ -153,6 +214,7 @@ Widget::Widget(
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
 	_editBar.get(),
 	st::historyReplyCancel))
+, _linkPreviewTimer([=] { checkLinkPreview(); })
 , _backgroundTimer([=] { refreshBackground(); }) {
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -169,6 +231,7 @@ Widget::Widget(
 	setupTopBar();
 	setupComposer();
 	setupEditBar();
+	setupLinkPreview();
 
 	_session->service()->conversationCleared(
 	) | rpl::filter([=](const QString &id) {
@@ -513,6 +576,11 @@ void Widget::setupComposer() {
 void Widget::setupEditBar() {
 	_editBar->hide();
 	_editCancel->setClickedCallback([=] {
+		if (!_editing && !_replyTo && _linkPreview) {
+			_linkPreviewExcluded.emplace(_linkPreview->url);
+			clearLinkPreview();
+			return;
+		}
 		cancelEditing();
 		cancelReplying();
 	});
@@ -524,6 +592,9 @@ void Widget::setupEditBar() {
 		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
 		const auto message = _editing ? &*_editing : _replyTo ? &*_replyTo : nullptr;
 		if (!message) {
+			if (_linkPreview) {
+				paintLinkPreview(p, width);
+			}
 			return;
 		}
 		const auto &icon = _editing ? st::historyEditIcon : st::historyReplyIcon;
@@ -590,10 +661,168 @@ void Widget::setupEditBar() {
 	});
 }
 
+void Widget::refreshEditBar() {
+	_editBar->setVisible(_editing || _replyTo || _linkPreview);
+	_editBar->update();
+	_composer->update();
+	updateGeometry();
+}
+
+// Like Telegram's bar over the field while writing a link: its title and
+// description, or that it's loading.
+void Widget::paintLinkPreview(QPainter &p, int width) {
+	st::historyLinkIcon.paint(p, st::historyReplyIconPosition, width);
+	auto left = st::historyReplySkip;
+	if (!_linkPreview->thumbnail.isNull()) {
+		const auto size = st::historyQuoteThumbSize;
+		p.drawImage(
+			left,
+			(st::historyReplyHeight - size) / 2,
+			_linkPreview->thumbnail);
+		left += size + st::historyQuoteThumbSkip;
+	}
+	const auto available = std::max(width - left - _editCancel->width(), 0);
+	const auto &data = _linkPreview->data;
+	const auto title = _linkPreview->loading
+		? u"Link Preview"_q
+		: !data.title.isEmpty()
+		? data.title
+		: QUrl(_linkPreview->url).host();
+	const auto text = _linkPreview->loading
+		? u"Loading..."_q
+		: !data.description.isEmpty()
+		? data.description.simplified()
+		: _linkPreview->url;
+	p.setFont(st::semiboldFont);
+	p.setPen(st::windowActiveTextFg);
+	p.drawText(
+		QRect(left, st::historyEditTitleTop, available, st::semiboldFont->height),
+		Qt::AlignLeft | Qt::AlignTop,
+		st::semiboldFont->elided(title, available));
+	p.setFont(st::normalFont);
+	p.setPen(st::historyComposeAreaFg);
+	p.drawText(
+		QRect(left, st::historyEditTextTop, available, st::normalFont->height),
+		Qt::AlignLeft | Qt::AlignTop,
+		st::normalFont->elided(text, available));
+}
+
+void Widget::setupLinkPreview() {
+	_field->changes(
+	) | rpl::on_next([=] {
+		_linkPreviewTimer.callOnce(kLinkPreviewDelay);
+	}, _field->lifetime());
+	Core::SettingsChanges(
+	) | rpl::on_next([=] {
+		checkLinkPreview();
+	}, lifetime());
+
+	_session->service()->linkPreviewFetched(
+	) | rpl::filter([=](const Core::FetchedLinkPreview &fetched) {
+		return _linkPreview
+			&& _linkPreview->loading
+			&& (_linkPreview->url == fetched.url);
+	}) | rpl::on_next([=](const Core::FetchedLinkPreview &fetched) {
+		if (!fetched.found) {
+			_linkPreviewExcluded.emplace(fetched.url);
+			clearLinkPreview();
+			return;
+		}
+		// The picture is re-encoded off the UI thread, like photos.
+		crl::async([=, weak = base::make_weak(this)] {
+			auto image = fetched.image.isEmpty()
+				? std::nullopt
+				: Media::PrepareLinkPreviewImage(
+					fetched.image,
+					fetched.imageType);
+			if (!fetched.image.isEmpty()) {
+				QFile::remove(fetched.image);
+			}
+			auto thumbnail = QImage();
+			if (image) {
+				const auto side = st::historyQuoteThumbSize;
+				auto rounded = QPainterPath();
+				rounded.addRoundedRect(
+					QRectF(0, 0, side, side),
+					st::historyQuoteThumbRadius,
+					st::historyQuoteThumbRadius);
+				thumbnail = PrepareThumbnail(image->path, side, rounded);
+			}
+			crl::on_main(weak, [=, thumbnail = std::move(thumbnail)] {
+				const auto still = _linkPreview
+					&& _linkPreview->loading
+					&& (_linkPreview->url == fetched.url);
+				if (!still || (!image && fetched.title.isEmpty())) {
+					if (image) {
+						QFile::remove(image->path);
+					}
+					if (still) {
+						clearLinkPreview();
+					}
+					return;
+				}
+				_linkPreview->loading = false;
+				_linkPreview->data = {
+					.url = fetched.url,
+					.title = fetched.title,
+					.description = fetched.description,
+					.date = fetched.date,
+					.image = image,
+				};
+				_linkPreview->thumbnail = thumbnail;
+				_editBar->update();
+			});
+		});
+	}, lifetime());
+}
+
+// Mirrors Signal-Desktop's maybeGrabLinkPreview: the first link that can
+// have a preview, keeping the one shown while it's still in the text.
+void Widget::checkLinkPreview() {
+	const auto text = _field->getLastText();
+	if (text.isEmpty()) {
+		_linkPreviewExcluded.clear();
+	}
+	if (!Core::LinkPreviewsSetting() || _editing || _id.isEmpty()) {
+		clearLinkPreview();
+		return;
+	}
+	if (_linkPreview && ranges::contains(FindLinks(text), _linkPreview->url)) {
+		return;
+	}
+	const auto links = FindLinks(text, _field->textCursor().position());
+	const auto i = ranges::find_if(links, [&](const QString &link) {
+		return link.startsWith(u"https://"_q, Qt::CaseInsensitive)
+			&& !_linkPreviewExcluded.contains(link);
+	});
+	if (i == end(links)) {
+		clearLinkPreview();
+		return;
+	}
+	if (_linkPreview) {
+		clearLinkPreview();
+	}
+	_linkPreview = LinkPreview{ .url = *i };
+	_session->service()->fetchLinkPreview(*i);
+	refreshEditBar();
+}
+
+void Widget::clearLinkPreview() {
+	if (!_linkPreview) {
+		return;
+	}
+	if (const auto &image = _linkPreview->data.image) {
+		QFile::remove(image->path);
+	}
+	_linkPreview = std::nullopt;
+	refreshEditBar();
+}
+
 void Widget::startEditing(const Data::Message &message) {
 	if (!canSend()) {
 		return;
 	}
+	clearLinkPreview();
 	_replyTo = std::nullopt;
 	_editing = message;
 	updateSendType();
@@ -601,10 +830,7 @@ void Widget::startEditing(const Data::Message &message) {
 	_field->setTextWithTags(text);
 	_field->setCursorPosition(text.text.size());
 	_field->setFocus();
-	_editBar->show();
-	_editBar->update();
-	_composer->update();
-	updateGeometry();
+	refreshEditBar();
 }
 
 void Widget::cancelEditing() {
@@ -614,9 +840,7 @@ void Widget::cancelEditing() {
 	_editing = std::nullopt;
 	_field->clear();
 	updateSendType();
-	_editBar->hide();
-	_composer->update();
-	updateGeometry();
+	refreshEditBar();
 }
 
 void Widget::startReplying(const Data::Message &message) {
@@ -626,10 +850,7 @@ void Widget::startReplying(const Data::Message &message) {
 	cancelEditing();
 	_replyTo = message;
 	_field->setFocus();
-	_editBar->show();
-	_editBar->update();
-	_composer->update();
-	updateGeometry();
+	refreshEditBar();
 }
 
 void Widget::cancelReplying() {
@@ -637,9 +858,7 @@ void Widget::cancelReplying() {
 		return;
 	}
 	_replyTo = std::nullopt;
-	_editBar->hide();
-	_composer->update();
-	updateGeometry();
+	refreshEditBar();
 }
 
 void Widget::chooseForwardTarget(const Data::Message &message) {
@@ -981,6 +1200,8 @@ void Widget::setInfoShown(bool shown) {
 void Widget::showConversation(const QString &id) {
 	cancelEditing();
 	cancelReplying();
+	clearLinkPreview();
+	_linkPreviewExcluded.clear();
 	hideChooseTheme();
 	_emojiPanel->hideFast();
 	_reactionPanel = nullptr;
@@ -1161,7 +1382,18 @@ void Widget::send() {
 	}
 	const auto quote = _replyTo ? _replyTo->id : int64();
 	cancelReplying();
-	_session->service()->sendText(_id, text, quote);
+	// The core takes the preview's picture; it isn't removed here.
+	const auto staged = std::exchange(_linkPreview, std::nullopt);
+	const auto preview = (staged
+		&& !staged->loading
+		&& text.body.contains(staged->url))
+		? std::make_optional(staged->data)
+		: std::nullopt;
+	if (staged && !preview && staged->data.image) {
+		QFile::remove(staged->data.image->path);
+	}
+	refreshEditBar();
+	_session->service()->sendText(_id, text, quote, preview);
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
 }
@@ -1238,7 +1470,9 @@ void Widget::updateGeometry() {
 		_recordBar->updateGeometry();
 	}
 
-	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;
+	const auto edit = (_editing || _replyTo || _linkPreview)
+		? st::historyReplyHeight
+		: 0;
 	_editBar->setGeometry(0, height() - composer - edit, width(), edit);
 	_editCancel->moveToRight(0, 0);
 

@@ -53,6 +53,13 @@ constexpr auto kHighlightDuration = crl::time(1500);
 // ts/util/canEditMessage.dom.ts.
 constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 
+// Telegram's link previews show at most this many lines of text.
+constexpr auto kPreviewLines = 5;
+// A small picture is at least two lines tall.
+constexpr auto kPreviewThumbMinLines = 2;
+// Signal-Desktop's shouldUseFullSizeLinkPreviewImage.
+constexpr auto kPreviewFullSizeMin = 200;
+
 [[nodiscard]] bool Attached(const Data::Message &a, const Data::Message &b) {
 	return !a.service
 		&& !b.service
@@ -131,6 +138,35 @@ constexpr auto kEditMaxAge = int64(24 * 60 * 60 * 1000);
 [[nodiscard]] QString QuoteText(const Data::Quote &quote) {
 	return quote.text.isEmpty() ? quote.media : quote.text.simplified();
 }
+
+// The tinted rounded block with a bar on the left that quotes and link
+// previews are drawn in.
+void PaintQuoteBox(QPainter &p, QRect rect, QColor color) {
+	auto background = color;
+	background.setAlphaF(st::historyQuoteBgOpacity);
+	const auto radius = st::historyQuoteRadius;
+	auto path = QPainterPath();
+	path.addRoundedRect(QRectF(rect), radius, radius);
+	auto bar = QPainterPath();
+	bar.addRect(rect.x(), rect.y(), st::historyQuoteBarWidth, rect.height());
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(background);
+	p.drawPath(path);
+	p.setBrush(color);
+	p.drawPath(path.intersected(bar));
+}
+
+// Big when it's wide enough and not square, like Signal-Desktop shows it.
+[[nodiscard]] bool LargePreviewPhoto(const Data::Attachment &image) {
+	const auto size = image.dimensions;
+	const auto roughlySquare = (size.height() > 0)
+		&& (std::abs(1. - size.width() / double(size.height())) < 0.05);
+	return (size.width() >= kPreviewFullSizeMin)
+		&& (size.height() >= kPreviewFullSizeMin)
+		&& !roughlySquare;
+}
+
 
 [[nodiscard]] QString FileStatus(const Data::Attachment &attachment) {
 	using State = Data::AttachmentState;
@@ -447,8 +483,20 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	if (message.edited) {
 		result.time = u"edited "_q + result.time;
 	}
-	// With reactions the time goes next to them instead.
-	if (message.reactions.empty()) {
+	if (const auto &preview = message.linkPreview; preview && !message.deleted) {
+		auto made = Preview{
+			.title = Ui::Text::String(st::msgMinWidth),
+			.description = Ui::Text::String(st::msgMinWidth),
+			.link = std::make_shared<UrlClickHandler>(preview->url, false),
+			.large = preview->image && LargePreviewPhoto(*preview->image),
+		};
+		made.title.setText(st::semiboldTextStyle, preview->title);
+		made.description.setText(st::defaultTextStyle, preview->description);
+		result.preview = std::move(made);
+	}
+	// With reactions the time goes next to them instead, and with a link
+	// preview under it.
+	if (message.reactions.empty() && !result.preview) {
 		auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
 		if (message.outgoing) {
 			skip += StatusWidth();
@@ -709,6 +757,15 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 			std::min(natural, textMax) + padding.left() + padding.right());
 	}
 
+	if (const auto &preview = element.preview) {
+		const auto natural = PreviewNaturalWidth(
+			*preview,
+			*element.data.linkPreview);
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(natural + padding.left() + padding.right(), bubbleMax));
+	}
+
 	auto y = 0;
 	if (showName) {
 		y += padding.top() + st::msgNameFont->height;
@@ -770,6 +827,22 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 		y = padding.top() + st::msgDateFont->height + padding.bottom();
 	} else {
 		element.textTop = 0;
+	}
+	if (auto &preview = element.preview) {
+		const auto inner = bubbleWidth - padding.left() - padding.right();
+		const auto top = hasText
+			? (y - padding.bottom() + st::historyPageSkip)
+			: (y + padding.top());
+		const auto height = layoutPreview(
+			*preview,
+			*element.data.linkPreview,
+			inner);
+		preview->rect = QRect(padding.left(), top, inner, height);
+		y = top + height + padding.bottom();
+		if (reactions.empty()) {
+			// The time gets a line of its own under the preview.
+			y += st::msgDateFont->height;
+		}
 	}
 
 	element.reactionRects.clear();
@@ -998,6 +1071,9 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 		if (i->media[j].rect.contains(local)) {
 			return { index, j };
 		}
+	}
+	if (i->preview && i->preview->rect.contains(local)) {
+		return { .element = index, .link = i->preview->link };
 	}
 	if (!i->data.service && !i->text.isEmpty()) {
 		const auto &padding = st::msgPadding;
@@ -1262,6 +1338,11 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			if (i->data.quote && !i->data.quote->thumbnail.isEmpty()) {
 				requestThumbnail(i->data.quote->thumbnail);
 			}
+			if (const auto &preview = i->data.linkPreview) {
+				if (const auto &image = preview->image) {
+					requestImage(*image);
+				}
+			}
 			paintElement(p, *i);
 		}
 	}
@@ -1396,22 +1477,7 @@ void ListWidget::paintQuote(QPainter &p, const Element &element) const {
 	const auto color = outgoing
 		? outColor(st::msgOutReplyBarColor, &BubbleColors::name)
 		: Ui::PeerNameColor(quote.author)->c;
-	auto background = color;
-	background.setAlphaF(st::historyQuoteBgOpacity);
-
-	const auto radius = st::historyQuoteRadius;
-	auto path = QPainterPath();
-	path.addRoundedRect(QRectF(rect), radius, radius);
-	{
-		auto bar = QPainterPath();
-		bar.addRect(rect.x(), rect.y(), st::historyQuoteBarWidth, rect.height());
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(background);
-		p.drawPath(path);
-		p.setBrush(color);
-		p.drawPath(path.intersected(bar));
-	}
+	PaintQuoteBox(p, rect, color);
 
 	const auto &padding = st::historyQuotePadding;
 	auto left = rect.x() + padding.left();
@@ -1666,7 +1732,197 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 			.paused = !window()->isActiveWindow(),
 		});
 	}
+	if (element.preview) {
+		paintPreview(p, element);
+	}
 	paintDate(p, element);
+}
+
+int ListWidget::PreviewNaturalWidth(
+		const Preview &preview,
+		const Data::LinkPreview &data) {
+	const auto &padding = st::historyPagePadding;
+	auto text = std::max({
+		st::msgNameFont->width(data.domain),
+		preview.title.maxWidth(),
+		preview.description.maxWidth(),
+	});
+	if (data.image) {
+		text = preview.large
+			? std::max(text, data.image->dimensions.width())
+			: (text
+				+ st::historyPagePhotoDelta
+				+ kPreviewThumbMinLines * st::normalFont->height);
+	}
+	return padding.left() + text + padding.right();
+}
+
+// Mirrors Telegram Desktop's HistoryView::WebPage::resizeGetHeight: a
+// small picture beside as many lines as it is tall, or a big one under
+// the text. Returns the block's height.
+int ListWidget::layoutPreview(
+		Preview &preview,
+		const Data::LinkPreview &data,
+		int width) const {
+	const auto &padding = st::historyPagePadding;
+	const auto inner = std::max(width - padding.left() - padding.right(), 1);
+	const auto lineHeight = st::normalFont->height;
+	const auto siteLines = data.domain.isEmpty() ? 0 : 1;
+	const auto countText = [&](int textWidth) {
+		auto height = siteLines * lineHeight;
+		preview.titleLines = preview.title.isEmpty()
+			? 0
+			: (preview.title.countHeight(textWidth)
+				< 2 * st::semiboldFont->height)
+			? 1
+			: 2;
+		height += preview.titleLines * lineHeight;
+		if (preview.description.isEmpty()) {
+			preview.descriptionLines = 0;
+			return height;
+		}
+		const auto rest = kPreviewLines - siteLines - preview.titleLines;
+		const auto full = preview.description.countHeight(textWidth);
+		if (full < rest * lineHeight) {
+			preview.descriptionLines = -1;
+			return height + full;
+		}
+		preview.descriptionLines = rest;
+		return height + rest * lineHeight;
+	};
+	auto height = 0;
+	preview.photo = QRect();
+	if (data.image && !preview.large) {
+		auto side = kPreviewLines * lineHeight;
+		do {
+			preview.textWidth = std::max(
+				inner - st::historyPagePhotoDelta - side,
+				1);
+			height = countText(preview.textWidth);
+			if (height >= side) {
+				break;
+			}
+			side -= lineHeight;
+		} while (side > lineHeight);
+		preview.photo = QRect(
+			padding.left() + inner - side,
+			padding.top(),
+			side,
+			side);
+		height = std::max(height, side);
+	} else {
+		preview.textWidth = inner;
+		height = countText(inner);
+		if (const auto &image = data.image) {
+			const auto size = image->dimensions;
+			const auto photoHeight = std::clamp(
+				inner * size.height() / std::max(size.width(), 1),
+				st::minPhotoSize,
+				st::maxMediaSize);
+			const auto top = height
+				? (height + st::historyPagePhotoSkip)
+				: 0;
+			preview.photo = QRect(
+				padding.left(),
+				padding.top() + top,
+				inner,
+				photoHeight);
+			height = top + photoHeight;
+		}
+	}
+	return padding.top() + height + padding.bottom();
+}
+
+void ListWidget::paintPreview(Painter &p, const Element &element) const {
+	const auto &preview = *element.preview;
+	const auto &data = *element.data.linkPreview;
+	const auto rect = preview.rect.translated(element.bubble.topLeft());
+	const auto outgoing = element.data.outgoing;
+	const auto color = outgoing
+		? outColor(st::msgOutReplyBarColor, &BubbleColors::name)
+		: Ui::PeerNameColor(element.data.author)->c;
+	PaintQuoteBox(p, rect, color);
+
+	const auto &padding = st::historyPagePadding;
+	const auto left = rect.x() + padding.left();
+	const auto lineHeight = st::normalFont->height;
+	auto top = rect.y() + padding.top();
+	if (!data.domain.isEmpty()) {
+		p.setFont(st::msgNameFont);
+		p.setPen(outgoing
+			? outColor(st::msgOutServiceFg, &BubbleColors::name)
+			: color);
+		p.drawTextLeft(
+			left,
+			top,
+			width(),
+			st::msgNameFont->elided(data.domain, preview.textWidth));
+		top += lineHeight;
+	}
+	p.setPen(outgoing
+		? outColor(st::historyTextOutFg, &BubbleColors::text)
+		: st::historyTextInFg->c);
+	const auto palette = !outgoing
+		? &st::historyTextInPalette
+		: _bubbleColors
+		? &_themedPalette
+		: &st::historyTextOutPalette;
+	if (preview.titleLines) {
+		preview.title.draw(p, {
+			.position = { left, top },
+			.outerWidth = width(),
+			.availableWidth = preview.textWidth,
+			.palette = palette,
+			.elisionLines = preview.titleLines,
+		});
+		top += preview.titleLines * lineHeight;
+	}
+	if (preview.descriptionLines) {
+		preview.description.draw(p, {
+			.position = { left, top },
+			.outerWidth = width(),
+			.availableWidth = preview.textWidth,
+			.palette = palette,
+			.elisionLines = std::max(preview.descriptionLines, 0),
+		});
+	}
+	if (const auto &image = data.image; image && !preview.photo.isEmpty()) {
+		paintPreviewPhoto(
+			p,
+			*image,
+			preview.photo.translated(rect.topLeft()),
+			color);
+	}
+}
+
+void ListWidget::paintPreviewPhoto(
+		QPainter &p,
+		const Data::Attachment &image,
+		QRect rect,
+		QColor placeholder) const {
+	const auto radius = st::historyPagePhotoRadius;
+	const auto i = _images.find(image.id);
+	if (i == end(_images)) {
+		placeholder.setAlphaF(st::historyQuoteBgOpacity);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(placeholder);
+		p.drawRoundedRect(rect, radius, radius);
+		return;
+	}
+	const auto &source = i->second;
+	auto &prepared = _previewPhotos[image.id];
+	if (prepared.source != source.cacheKey()
+		|| prepared.size != rect.size()) {
+		auto shape = QPainterPath();
+		shape.addRoundedRect(QRectF(QPoint(), rect.size()), radius, radius);
+		prepared = {
+			.image = PrepareVisual(source, rect.size(), &shape),
+			.source = source.cacheKey(),
+			.size = rect.size(),
+		};
+	}
+	p.drawImage(rect.topLeft(), prepared.image);
 }
 
 const QImage &ListWidget::preparedVisual(

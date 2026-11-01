@@ -271,6 +271,14 @@ void SetExportPathSetting(const QString &path) {
 	Changes().fire({});
 }
 
+bool LinkPreviewsSetting() {
+	return Get(u"chat/link_previews"_q, true);
+}
+
+void SetLinkPreviewsSetting(bool enabled) {
+	Set(u"chat/link_previews"_q, enabled);
+}
+
 bool SpellcheckerSetting() {
 	return Get(u"spellcheck/enabled"_q, true);
 }

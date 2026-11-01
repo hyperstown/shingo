@@ -14,6 +14,7 @@ use prost::Message as _;
 use rusqlite::params;
 
 use crate::groups::{GroupChange, GroupUpdate};
+use crate::link_previews::{self, NewLinkPreview};
 use crate::messages::{
     self, AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment,
     NewMessage, NewQuote,
@@ -803,6 +804,7 @@ impl<'a> Importer<'a> {
         let mut ranges = Vec::new();
         let mut attachments = Vec::new();
         let mut quote = None;
+        let mut preview = None;
         let mut reactions: &[backups::Reaction] = &[];
         let mut deleted = false;
         match content {
@@ -813,6 +815,24 @@ impl<'a> Importer<'a> {
                 }
                 attachments = message.attachments.iter().filter_map(message_attachment).collect();
                 quote = message.quote.as_ref().and_then(|quote| self.quote(quote));
+                preview = link_previews::received(
+                    &body,
+                    message.link_preview.iter().map(|preview| {
+                        (
+                            preview.url.clone(),
+                            NewLinkPreview {
+                                url: String::new(),
+                                title: preview.title.clone(),
+                                description: preview.description.clone(),
+                                date: preview.date,
+                                image: preview
+                                    .image
+                                    .as_ref()
+                                    .map(|image| attachment(image, 0, false)),
+                            },
+                        )
+                    }),
+                );
                 reactions = &message.reactions;
             }
             Item::StickerMessage(message) => {
@@ -877,6 +897,7 @@ impl<'a> Importer<'a> {
             expire_timer,
             expires_at,
             body_ranges: &ranges,
+            link_preview: preview.as_ref(),
         };
         let id = {
             let connection = self.store.connection();

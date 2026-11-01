@@ -17,6 +17,7 @@ use prost::Message as _;
 
 use crate::account::Account;
 use crate::disappearing::Timer;
+use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::text;
 use crate::messages::{
@@ -154,37 +155,43 @@ fn attachments(message: &proto::DataMessage) -> Vec<NewAttachment> {
         .iter()
         .map(|pointer| (pointer, false))
         .chain(sticker)
-        .map(|(pointer, sticker)| {
-            let content_type = pointer
-                .content_type
-                .clone()
-                .filter(|content_type| !content_type.is_empty())
-                .unwrap_or_else(|| "application/octet-stream".to_owned());
-            let kind = if sticker {
-                AttachmentKind::Sticker
-            } else {
-                AttachmentKind::classify(&content_type, pointer.flags())
-            };
-            let size = u64::from(pointer.size());
-            NewAttachment {
-                kind,
-                content_type,
-                file_name: pointer.file_name.clone().filter(|name| !name.is_empty()),
-                size,
-                width: pointer.width(),
-                height: pointer.height(),
-                blur_hash: pointer.blur_hash.clone().filter(|hash| !hash.is_empty()),
-                pointer: Some(pointer.encode_to_vec()),
-                plaintext_hash: None,
-                file: None,
-                state: if kind.downloads_automatically(size) {
-                    AttachmentState::Queued
-                } else {
-                    AttachmentState::Pending
-                },
-            }
-        })
+        .map(|(pointer, sticker)| attachment(pointer, sticker))
         .collect()
+}
+
+fn attachment(pointer: &proto::AttachmentPointer, sticker: bool) -> NewAttachment {
+    let content_type = pointer
+        .content_type
+        .clone()
+        .filter(|content_type| !content_type.is_empty())
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    let kind = if sticker {
+        AttachmentKind::Sticker
+    } else {
+        AttachmentKind::classify(&content_type, pointer.flags())
+    };
+    let size = u64::from(pointer.size());
+    NewAttachment {
+        kind,
+        content_type,
+        file_name: pointer.file_name.clone().filter(|name| !name.is_empty()),
+        size,
+        width: pointer.width(),
+        height: pointer.height(),
+        blur_hash: pointer.blur_hash.clone().filter(|hash| !hash.is_empty()),
+        pointer: Some(pointer.encode_to_vec()),
+        plaintext_hash: None,
+        file: None,
+        state: if kind.downloads_automatically(size) {
+            AttachmentState::Queued
+        } else {
+            AttachmentState::Pending
+        },
+    }
+}
+
+fn link_preview(message: &proto::DataMessage) -> Option<NewLinkPreview> {
+    link_previews::of_message(message, |pointer| attachment(pointer, false))
 }
 
 impl Receiver {
@@ -801,6 +808,7 @@ impl Receiver {
         if body.is_empty() && attachments.is_empty() {
             return Ok(events);
         }
+        let preview = link_preview(message);
         // The countdown starts once we read it.
         let stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
@@ -816,6 +824,7 @@ impl Receiver {
             expire_timer: message.expire_timer(),
             expires_at: None,
             body_ranges: &text::ranges_of(body, &message.body_ranges),
+            link_preview: preview.as_ref(),
         })?;
         if let Some(message) = &stored {
             self.store.unarchive_for_message(&conversation_id)?;
@@ -824,6 +833,7 @@ impl Receiver {
             }
         }
         self.queue_downloads(&attachments);
+        self.queue_preview_download(preview.as_ref());
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
     }
@@ -910,6 +920,7 @@ impl Receiver {
             version: None,
         };
         let start = sent.expiration_start_timestamp.unwrap_or(sent_at).min(now_millis());
+        let preview = link_preview(message);
         let stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
@@ -924,12 +935,14 @@ impl Receiver {
             expire_timer: timer.seconds,
             expires_at: timer.expires_at(start),
             body_ranges: &text::ranges_of(body, &message.body_ranges),
+            link_preview: preview.as_ref(),
         })?;
         self.wanted.expiry.notify_one();
         if stored.is_some() {
             self.store.unarchive_for_message(&conversation_id)?;
         }
         self.queue_downloads(&attachments);
+        self.queue_preview_download(preview.as_ref());
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
     }
@@ -1129,6 +1142,11 @@ impl Receiver {
             &text::ranges_of(body, &edit.body_ranges),
             edit.timestamp(),
         )?;
+        // An edit comes with the preview of its text, like Signal-Desktop's
+        // handleEditMessage takes it.
+        let preview = link_preview(edit);
+        self.store.replace_link_preview(message.id, preview.as_ref())?;
+        self.queue_preview_download(preview.as_ref());
         self.updated_message_events(conversation_id, message.id)
     }
 
@@ -1252,6 +1270,12 @@ impl Receiver {
             events.push(Event::ConversationUpdated { conversation });
         }
         Ok(events)
+    }
+
+    fn queue_preview_download(&self, preview: Option<&NewLinkPreview>) {
+        if let Some(image) = preview.and_then(|preview| preview.image.as_ref()) {
+            self.queue_downloads(std::slice::from_ref(image));
+        }
     }
 
     fn queue_downloads(&self, attachments: &[NewAttachment]) {

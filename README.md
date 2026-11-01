@@ -51,6 +51,13 @@ Early. Implemented so far:
   to send or away from the field to cancel, or drag up to the lock to
   keep recording hands free; sent as Signal-Desktop sends them (MP3 with
   the waveform)
+- Link previews like Telegram's: the site, title, description and
+  picture of a link under its message, as the sender's app made them.
+  Writing a link shows its preview over the field, fetched straight from
+  the website like Signal-Desktop does, and sends it with the message
+  (the X leaves it out; Settings > Chat Settings > Generate link previews
+  turns this off). Edits keep a preview while its link stays, and
+  forwards take it along
 - Editing your messages and deleting messages, for everyone or just for
   you (on all your devices); messages that failed to send just disappear
 - Disappearing messages: timers set on either side apply here, messages
@@ -155,7 +162,9 @@ Early. Implemented so far:
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the
-composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
+composer, thumbnails in the replies we send, previews of Signal's own
+links (call, group and sticker links) and of links added in an edit,
+edit history, group avatars when creating a group, managing groups, accepting
 group invites, sealed sender for outgoing messages, stories. The local database and attachments are not encrypted at
 rest yet.
 
