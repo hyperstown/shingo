@@ -24,7 +24,9 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (a single character like `key:a` also types it); `m:x,y` clicks inside
   the open menu, `d:x,y`, `v:x,y` and `u:x,y` press, move and release a
   held mouse button; `w:x,y` clicks inside another window, such as a
-  chat or call window. `SHINGO_FAKE_MICROPHONE=1` records a tone instead
+  chat or call window; `text:...` types into the focused field and
+  `wait` waits a step (link previews fetch from the real website).
+  `SHINGO_FAKE_MICROPHONE=1` records a tone instead
   of the microphone. Calls without a phone: `SHINGO_FAKE_CALL_PEER=1`
   answers our calls with a moving test picture, `=ringing` never
   answers, `=incoming:<chat id>` (or `incoming-video:`) calls us;

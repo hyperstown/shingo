@@ -18,6 +18,7 @@
 #include "ui/emoji_config.h"
 #include "ui/style/style_core_scale.h"
 
+#include <QtGui/QInputMethodEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QScreen>
 #include <QtCore/qmath.h>
@@ -36,7 +37,8 @@ constexpr auto kScreenshotDelay = crl::time(1500);
 // menu there, "menu:Text" picks that item of the open menu, "m:x,y" clicks
 // there in the open menu, "key:Up" presses a key in the focused widget.
 // "d:x,y" presses the mouse there and holds it, "v:x,y" moves it while
-// held and "u:x,y" releases it.
+// held and "u:x,y" releases it. "text:..." types the text in the focused
+// widget, "wait" just waits a step.
 // Menus take clicks only once the mouse moved over them a few times.
 void Click(not_null<QWidget*> window, QPoint point, int moves = 1) {
 	const auto target = window->childAt(point);
@@ -195,6 +197,17 @@ void Step(not_null<QWidget*> window, const QString &step) {
 		}
 	} else if (step.startsWith(u"key:"_q)) {
 		PressKey(window, step.mid(4));
+	} else if (step.startsWith(u"text:"_q)) {
+		auto target = QApplication::focusWidget();
+		if (!target || !target->window()->isVisible()) {
+			target = window->focusWidget();
+		}
+		if (target) {
+			auto event = QInputMethodEvent();
+			event.setCommitString(step.mid(5));
+			QCoreApplication::sendEvent(target, &event);
+		}
+	} else if (step == u"wait"_q) {
 	} else if (step.startsWith(u"d:"_q)
 		|| step.startsWith(u"v:"_q)
 		|| step.startsWith(u"u:"_q)) {
