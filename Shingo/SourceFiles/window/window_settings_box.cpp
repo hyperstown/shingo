@@ -443,12 +443,12 @@ void AppearancePage(
 	FinishPage(box);
 }
 
-// Telegram's "Speakers and Camera" with Signal-Desktop's Settings > Calls.
+// Signal-Desktop's Settings > Calls with Telegram's "Speakers and Camera".
 void CallsPage(
 		not_null<Ui::GenericBox*> box,
 		Calls::Devices *devices,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
-	SetupPage(box, u"Speakers and Camera"_q);
+	SetupPage(box, u"Calls"_q);
 	if (devices) {
 		struct Kind {
 			QString title;
@@ -582,7 +582,7 @@ void SettingsBox(
 	category(u"Chat Settings"_q, st::settingsIconChat, [=] {
 		showBox(Box(ChatPage, showBox));
 	});
-	category(u"Speakers and Camera"_q, st::settingsIconCalls, [=] {
+	category(u"Calls"_q, st::settingsIconCalls, [=] {
 		showBox(Box(CallsPage, devices, showBox));
 	});
 	if (trayAvailable) {
