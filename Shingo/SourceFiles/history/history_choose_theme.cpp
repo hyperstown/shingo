@@ -2,7 +2,6 @@
 #include "history/history_choose_theme.h"
 
 #include "window/window_chat_theme.h"
-#include "ui/emoji_config.h"
 #include "ui/masked_image.h"
 #include "ui/widgets/buttons.h"
 #include "ui/painter.h"
@@ -16,13 +15,6 @@
 #include "styles/style_widgets.h"
 
 namespace History {
-namespace {
-
-// What the card of the default colors shows, from Telegram's card for no
-// theme.
-const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
-
-} // namespace
 
 QImage ChatColorPreview(
 		const Window::Theme::ChatTheme *theme,
@@ -224,23 +216,6 @@ void ChooseTheme::setupButtons() {
 void ChooseTheme::paintEntry(QPainter &p, const Entry &entry) {
 	const auto &geometry = entry.geometry;
 	p.drawImage(geometry.topLeft(), entry.preview);
-
-	const auto size = Ui::Emoji::GetSizeLarge();
-	const auto esize = size / style::DevicePixelRatio();
-	if (const auto emoji = Ui::Emoji::Find(entry.emoji.isEmpty()
-			? kNoThemeEmoji
-			: entry.emoji)) {
-		Ui::Emoji::Draw(
-			p,
-			emoji,
-			size,
-			geometry.x() + (geometry.width() - esize) / 2,
-			geometry.y()
-				+ geometry.height()
-				- esize
-				- st::chatThemeEmojiBottom);
-	}
-
 	if (entry.emoji == _chosen.current()) {
 		auto hq = PainterHighQualityEnabler(p);
 		const auto width = st::chatThemeChosenWidth;

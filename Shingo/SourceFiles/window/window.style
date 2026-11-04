@@ -168,3 +168,4 @@ settingsScaleLabel: FlatLabel(defaultFlatLabel) {
 settingsScaleLabelSkip: 12px;
 settingsScalePadding: margins(22px, 6px, 22px, 10px);
 settingsIconAppearance: icon {{ "menu/colors", menuIconFg }};
+settingsChatColorSwatch: size(36px, 18px);

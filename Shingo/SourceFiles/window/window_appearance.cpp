@@ -1,10 +1,10 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_appearance.h"
 
+#include "core/settings.h"
 #include "history/history_choose_theme.h"
 #include "window/window_chat_theme.h"
 #include "window/window_theme.h"
-#include "ui/emoji_config.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
@@ -21,9 +21,6 @@ namespace Window {
 namespace {
 
 using Theme::ColorTheme;
-
-// The card with Telegram's own colors, as its chat theme panel has it.
-const auto kNoThemeEmoji = QString::fromUtf8("\xE2\x9D\x8C"); // Cross mark.
 
 // What a theme's card shows, from Telegram's EmbeddedThemes(); Night has
 // the accent Shingo gives it.
@@ -356,22 +353,10 @@ int ChatColorGrid::resizeGetHeight(int newWidth) {
 
 void ChatColorGrid::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	const auto size = Ui::Emoji::GetSizeLarge();
-	const auto esize = size / style::DevicePixelRatio();
 	for (auto i = 0; i != int(_entries.size()); ++i) {
 		const auto &entry = _entries[i];
 		const auto rect = tileRect(i);
 		p.drawImage(rect.topLeft(), entry.preview);
-		if (const auto emoji = Ui::Emoji::Find(entry.emoji.isEmpty()
-				? kNoThemeEmoji
-				: entry.emoji)) {
-			Ui::Emoji::Draw(
-				p,
-				emoji,
-				size,
-				rect.x() + (rect.width() - esize) / 2,
-				rect.y() + rect.height() - esize - st::chatThemeEmojiBottom);
-		}
 		if (entry.emoji == _current) {
 			auto hq = PainterHighQualityEnabler(p);
 			const auto width = st::chatThemeChosenWidth;
@@ -414,6 +399,44 @@ void ChatColorGrid::leaveEventHook(QEvent *e) {
 }
 
 } // namespace
+
+void AddChatColorSwatch(not_null<Ui::RpWidget*> button, int right) {
+	const auto swatch = Ui::CreateChild<Ui::RpWidget>(button.get());
+	swatch->setAttribute(Qt::WA_TransparentForMouseEvents);
+	swatch->resize(st::settingsChatColorSwatch);
+	swatch->show();
+	button->sizeValue(
+	) | rpl::on_next([=](QSize size) {
+		swatch->moveToRight(
+			right,
+			(size.height() - swatch->height()) / 2,
+			size.width());
+	}, swatch->lifetime());
+	swatch->paintRequest(
+	) | rpl::on_next([=] {
+		const auto theme = Theme::FindChatTheme(Theme::DefaultChatThemeEmoji());
+		if (!theme) {
+			return;
+		}
+		auto p = QPainter(swatch);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto rect = swatch->rect();
+		const auto colors = Theme::OutgoingBubbleColors(*theme);
+		auto gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft());
+		gradient.setColorAt(0., colors.top);
+		gradient.setColorAt(1., colors.bottom);
+		p.setPen(Qt::NoPen);
+		p.setBrush(gradient);
+		const auto radius = rect.height() / 2.;
+		p.drawRoundedRect(rect, radius, radius);
+	}, swatch->lifetime());
+	rpl::merge(
+		Core::SettingsChanges(),
+		style::PaletteChanged()
+	) | rpl::on_next([=] {
+		swatch->update();
+	}, swatch->lifetime());
+}
 
 object_ptr<Ui::RpWidget> CreateThemeCards(not_null<QWidget*> parent) {
 	return object_ptr<ThemeCards>(parent);

@@ -404,9 +404,11 @@ void AppearancePage(
 		rpl::single(rpl::empty) | rpl::then(
 			Core::SettingsChanges()
 		) | rpl::map([] {
-			const auto emoji = Theme::DefaultChatThemeEmoji();
-			return emoji.isEmpty() ? u"Telegram's"_q : emoji;
+			return Theme::DefaultChatThemeEmoji().isEmpty()
+				? u"Telegram's"_q
+				: QString();
 		}));
+	AddChatColorSwatch(color, st::settingsToggle.padding.right());
 	color->setClickedCallback([=] {
 		showBox(Box(DefaultChatColorBox));
 	});
