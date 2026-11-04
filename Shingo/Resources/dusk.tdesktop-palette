@@ -1,9 +1,10 @@
-// Shingo's Dusk theme: Dawn after sunset, copper into deep rose and
-// plum behind panels of frosted glass, over Telegram's Tinted.
-windowBg: #2a1d27;
+// Shingo's Dusk theme: the night after Dawn, dark plum glowing orange
+// along the bottom behind panels of frosted glass, over Telegram's
+// Tinted.
+windowBg: #221822;
 windowFg: #f3e6e3;
-windowBgOver: #3a2834;
-windowBgRipple: #46303f;
+windowBgOver: #302230;
+windowBgRipple: #3a2a38;
 windowSubTextFg: #b49c9f;
 windowSubTextFgOver: #c2abad;
 windowBoldFg: #f8eeea;
@@ -16,17 +17,17 @@ activeButtonBgRipple: #dc7760;
 activeButtonFg: #ffffff;
 activeLineFg: #f0947c;
 lightButtonFg: #f0947c;
-titleBg: #452720;
-titleBgActive: #452720;
+titleBg: #1a121c;
+titleBgActive: #1a121c;
 titleFgActive: #f3e6e3;
 titleButtonFg: #d9bfb9;
-titleButtonBg: #452720;
-titleButtonBgOver: #57342b;
+titleButtonBg: #1a121c;
+titleButtonBgOver: #2c1f2c;
 titleButtonFgOver: #ffffff;
-titleButtonBgActive: #452720;
-titleButtonBgActiveOver: #57342b;
-titleButtonCloseBg: #452720;
-titleButtonCloseBgActive: #452720;
+titleButtonBgActive: #1a121c;
+titleButtonBgActiveOver: #2c1f2c;
+titleButtonCloseBg: #1a121c;
+titleButtonCloseBgActive: #1a121c;
 filterInputInactiveBg: #ffffff17;
 placeholderFg: #b49c9f;
 placeholderFgActive: #a08a8e;
@@ -54,7 +55,7 @@ dialogsUnreadBgMutedActive: #7a6068;
 dialogsVerifiedIconBgActive: #e0785f;
 dialogsVerifiedIconFgActive: #ffffff;
 dialogsOnlineBadgeFgActive: #ffffff;
-msgServiceBg: #1a101659;
+msgServiceBg: #ffffff17;
 msgServiceFg: #f3e6e3;
 msgInBg: #ffffff1f;
 msgInBgSelected: #ffffff33;
