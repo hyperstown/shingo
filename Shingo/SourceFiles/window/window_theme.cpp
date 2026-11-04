@@ -31,12 +31,23 @@ constexpr auto kTintedBaseAccent = "5288c1";
 // night one is the solid color of its Night theme.
 constexpr auto kBackgroundSide = 64;
 
-// Dusk's glow: where along the left side its middle is and how far it
-// reaches, in parts of the window's height, and how much flatter than
-// round it is.
-constexpr auto kDuskGlowY = 0.5;
-constexpr auto kDuskGlowRadius = 0.9;
-constexpr auto kDuskGlowFlatness = 0.55;
+// Dusk's glows: where their middle is, in parts of the window, how far
+// they reach, in parts of its height, how much they're squeezed across
+// and down, and how strong they are.
+struct Glow {
+	double x = 0.;
+	double y = 0.;
+	double radius = 0.;
+	double scaleX = 1.;
+	double scaleY = 1.;
+	double strength = 1.;
+};
+constexpr auto kDuskGlows = std::array{
+	// The set sun along the left side.
+	Glow{ .x = 0., .y = 0.5, .radius = 0.9, .scaleX = 0.55 },
+	// Its fainter answer in the bottom right corner.
+	Glow{ .x = 1., .y = 1., .radius = 0.65, .strength = 0.7 },
+};
 
 constexpr auto kBackdropCacheSize = 3;
 
@@ -480,7 +491,8 @@ QImage ChatBackground() {
 }
 
 // Dawn is a peach to rose gradient, like a sunrise, and Dusk the night
-// after: dark plum with the set sun's glow along the left side.
+// after: dark plum with the set sun's glow along the left side and a
+// fainter one in the bottom right corner.
 QImage BackdropImage(ColorTheme theme, QSize size) {
 	if ((theme != ColorTheme::Dawn && theme != ColorTheme::Dusk)
 		|| size.isEmpty()) {
@@ -503,15 +515,19 @@ QImage BackdropImage(ColorTheme theme, QSize size) {
 	night.setColorAt(0., QColor(0x1a, 0x12, 0x1c));
 	night.setColorAt(1., QColor(0x22, 0x15, 0x1f));
 	p.fillRect(rect, night);
-	const auto radius = rect.height() * kDuskGlowRadius;
-	auto glow = QRadialGradient(QPointF(), radius);
-	glow.setColorAt(0., QColor(0xb4, 0x4e, 0x24, 0x80));
-	glow.setColorAt(0.45, QColor(0x7a, 0x2c, 0x20, 0x3a));
-	glow.setColorAt(1., QColor(0x22, 0x15, 0x1f, 0x00));
 	p.setRenderHint(QPainter::Antialiasing);
-	p.translate(0., rect.height() * kDuskGlowY);
-	p.scale(kDuskGlowFlatness, 1.);
-	p.fillRect(QRectF(-radius, -radius, 2 * radius, 2 * radius), glow);
+	for (const auto &glow : kDuskGlows) {
+		const auto radius = rect.height() * glow.radius;
+		auto gradient = QRadialGradient(QPointF(), radius);
+		gradient.setColorAt(0., QColor(0xb4, 0x4e, 0x24, 0x80 * glow.strength));
+		gradient.setColorAt(0.45, QColor(0x7a, 0x2c, 0x20, 0x3a * glow.strength));
+		gradient.setColorAt(1., QColor(0x22, 0x15, 0x1f, 0x00));
+		p.save();
+		p.translate(rect.width() * glow.x, rect.height() * glow.y);
+		p.scale(glow.scaleX, glow.scaleY);
+		p.fillRect(QRectF(-radius, -radius, 2 * radius, 2 * radius), gradient);
+		p.restore();
+	}
 	return result;
 }
 
