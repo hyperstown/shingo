@@ -490,7 +490,7 @@ QImage BackdropImage(ColorTheme theme, QSize size) {
 		gradient.setColorAt(0.55, QColor(0xf0, 0xb8, 0xa6));
 		gradient.setColorAt(1., QColor(0xe6, 0xa0, 0xae));
 	} else {
-		gradient.setColorAt(0., QColor(0x5c, 0x34, 0x2a));
+		gradient.setColorAt(0., QColor(0x45, 0x27, 0x20));
 		gradient.setColorAt(0.55, QColor(0x4a, 0x25, 0x36));
 		gradient.setColorAt(1., QColor(0x2c, 0x1b, 0x34));
 	}
