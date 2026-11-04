@@ -160,8 +160,8 @@ Early. Implemented so far:
   Settings > Appearance has the color themes under two tabs: Standard,
   with Light and Dark in Signal's colors (the default), Dawn, a peach to
   rose gradient behind frosted panels, and Dusk, the night after it,
-  dark plum with the set sun glowing along the bottom; and Telegram-
-  like, Telegram Desktop's Classic, Day, Tinted and Night. Picking one
+  dark plum with the set sun's glow low on the left; and Telegram- like,
+  Telegram Desktop's Classic, Day, Tinted and Night. Picking one
   switches night mode to its side. Night mode follows the desktop's dark
   mode as it changes unless you turn that off; there's also the default
   chat color for chats without their own, and Telegram's zoom level
