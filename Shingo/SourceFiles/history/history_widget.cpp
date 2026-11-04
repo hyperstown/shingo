@@ -6,6 +6,7 @@
 #include "chat_helpers/spelling.h"
 #include "core/core_service.h"
 #include "core/settings.h"
+#include "calls/calls_instance.h"
 #include "data/data_session.h"
 #include "data/data_text.h"
 #include "base/event_filter.h"
@@ -95,10 +96,13 @@ constexpr auto kDeleteForEveryoneMaxAge = int64(24 * 60 * 60 * 1000);
 }
 
 // The picture as a small rounded square, for the bar over the field.
-[[nodiscard]] QImage PrepareThumbnail(
-		const QString &path,
-		int side,
-		const QPainterPath &shape) {
+[[nodiscard]] QImage PrepareThumbnail(const QString &path) {
+	const auto side = st::historyQuoteThumbSize;
+	auto shape = QPainterPath();
+	shape.addRoundedRect(
+		QRectF(0, 0, side, side),
+		st::historyQuoteThumbRadius,
+		st::historyQuoteThumbRadius);
 	const auto ratio = style::DevicePixelRatio();
 	const auto pixels = QSize(side, side) * ratio;
 	auto reader = QImageReader(path);
@@ -213,6 +217,10 @@ Widget::Widget(
 , _editBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
 	_editBar.get(),
+	st::historyReplyCancel))
+, _previewBar(Ui::CreateChild<Ui::RpWidget>(this))
+, _previewCancel(Ui::CreateChild<Ui::IconButton>(
+	_previewBar.get(),
 	st::historyReplyCancel))
 , _linkPreviewTimer([=] { checkLinkPreview(); })
 , _backgroundTimer([=] { refreshBackground(); }) {
@@ -576,11 +584,6 @@ void Widget::setupComposer() {
 void Widget::setupEditBar() {
 	_editBar->hide();
 	_editCancel->setClickedCallback([=] {
-		if (!_editing && !_replyTo && _linkPreview) {
-			_linkPreviewExcluded.emplace(_linkPreview->url);
-			clearLinkPreview();
-			return;
-		}
 		cancelEditing();
 		cancelReplying();
 	});
@@ -592,9 +595,6 @@ void Widget::setupEditBar() {
 		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
 		const auto message = _editing ? &*_editing : _replyTo ? &*_replyTo : nullptr;
 		if (!message) {
-			if (_linkPreview) {
-				paintLinkPreview(p, width);
-			}
 			return;
 		}
 		const auto &icon = _editing ? st::historyEditIcon : st::historyReplyIcon;
@@ -662,8 +662,10 @@ void Widget::setupEditBar() {
 }
 
 void Widget::refreshEditBar() {
-	_editBar->setVisible(_editing || _replyTo || _linkPreview);
+	_editBar->setVisible(_editing || _replyTo);
 	_editBar->update();
+	_previewBar->setVisible(_linkPreview.has_value());
+	_previewBar->update();
 	_composer->update();
 	updateGeometry();
 }
@@ -681,7 +683,7 @@ void Widget::paintLinkPreview(QPainter &p, int width) {
 			_linkPreview->thumbnail);
 		left += size + st::historyQuoteThumbSkip;
 	}
-	const auto available = std::max(width - left - _editCancel->width(), 0);
+	const auto available = std::max(width - left - _previewCancel->width(), 0);
 	const auto &data = _linkPreview->data;
 	const auto title = _linkPreview->loading
 		? u"Link Preview"_q
@@ -708,6 +710,24 @@ void Widget::paintLinkPreview(QPainter &p, int width) {
 }
 
 void Widget::setupLinkPreview() {
+	_previewBar->hide();
+	_previewBar->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = Painter(_previewBar);
+		const auto width = _previewBar->width();
+		p.fillRect(_previewBar->rect(), st::historyComposeAreaBg);
+		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
+		if (_linkPreview) {
+			paintLinkPreview(p, width);
+		}
+	}, _previewBar->lifetime());
+	_previewCancel->setClickedCallback([=] {
+		if (_linkPreview) {
+			_linkPreviewExcluded.emplace(_linkPreview->url);
+			clearLinkPreview();
+		}
+	});
+
 	_field->changes(
 	) | rpl::on_next([=] {
 		_linkPreviewTimer.callOnce(kLinkPreviewDelay);
@@ -738,16 +758,9 @@ void Widget::setupLinkPreview() {
 			if (!fetched.image.isEmpty()) {
 				QFile::remove(fetched.image);
 			}
-			auto thumbnail = QImage();
-			if (image) {
-				const auto side = st::historyQuoteThumbSize;
-				auto rounded = QPainterPath();
-				rounded.addRoundedRect(
-					QRectF(0, 0, side, side),
-					st::historyQuoteThumbRadius,
-					st::historyQuoteThumbRadius);
-				thumbnail = PrepareThumbnail(image->path, side, rounded);
-			}
+			auto thumbnail = image
+				? PrepareThumbnail(image->path)
+				: QImage();
 			crl::on_main(weak, [=, thumbnail = std::move(thumbnail)] {
 				const auto still = _linkPreview
 					&& _linkPreview->loading
@@ -770,7 +783,7 @@ void Widget::setupLinkPreview() {
 					.image = image,
 				};
 				_linkPreview->thumbnail = thumbnail;
-				_editBar->update();
+				_previewBar->update();
 			});
 		});
 	}, lifetime());
@@ -783,7 +796,7 @@ void Widget::checkLinkPreview() {
 	if (text.isEmpty()) {
 		_linkPreviewExcluded.clear();
 	}
-	if (!Core::LinkPreviewsSetting() || _editing || _id.isEmpty()) {
+	if (!Core::LinkPreviewsSetting() || _id.isEmpty()) {
 		clearLinkPreview();
 		return;
 	}
@@ -802,9 +815,49 @@ void Widget::checkLinkPreview() {
 	if (_linkPreview) {
 		clearLinkPreview();
 	}
-	_linkPreview = LinkPreview{ .url = *i };
-	_session->service()->fetchLinkPreview(*i);
+	const auto url = *i;
+	_linkPreview = LinkPreview{ .url = url };
 	refreshEditBar();
+	if (!Calls::Instance::IsCallLinkUrl(url)) {
+		_session->service()->fetchLinkPreview(url);
+		return;
+	}
+	// A call link shows its name, as Signal-Desktop's getCallLinkPreview.
+	_session->callLinkName(url, crl::guard(this, [=](
+			std::optional<QString> name) {
+		if (!_linkPreview
+			|| !_linkPreview->loading
+			|| (_linkPreview->url != url)) {
+			return;
+		} else if (!name) {
+			_linkPreviewExcluded.emplace(url);
+			clearLinkPreview();
+			return;
+		}
+		_linkPreview->loading = false;
+		_linkPreview->data = {
+			.url = url,
+			.title = name->isEmpty() ? u"Signal Call"_q : *name,
+			.description = u"Use this link to join a Signal call"_q,
+		};
+		_previewBar->update();
+	}));
+}
+
+auto Widget::takeLinkPreview(const Data::FormattedText &text)
+-> std::optional<Data::OutgoingLinkPreview> {
+	const auto staged = std::exchange(_linkPreview, std::nullopt);
+	const auto preview = (staged
+		&& !staged->loading
+		&& text.body.contains(staged->url))
+		? std::make_optional(staged->data)
+		: std::nullopt;
+	// The core takes the picture of the one it's sent.
+	if (staged && !preview && staged->data.image) {
+		QFile::remove(staged->data.image->path);
+	}
+	refreshEditBar();
+	return preview;
 }
 
 void Widget::clearLinkPreview() {
@@ -823,6 +876,7 @@ void Widget::startEditing(const Data::Message &message) {
 		return;
 	}
 	clearLinkPreview();
+	_linkPreviewExcluded.clear();
 	_replyTo = std::nullopt;
 	_editing = message;
 	updateSendType();
@@ -830,6 +884,26 @@ void Widget::startEditing(const Data::Message &message) {
 	_field->setTextWithTags(text);
 	_field->setCursorPosition(text.text.size());
 	_field->setFocus();
+	// The message's preview stays unless its link goes, like in
+	// Signal-Desktop's editing.
+	if (const auto &preview = message.linkPreview) {
+		const auto &image = preview->image;
+		const auto ready = image
+			&& (image->state == Data::AttachmentState::Ready)
+			&& !image->path.isEmpty();
+		_linkPreview = LinkPreview{
+			.url = preview->url,
+			.loading = false,
+			.data = {
+				.url = preview->url,
+				.title = preview->title,
+				.description = preview->description,
+				.date = preview->date,
+				.existing = true,
+			},
+			.thumbnail = ready ? PrepareThumbnail(image->path) : QImage(),
+		};
+	}
 	refreshEditBar();
 }
 
@@ -838,6 +912,7 @@ void Widget::cancelEditing() {
 		return;
 	}
 	_editing = std::nullopt;
+	clearLinkPreview();
 	_field->clear();
 	updateSendType();
 	refreshEditBar();
@@ -1369,9 +1444,16 @@ void Widget::send() {
 	const auto text = composedText();
 	if (_editing) {
 		const auto editing = *_editing;
+		auto preview = takeLinkPreview(text);
 		cancelEditing();
-		if (!text.body.isEmpty() && text != Data::MessageText(editing)) {
-			_session->service()->editMessage(editing.id, text);
+		const auto previewChanged = preview
+			? !preview->existing
+			: editing.linkPreview.has_value();
+		if (!text.body.isEmpty()
+			&& (text != Data::MessageText(editing) || previewChanged)) {
+			_session->service()->editMessage(editing.id, text, preview);
+		} else if (preview && preview->image) {
+			QFile::remove(preview->image->path);
 		}
 		return;
 	}
@@ -1382,17 +1464,7 @@ void Widget::send() {
 	}
 	const auto quote = _replyTo ? _replyTo->id : int64();
 	cancelReplying();
-	// The core takes the preview's picture; it isn't removed here.
-	const auto staged = std::exchange(_linkPreview, std::nullopt);
-	const auto preview = (staged
-		&& !staged->loading
-		&& text.body.contains(staged->url))
-		? std::make_optional(staged->data)
-		: std::nullopt;
-	if (staged && !preview && staged->data.image) {
-		QFile::remove(staged->data.image->path);
-	}
-	refreshEditBar();
+	const auto preview = takeLinkPreview(text);
 	_session->service()->sendText(_id, text, quote, preview);
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
@@ -1470,14 +1542,19 @@ void Widget::updateGeometry() {
 		_recordBar->updateGeometry();
 	}
 
-	const auto edit = (_editing || _replyTo || _linkPreview)
-		? st::historyReplyHeight
-		: 0;
+	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;
 	_editBar->setGeometry(0, height() - composer - edit, width(), edit);
 	_editCancel->moveToRight(0, 0);
+	const auto preview = _linkPreview ? st::historyReplyHeight : 0;
+	_previewBar->setGeometry(
+		0,
+		height() - composer - edit - preview,
+		width(),
+		preview);
+	_previewCancel->moveToRight(0, 0);
 
 	// The theme panel covers the composer while it's open.
-	auto bottom = composer + edit;
+	auto bottom = composer + edit + preview;
 	if (const auto panel = _chooseTheme.get()) {
 		panel->resizeToWidth(width());
 		panel->moveToLeft(0, height() - panel->height());

@@ -140,7 +140,11 @@ public:
 		const std::vector<QString> &conversationIds);
 	void downloadAttachment(int64 attachmentId);
 	void deleteMessages(const std::vector<int64> &messageIds, bool forEveryone);
-	void editMessage(int64 messageId, const Data::FormattedText &text);
+	// The preview the composer has; none takes the message's away.
+	void editMessage(
+		int64 messageId,
+		const Data::FormattedText &text,
+		const std::optional<Data::OutgoingLinkPreview> &preview);
 	void loadReceipts(int64 messageId);
 	// Replaces our reaction to a message; an empty emoji takes it back.
 	void react(int64 messageId, const QString &emoji);

@@ -6,6 +6,7 @@ fn main() {
         "protos/Groups.proto",
         "protos/SignalService.proto",
         "protos/SignalStorage.proto",
+        "protos/Stickers.proto",
     ];
     prost_build::compile_protos(&protos, &["protos/"]).expect("protobuf compilation");
     for proto in protos {

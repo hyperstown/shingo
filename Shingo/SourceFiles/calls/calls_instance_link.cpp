@@ -270,6 +270,20 @@ void Instance::readCallLink(
 	});
 }
 
+void Instance::readCallLinkName(
+		const QString &url,
+		Fn<void(std::optional<QString> name)> done) {
+	const auto link = ParseCallLink(url);
+	if (!link) {
+		done(std::nullopt);
+		return;
+	}
+	readCallLink(*link, [=](LinkResult result) {
+		const auto ok = (result.status == kStatusOk) && !result.link.revoked;
+		done(ok ? std::make_optional(result.link.name) : std::nullopt);
+	});
+}
+
 void Instance::updateCallLink(
 		const Data::CallLink &link,
 		std::optional<QString> name,

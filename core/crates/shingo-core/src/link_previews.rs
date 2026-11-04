@@ -136,13 +136,75 @@ fn is_uri_character(c: char) -> bool {
     c.is_ascii_alphanumeric() || "%:/?#[]@!$&'()*+,;=-._~".contains(c)
 }
 
-/// Links with previews Signal makes itself rather than from the website.
-/// We don't make those yet, so they get none.
-fn is_signal_link(url: &Url) -> bool {
-    matches!(
-        (url.host_str().unwrap_or_default(), url.path()),
-        ("signal.link", path) if path.starts_with("/call")
-    ) || matches!(url.host_str(), Some("signal.group" | "signal.art"))
+/// Signal's own links, whose previews come from Signal rather than a
+/// website: Signal-Desktop's isCallLink, isGroupLink and isStickerPack,
+/// after the routes in `ts/util/signalRoutes.std.ts`.
+pub enum SignalLink {
+    Call,
+    Group { master_key: Vec<u8>, password: Vec<u8> },
+    StickerPack { id: String, key: Vec<u8> },
+    /// One of them that doesn't parse, which has no preview.
+    Broken,
+}
+
+pub fn signal_link(href: &str) -> Option<SignalLink> {
+    let url = Url::parse(href).ok()?;
+    let fragment = url.fragment().filter(|fragment| !fragment.is_empty());
+    if url.scheme() != "https" || fragment.is_none() {
+        return None;
+    }
+    let fragment = fragment.unwrap_or_default();
+    match (url.host_str()?, url.path()) {
+        ("signal.link", "/call" | "/call/") => Some(SignalLink::Call),
+        ("signal.group", "/") if !fragment.contains('/') => {
+            Some(group_invite(fragment).unwrap_or(SignalLink::Broken))
+        }
+        ("signal.art", "/addstickers" | "/addstickers/") => {
+            Some(sticker_pack_link(fragment).unwrap_or(SignalLink::Broken))
+        }
+        _ => None,
+    }
+}
+
+/// The group master key and password in an invite link, like
+/// Signal-Desktop's `parseGroupLink`.
+fn group_invite(code: &str) -> Option<SignalLink> {
+    use base64::Engine as _;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    use prost::Message as _;
+
+    let engine = GeneralPurpose::new(
+        &base64::alphabet::URL_SAFE,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let bytes = engine.decode(code).ok()?;
+    let link = proto::GroupInviteLink::decode(bytes.as_slice()).ok()?;
+    let Some(proto::group_invite_link::Contents::ContentsV1(contents)) = link.contents else {
+        return None;
+    };
+    (contents.group_master_key.len() == 32 && !contents.invite_link_password.is_empty()).then(
+        || SignalLink::Group {
+            master_key: contents.group_master_key,
+            password: contents.invite_link_password,
+        },
+    )
+}
+
+/// A sticker pack's id and key, from `#pack_id=...&pack_key=...`, like
+/// Signal-Desktop's `Stickers.getDataFromLink`.
+fn sticker_pack_link(params: &str) -> Option<SignalLink> {
+    let mut id = None;
+    let mut key = None;
+    for (name, value) in url::form_urlencoded::parse(params.as_bytes()) {
+        match name.as_ref() {
+            "pack_id" if id.is_none() => id = Some(value.into_owned()),
+            "pack_key" if key.is_none() => key = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    let id = id.filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let key = hex::decode(key?).ok().filter(|key| key.len() == 32)?;
+    Some(SignalLink::StickerPack { id, key })
 }
 
 /// Dates from the future are made up; mirrors `isLinkPreviewDateValid`.
@@ -428,7 +490,7 @@ pub struct FetchedImage {
 /// `ts/services/LinkPreview.preload.ts`.
 pub async fn fetch(href: &str) -> Option<(Fetched, Option<FetchedImage>)> {
     let url = Url::parse(href).ok()?;
-    if !should_preview(href) || is_signal_link(&url) {
+    if !should_preview(href) || signal_link(href).is_some() {
         return None;
     }
     let metadata = fetch_metadata(url).await?;
@@ -452,6 +514,60 @@ pub async fn fetch(href: &str) -> Option<(Fetched, Option<FetchedImage>)> {
         image_content_type: image.as_ref().map(|image| image.content_type.clone()),
     };
     Some((fetched, image))
+}
+
+/// A sticker pack's title, author and cover, from Signal's CDN; mirrors
+/// `getStickerPackPreview`.
+pub async fn sticker_pack(
+    href: &str,
+    id: &str,
+    key: &[u8],
+) -> Option<(Fetched, Option<FetchedImage>)> {
+    use prost::Message as _;
+
+    // The server keeps stickers under 300 KB.
+    const MAX_SIZE: usize = 1024 * 1024;
+    let [aes_key, mac_key, _] = crate::crypto::derive_secrets(key, &[0; 32], b"Sticker Pack");
+    let keys = [aes_key, mac_key].concat();
+    let download = async |path: String| -> Option<Vec<u8>> {
+        let encrypted = https::download(https::CDN0_HOST, &path, MAX_SIZE)
+            .await
+            .inspect_err(|error| log::warn!("can't get a sticker pack: {error}"))
+            .ok()?;
+        crate::attachments::decrypt_v1(&keys, &encrypted).ok()
+    };
+    let manifest = download(format!("/stickers/{id}/manifest.proto")).await?;
+    let pack = proto::StickerPack::decode(manifest.as_slice()).ok()?;
+    let cover = pack.cover.as_ref().or(pack.stickers.first())?;
+    let image = download(format!("/stickers/{id}/full/{}", cover.id()))
+        .await
+        .map(|data| FetchedImage {
+            content_type: sniff_image(&data).to_owned(),
+            data,
+        });
+    let fetched = Fetched {
+        url: href.to_owned(),
+        title: pack.title().to_owned(),
+        description: Some(format!("Sticker Pack by {}", pack.author())),
+        date: None,
+        image: None,
+        image_content_type: image.as_ref().map(|image| image.content_type.clone()),
+    };
+    Some((fetched, image))
+}
+
+/// Stickers are WebP, unless their bytes say otherwise, as Signal-Desktop
+/// sniffs them.
+fn sniff_image(data: &[u8]) -> &'static str {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if data.starts_with(b"GIF8") {
+        "image/gif"
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else {
+        "image/webp"
+    }
 }
 
 enum Image {
@@ -1001,6 +1117,51 @@ mod tests {
     }
 
     #[test]
+    fn knows_signals_own_links() {
+        use base64::Engine as _;
+        use prost::Message as _;
+
+        assert!(matches!(
+            signal_link("https://signal.link/call/#key=bcdf-ghkm"),
+            Some(SignalLink::Call)
+        ));
+        assert!(signal_link("https://signal.link/call/").is_none());
+        assert!(signal_link("https://signal.org/#key").is_none());
+        let invite = proto::GroupInviteLink {
+            contents: Some(proto::group_invite_link::Contents::ContentsV1(
+                proto::group_invite_link::GroupInviteLinkContentsV1 {
+                    group_master_key: vec![7; 32],
+                    invite_link_password: vec![9; 16],
+                },
+            )),
+        };
+        let code = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(invite.encode_to_vec());
+        match signal_link(&format!("https://signal.group/#{code}")) {
+            Some(SignalLink::Group {
+                master_key,
+                password,
+            }) => {
+                assert_eq!(master_key, vec![7; 32]);
+                assert_eq!(password, vec![9; 16]);
+            }
+            _ => panic!("not an invite"),
+        }
+        assert!(matches!(
+            signal_link("https://signal.group/#nonsense"),
+            Some(SignalLink::Broken)
+        ));
+        let id = "9acc9e8aba563d26a4994e69263e3b25";
+        let key = "5a6dff3948c28efb9b7aaf93ecc375c69fc316e78077ed26867a14d10a0f6a12";
+        match signal_link(&format!("https://signal.art/addstickers/#pack_id={id}&pack_key={key}")) {
+            Some(SignalLink::StickerPack { id: found, key: bytes }) => {
+                assert_eq!(found, id);
+                assert_eq!(hex::encode(bytes), key);
+            }
+            _ => panic!("not a sticker pack"),
+        }
+    }
+
+    #[test]
     fn received_previews_need_their_link_in_the_body() {
         let preview = |url: &str| {
             (
@@ -1139,6 +1300,22 @@ mod tests {
         store.replace_link_preview(message.id, Some(&preview)).unwrap();
         store.mark_deleted(message.id).unwrap();
         assert!(store.message(message.id).unwrap().unwrap().link_preview.is_none());
+    }
+
+    /// Fetches a real sticker pack, one of Signal's own:
+    /// `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn fetches_a_real_sticker_pack() {
+        let id = "9acc9e8aba563d26a4994e69263e3b25";
+        let key = hex::decode("5a6dff3948c28efb9b7aaf93ecc375c69fc316e78077ed26867a14d10a0f6a12")
+            .unwrap();
+        let (fetched, image) = sticker_pack("https://signal.art/addstickers/", id, &key)
+            .await
+            .unwrap();
+        assert!(!fetched.title.is_empty(), "{:?}", fetched.title);
+        assert!(fetched.description.unwrap().starts_with("Sticker Pack by "));
+        assert!(image.is_some());
     }
 
     /// Fetches a real page: `cargo test -- --ignored`.

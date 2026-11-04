@@ -97,6 +97,9 @@ private:
 	void setupLinkPreview();
 	void checkLinkPreview();
 	void clearLinkPreview();
+	// The staged preview, if it goes with `text`; it's no longer staged.
+	[[nodiscard]] auto takeLinkPreview(const Data::FormattedText &text)
+		-> std::optional<Data::OutgoingLinkPreview>;
 	void startEditing(const Data::Message &message);
 	void cancelEditing();
 	void startReplying(const Data::Message &message);
@@ -159,6 +162,9 @@ private:
 	not_null<Ui::FlatButton*> _unblock;
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
+	// Over the edit or reply bar when there's both.
+	not_null<Ui::RpWidget*> _previewBar;
+	not_null<Ui::IconButton*> _previewCancel;
 	std::optional<Data::Message> _editing;
 	std::optional<Data::Message> _replyTo;
 

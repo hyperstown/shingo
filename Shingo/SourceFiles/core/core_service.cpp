@@ -309,6 +309,31 @@ constexpr auto kTextStyles = std::array{
 	};
 }
 
+[[nodiscard]] QCborValue SerializePreview(
+		const std::optional<Data::OutgoingLinkPreview> &preview) {
+	if (!preview) {
+		return QCborValue(nullptr);
+	}
+	auto map = QCborMap{
+		{ u"url"_q, preview->url },
+		{ u"title"_q, preview->title },
+		{ u"description"_q, preview->description },
+		{ u"existing"_q, preview->existing },
+	};
+	if (preview->date) {
+		map.insert(u"date"_q, qint64(preview->date));
+	}
+	if (const auto &image = preview->image) {
+		map.insert(u"image"_q, QCborMap{
+			{ u"path"_q, image->path },
+			{ u"content_type"_q, image->contentType },
+			{ u"width"_q, std::max(image->dimensions.width(), 0) },
+			{ u"height"_q, std::max(image->dimensions.height(), 0) },
+		});
+	}
+	return map;
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -726,33 +751,13 @@ void Service::sendText(
 		const Data::FormattedText &text,
 		int64 quoteId,
 		const std::optional<Data::OutgoingLinkPreview> &preview) {
-	auto serialized = QCborValue(nullptr);
-	if (preview) {
-		auto map = QCborMap{
-			{ u"url"_q, preview->url },
-			{ u"title"_q, preview->title },
-			{ u"description"_q, preview->description },
-		};
-		if (preview->date) {
-			map.insert(u"date"_q, qint64(preview->date));
-		}
-		if (const auto &image = preview->image) {
-			map.insert(u"image"_q, QCborMap{
-				{ u"path"_q, image->path },
-				{ u"content_type"_q, image->contentType },
-				{ u"width"_q, std::max(image->dimensions.width(), 0) },
-				{ u"height"_q, std::max(image->dimensions.height(), 0) },
-			});
-		}
-		serialized = map;
-	}
 	send(QCborMap{
 		{ u"type"_q, u"send_text"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, text.body },
 		{ u"ranges"_q, SerializeRanges(text.ranges) },
 		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
-		{ u"preview"_q, serialized },
+		{ u"preview"_q, SerializePreview(preview) },
 	});
 }
 
@@ -1216,12 +1221,14 @@ void Service::setMarkedUnread(const QString &conversationId, bool unread) {
 
 void Service::editMessage(
 		int64 messageId,
-		const Data::FormattedText &text) {
+		const Data::FormattedText &text,
+		const std::optional<Data::OutgoingLinkPreview> &preview) {
 	send(QCborMap{
 		{ u"type"_q, u"edit_message"_q },
 		{ u"message_id"_q, messageId },
 		{ u"body"_q, text.body },
 		{ u"ranges"_q, SerializeRanges(text.ranges) },
+		{ u"preview"_q, SerializePreview(preview) },
 	});
 }
 

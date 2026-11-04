@@ -125,6 +125,11 @@ SessionWidget::SessionWidget(
 	}, lifetime());
 
 	_calls = std::make_unique<Calls::Instance>(_session.get());
+	_session->setCallLinkNames(crl::guard(this, [=](
+			const QString &url,
+			Fn<void(std::optional<QString> name)> done) {
+		_calls->readCallLinkName(url, std::move(done));
+	}));
 	// Signal's call links clicked in chats open here, not in the browser.
 	UrlIntegration().setUrlHandler([=](const QString &url) {
 		if (!Calls::Instance::IsCallLinkUrl(url)) {

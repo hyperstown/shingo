@@ -134,6 +134,8 @@ struct OutgoingLinkPreview {
 	QString description;
 	uint64 date = 0;
 	std::optional<OutgoingFile> image;
+	// While editing: the message's own preview, sent again as it is.
+	bool existing = false;
 };
 
 enum class TextStyle {

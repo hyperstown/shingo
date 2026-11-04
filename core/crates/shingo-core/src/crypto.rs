@@ -31,7 +31,7 @@ pub fn hmac_sha256(key: &[u8], input: &[u8]) -> [u8; 32] {
     hmac.finalize().into_bytes().into()
 }
 
-fn derive_secrets(input: &[u8], salt: &[u8], info: &[u8]) -> [[u8; 32]; 3] {
+pub(crate) fn derive_secrets(input: &[u8], salt: &[u8], info: &[u8]) -> [[u8; 32]; 3] {
     let mut output = [0u8; 96];
     Hkdf::<Sha256>::new(Some(salt), input)
         .expand(info, &mut output)

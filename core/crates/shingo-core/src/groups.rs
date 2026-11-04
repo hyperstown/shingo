@@ -386,6 +386,66 @@ pub async fn fetch(
     Ok(decrypt_state(secret, group))
 }
 
+/// What an invite link shows of a group before joining it.
+pub struct JoinInfo {
+    pub title: String,
+    pub member_count: u32,
+    /// The decrypted avatar, if it has one and it downloaded.
+    pub avatar: Option<Vec<u8>>,
+}
+
+/// Fetches what a group's invite link shows, with the link's password;
+/// mirrors Signal-Desktop's `getPreJoinGroupInfo`.
+pub async fn join_info(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    master_key: &[u8],
+    password: &[u8],
+) -> Result<JoinInfo> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let secret = secret_params(master_key).ok_or(GroupError::Malformed("master key"))?;
+    let credential = auth_credential(chat, store, account).await?;
+    let path = format!("/v2/groups/join/{}", URL_SAFE_NO_PAD.encode(password));
+    let mut request = https::Request::get(https::STORAGE_HOST, &path, MAX_GROUP_SIZE);
+    request
+        .headers
+        .insert(http::header::AUTHORIZATION, group_auth(&secret, &credential));
+    request.headers.insert(
+        http::header::ACCEPT,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    let response = https::send(request).await?;
+    match response.status {
+        StatusCode::FORBIDDEN => return Err(GroupError::NotMember),
+        StatusCode::NOT_FOUND => return Err(GroupError::NotFound),
+        status if !status.is_success() => {
+            return Err(GroupError::Server(format!("group join info: {status}")));
+        }
+        _ => {}
+    }
+    let info = proto::GroupJoinInfo::decode(response.body.as_slice())
+        .map_err(|_| GroupError::Malformed("group join info"))?;
+    let title = match decrypt_blob(&secret, &info.title) {
+        Some(group_attribute_blob::Content::Title(title)) => title,
+        _ => String::new(),
+    };
+    let avatar = if info.avatar.is_empty() {
+        None
+    } else {
+        download_avatar(&secret, &info.avatar)
+            .await
+            .inspect_err(|error| log::warn!("can't get the avatar of a group link: {error}"))
+            .ok()
+    };
+    Ok(JoinInfo {
+        title,
+        member_count: info.member_count,
+        avatar,
+    })
+}
+
 /// The token that proves to the call server we're in the group, from
 /// /v2/groups/token; mirrors Signal-Desktop's `fetchMembershipProof`.
 pub async fn call_token(

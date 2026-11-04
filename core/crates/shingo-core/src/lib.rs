@@ -53,7 +53,7 @@ use tokio::task::JoinHandle;
 
 use crate::account::Account;
 use crate::connection::ConnectionState;
-use crate::link_previews::NewLinkPreview;
+use crate::link_previews::{NewLinkPreview, SignalLink};
 use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
 use crate::net::Network;
 use crate::outgoing::{Destination, Outbound, Outgoing, SendError};
@@ -239,6 +239,9 @@ pub enum Command {
         body: String,
         #[serde(default)]
         ranges: Vec<BodyRange>,
+        /// The preview the composer has; none takes the message's away.
+        #[serde(default)]
+        preview: Option<OutgoingPreview>,
     },
     /// Who got and read one of our messages, answered with `Receipts`.
     LoadReceipts {
@@ -383,6 +386,9 @@ pub struct OutgoingPreview {
     /// The picture, made ready to send under tmp/.
     #[serde(default)]
     pub image: Option<OutgoingFile>,
+    /// In an edit: the message's own preview, sent again as it is.
+    #[serde(default)]
+    pub existing: bool,
 }
 
 /// A link preview on its way, with its picture.
@@ -1391,14 +1397,63 @@ impl Shared {
         })
     }
 
+    /// What a group's invite link shows before joining; mirrors
+    /// Signal-Desktop's `getGroupPreview`.
+    async fn group_link_preview(
+        &self,
+        url: &str,
+        master_key: &[u8],
+        password: &[u8],
+    ) -> Option<(link_previews::Fetched, Option<link_previews::FetchedImage>)> {
+        let chat = self.chat.read().await.clone()?;
+        let account = self.account()?;
+        let info = groups::join_info(&chat, &self.store, &account, master_key, password)
+            .await
+            .inspect_err(|error| log::warn!("can't preview a group link: {error}"))
+            .ok()?;
+        let title = if info.title.is_empty() {
+            "Unknown group".to_owned()
+        } else {
+            info.title
+        };
+        let members = match info.member_count {
+            1 => "1 member".to_owned(),
+            count => format!("{count} members"),
+        };
+        let image = info.avatar.map(|data| link_previews::FetchedImage {
+            data,
+            content_type: "image/jpeg".to_owned(),
+        });
+        let fetched = link_previews::Fetched {
+            url: url.to_owned(),
+            title,
+            description: Some(format!("Group · {members}")),
+            date: None,
+            image: None,
+            image_content_type: image.as_ref().map(|image| image.content_type.clone()),
+        };
+        Some((fetched, image))
+    }
+
     /// Fetches a link's preview from its website, for at most a minute,
     /// like Signal-Desktop's `LINK_PREVIEW_TIMEOUT`.
     async fn fetch_link_preview(self: Arc<Self>, url: String) {
         const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-        let fetched = tokio::time::timeout(TIMEOUT, link_previews::fetch(&url))
-            .await
-            .ok()
-            .flatten();
+        let fetch = async {
+            match link_previews::signal_link(&url) {
+                Some(SignalLink::Group {
+                    master_key,
+                    password,
+                }) => self.group_link_preview(&url, &master_key, &password).await,
+                Some(SignalLink::StickerPack { id, key }) => {
+                    link_previews::sticker_pack(&url, &id, &key).await
+                }
+                // The UI reads call links with the calls library.
+                Some(SignalLink::Call | SignalLink::Broken) => None,
+                None => link_previews::fetch(&url).await,
+            }
+        };
+        let fetched = tokio::time::timeout(TIMEOUT, fetch).await.ok().flatten();
         let preview = fetched.map(|(mut preview, image)| {
             if let Some(image) = image {
                 let extension = attachments::extension(&image.content_type, None);
@@ -1505,49 +1560,61 @@ impl Shared {
     ) -> Result<Vec<proto::AttachmentPointer>, SendError> {
         let mut pointers = Vec::with_capacity(uploads.len());
         for (upload, stored) in uploads.into_iter().zip(stored) {
-            let attachment = &upload.attachment;
-            let Some(data) = upload.data else {
-                let pointer = attachment
-                    .pointer
-                    .as_deref()
-                    .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok())
-                    .ok_or(SendError::Attachment("no file to forward".into()))?;
-                pointers.push(pointer);
-                continue;
-            };
-            let size = data.len() as u32;
-            let encrypted = attachments::encrypt(&data);
-            drop(data);
-            let uploaded = attachments::upload(chat, encrypted.data)
-                .await
-                .map_err(|error| SendError::Attachment(error.to_string()))?;
-            let pointer = proto::AttachmentPointer {
-                attachment_identifier: Some(proto::attachment_pointer::AttachmentIdentifier::CdnKey(
-                    uploaded.key,
-                )),
-                cdn_number: Some(uploaded.cdn),
-                client_uuid: Some(rand::random::<[u8; 16]>().to_vec()),
-                content_type: Some(attachment.content_type.clone()),
-                key: Some(encrypted.keys.to_vec()),
-                size: Some(size),
-                digest: Some(encrypted.digest.to_vec()),
-                file_name: attachment.file_name.clone(),
-                flags: match attachment.kind {
-                    AttachmentKind::Voice => Some(1),
-                    AttachmentKind::Gif => Some(8),
-                    _ => None,
-                },
-                audio_waveform: upload.waveform,
-                width: Some(attachment.width).filter(|width| *width > 0),
-                height: Some(attachment.height).filter(|height| *height > 0),
-                upload_timestamp: Some(now_millis()),
-                ..Default::default()
-            };
-            self.store
-                .set_attachment_uploaded(stored.id, &pointer.encode_to_vec())?;
+            let forwarded = upload.data.is_none();
+            let pointer = self.upload(chat, upload).await?;
+            if !forwarded {
+                self.store
+                    .set_attachment_uploaded(stored.id, &pointer.encode_to_vec())?;
+            }
             pointers.push(pointer);
         }
         Ok(pointers)
+    }
+
+    /// Puts a file on the CDN; one we forward without having it goes as
+    /// the pointer it came with.
+    async fn upload(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        upload: Upload,
+    ) -> Result<proto::AttachmentPointer, SendError> {
+        let attachment = &upload.attachment;
+        let Some(data) = upload.data else {
+            return attachment
+                .pointer
+                .as_deref()
+                .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok())
+                .ok_or(SendError::Attachment("no file to forward".into()));
+        };
+        let size = data.len() as u32;
+        let encrypted = attachments::encrypt(&data);
+        drop(data);
+        let uploaded = attachments::upload(chat, encrypted.data)
+            .await
+            .map_err(|error| SendError::Attachment(error.to_string()))?;
+        let pointer = proto::AttachmentPointer {
+            attachment_identifier: Some(proto::attachment_pointer::AttachmentIdentifier::CdnKey(
+                uploaded.key,
+            )),
+            cdn_number: Some(uploaded.cdn),
+            client_uuid: Some(rand::random::<[u8; 16]>().to_vec()),
+            content_type: Some(attachment.content_type.clone()),
+            key: Some(encrypted.keys.to_vec()),
+            size: Some(size),
+            digest: Some(encrypted.digest.to_vec()),
+            file_name: attachment.file_name.clone(),
+            flags: match attachment.kind {
+                AttachmentKind::Voice => Some(1),
+                AttachmentKind::Gif => Some(8),
+                _ => None,
+            },
+            audio_waveform: upload.waveform,
+            width: Some(attachment.width).filter(|width| *width > 0),
+            height: Some(attachment.height).filter(|height| *height > 0),
+            upload_timestamp: Some(now_millis()),
+            ..Default::default()
+        };
+        Ok(pointer)
     }
 
     async fn send_files(
@@ -2313,7 +2380,13 @@ impl Shared {
 
     /// Sends a new version of one of our messages. Mirrors Signal-Desktop's
     /// `ts/util/sendEditedMessage.preload.ts`.
-    async fn edit_message(self: Arc<Self>, id: i64, body: String, ranges: Vec<BodyRange>) {
+    async fn edit_message(
+        self: Arc<Self>,
+        id: i64,
+        body: String,
+        ranges: Vec<BodyRange>,
+        preview: Option<OutgoingPreview>,
+    ) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             return;
         };
@@ -2357,7 +2430,8 @@ impl Shared {
                 return;
             }
         };
-        // The preview stays while its link does; a new link gets none.
+        // The composer's preview: the message's own as it was, a new one
+        // or none, as Signal-Desktop's sendEditedMessage takes it.
         let had_preview = match self.store.link_preview_to_send(id) {
             Ok(preview) => preview,
             Err(error) => {
@@ -2366,7 +2440,22 @@ impl Shared {
             }
         };
         let had_one = had_preview.is_some();
-        let preview = had_preview.filter(|preview| body.contains(&preview.url));
+        let keep = preview.as_ref().is_some_and(|staged| staged.existing);
+        let (preview, upload) = match preview {
+            Some(staged) if staged.existing => (
+                had_preview
+                    .filter(|preview| preview.url == staged.url && body.contains(&preview.url)),
+                None,
+            ),
+            Some(staged) => match self.outgoing_preview(&body, staged) {
+                Some(PreviewUpload { preview, image }) => (Some(preview), image),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        // A new preview takes the place of the message's once it's sent.
+        let new_preview = !keep && preview.is_some();
+        let uploaded_image = upload.as_ref().map(|upload| upload.attachment.clone());
         // The edit keeps the timer the message was sent with.
         let expire_timer = match self.store.message(id) {
             Ok(found) => found.map(|found| found.expire_timer).unwrap_or_default(),
@@ -2378,11 +2467,14 @@ impl Shared {
         let timestamp = now_millis();
         let result = async {
             let destination = self.destination(&chat, &message.conversation_id).await?;
-            let image = preview
-                .as_ref()
-                .and_then(|preview| preview.image.as_ref())
-                .and_then(|image| image.pointer.as_deref())
-                .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok());
+            let image = match upload {
+                Some(upload) => Some(self.upload(&chat, upload).await?),
+                None => preview
+                    .as_ref()
+                    .and_then(|preview| preview.image.as_ref())
+                    .and_then(|image| image.pointer.as_deref())
+                    .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok()),
+            };
             let data = proto::DataMessage {
                 body: Some(body.clone()),
                 body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
@@ -2404,17 +2496,31 @@ impl Shared {
                         data,
                     },
                 )
-                .await
+                .await?;
+            Ok::<_, SendError>(image)
         }
         .await;
         match result {
-            Ok(()) => {
+            Ok(image) => {
                 if let Err(error) = self.store.edit_message(id, &body, &ranges, timestamp) {
                     log::error!("database error: {error}");
                 }
-                if had_one
-                    && preview.is_none()
-                    && let Err(error) = self.store.replace_link_preview(id, None)
+                let changed = new_preview || (had_one && preview.is_none());
+                let replaced = if new_preview {
+                    // Our copy of the new picture, now that it's sent.
+                    let image = uploaded_image.zip(image).map(|(attachment, pointer)| {
+                        NewAttachment {
+                            pointer: Some(pointer.encode_to_vec()),
+                            state: AttachmentState::Ready,
+                            ..attachment
+                        }
+                    });
+                    preview.map(|preview| NewLinkPreview { image, ..preview })
+                } else {
+                    None
+                };
+                if changed
+                    && let Err(error) = self.store.replace_link_preview(id, replaced.as_ref())
                 {
                     log::error!("database error: {error}");
                 }
@@ -2423,6 +2529,9 @@ impl Shared {
             }
             Err(error) => {
                 log::error!("failed to edit a message: {error}");
+                if let Some(file) = uploaded_image.and_then(|image| image.file) {
+                    self.store.remove_file(&file);
+                }
                 self.push_error("Couldn't edit the message.");
             }
         }
@@ -3869,9 +3978,13 @@ impl Core {
                 message_id,
                 body,
                 ranges,
+                preview,
             } => {
-                self.runtime
-                    .spawn(self.shared.clone().edit_message(message_id, body, ranges));
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .edit_message(message_id, body, ranges, preview),
+                );
             }
             Command::DownloadAttachment { attachment_id } => {
                 let shared = self.shared.clone();

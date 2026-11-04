@@ -85,6 +85,20 @@ rpl::producer<Conversation> Session::conversationUpdated() const {
 	return _conversationUpdated.events();
 }
 
+void Session::setCallLinkNames(CallLinkNames names) {
+	_callLinkNames = std::move(names);
+}
+
+void Session::callLinkName(
+		const QString &url,
+		Fn<void(std::optional<QString> name)> done) const {
+	if (_callLinkNames) {
+		_callLinkNames(url, std::move(done));
+	} else {
+		done(std::nullopt);
+	}
+}
+
 void Session::prepare(Conversation &conversation) const {
 	if (isSelf(conversation.id)) {
 		conversation.title = u"Note to Self"_q;

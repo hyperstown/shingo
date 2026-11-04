@@ -33,6 +33,16 @@ public:
 	[[nodiscard]] rpl::producer<> conversationsChanged() const;
 	[[nodiscard]] rpl::producer<Conversation> conversationUpdated() const;
 
+	// A signal.link/call link's name from the call server, for its
+	// preview: nullopt when it's gone. The calls answer it.
+	using CallLinkNames = Fn<void(
+		const QString &url,
+		Fn<void(std::optional<QString> name)> done)>;
+	void setCallLinkNames(CallLinkNames names);
+	void callLinkName(
+		const QString &url,
+		Fn<void(std::optional<QString> name)> done) const;
+
 private:
 	struct Photo {
 		QString path;
@@ -51,6 +61,7 @@ private:
 	rpl::variable<int> _unreadCount = 0;
 	rpl::event_stream<> _conversationsChanged;
 	rpl::event_stream<Conversation> _conversationUpdated;
+	CallLinkNames _callLinkNames;
 	rpl::lifetime _lifetime;
 
 };

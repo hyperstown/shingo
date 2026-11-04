@@ -69,6 +69,10 @@ public:
 	void createCallLink(Fn<void(LinkResult)> done);
 	// What the call server has of a link now; kept if it's one of ours.
 	void readCallLink(const Data::CallLink &link, Fn<void(LinkResult)> done);
+	// A link's name for its preview, nullopt if it's gone.
+	void readCallLinkName(
+		const QString &url,
+		Fn<void(std::optional<QString> name)> done);
 	// Renames a link of ours or changes whether joining takes approval.
 	void updateCallLink(
 		const Data::CallLink &link,

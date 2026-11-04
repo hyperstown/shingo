@@ -103,6 +103,19 @@ constexpr auto kMinDimensions = 512;
 std::optional<Data::OutgoingFile> PrepareLinkPreviewImage(
 		const QString &path,
 		const QString &mime) {
+	// Stickers keep their transparency, sent as WebP like Signal-Desktop
+	// sends a sticker pack's cover.
+	if (mime == u"image/webp"_q && QFileInfo(path).size() <= kSmallSize) {
+		const auto size = QImageReader(path).size();
+		const auto target = TemporaryPath(u"webp"_q);
+		if (size.isValid() && QFile::copy(path, target)) {
+			return Data::OutgoingFile{
+				.path = target,
+				.contentType = mime,
+				.dimensions = size,
+			};
+		}
+	}
 	return PreparePhoto(path, mime);
 }
 

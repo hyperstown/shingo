@@ -159,22 +159,12 @@ pub async fn download(
 /// `data` is IV, AES-256-CBC ciphertext and an HMAC-SHA256 of both, under
 /// the two halves of `keys`. The digest is a SHA-256 of all of it.
 pub fn decrypt(keys: &[u8], integrity: Integrity<'_>, data: &[u8], size: usize) -> Result<Vec<u8>> {
-    if keys.len() != 64 || data.len() < IV_LEN + MAC_LEN + 16 {
-        return Err(AttachmentError::Decryption);
-    }
-    let (aes_key, mac_key) = keys.split_at(32);
-    let (body, their_mac) = data.split_at(data.len() - MAC_LEN);
-    if !bool::from(hmac_sha256(mac_key, body).ct_eq(their_mac)) {
-        return Err(AttachmentError::Decryption);
-    }
     if let Integrity::Digest(digest) = integrity
         && (digest.is_empty() || !bool::from(Sha256::digest(data).as_slice().ct_eq(digest)))
     {
         return Err(AttachmentError::Decryption);
     }
-    let (iv, ciphertext) = body.split_at(IV_LEN);
-    let mut plaintext = signal_crypto::aes_256_cbc_decrypt(ciphertext, aes_key, iv)
-        .map_err(|_| AttachmentError::Decryption)?;
+    let mut plaintext = decrypt_v1(keys, data)?;
     if plaintext.len() < size {
         return Err(AttachmentError::Decryption);
     }
@@ -185,6 +175,22 @@ pub fn decrypt(keys: &[u8], integrity: Integrity<'_>, data: &[u8], size: usize) 
         return Err(AttachmentError::Decryption);
     }
     Ok(plaintext)
+}
+
+/// The same, checked by the HMAC alone and with its padding taken off,
+/// as sticker packs are; mirrors Signal-Desktop's `decryptAttachmentV1`.
+pub fn decrypt_v1(keys: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    if keys.len() != 64 || data.len() < IV_LEN + MAC_LEN + 16 {
+        return Err(AttachmentError::Decryption);
+    }
+    let (aes_key, mac_key) = keys.split_at(32);
+    let (body, their_mac) = data.split_at(data.len() - MAC_LEN);
+    if !bool::from(hmac_sha256(mac_key, body).ct_eq(their_mac)) {
+        return Err(AttachmentError::Decryption);
+    }
+    let (iv, ciphertext) = body.split_at(IV_LEN);
+    signal_crypto::aes_256_cbc_decrypt(ciphertext, aes_key, iv)
+        .map_err(|_| AttachmentError::Decryption)
 }
 
 pub struct Encrypted {
