@@ -10,6 +10,7 @@
 #include "ui/qt_object_factory.h"
 #include "ui/style/style_core_scale.h"
 #include "ui/widgets/continuous_sliders.h"
+#include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/labels.h"
 #include "styles/palette.h"
 #include "styles/style_history.h"
@@ -22,8 +23,8 @@ namespace {
 
 using Theme::ColorTheme;
 
-// What a theme's card shows, from Telegram's EmbeddedThemes(); Night has
-// the accent Shingo gives it.
+// What a theme's card shows: Shingo's own in their colors, Telegram's
+// from its EmbeddedThemes(), Night with the accent Shingo gives it.
 struct ThemeCard {
 	ColorTheme type = ColorTheme::Classic;
 	QString name;
@@ -34,10 +35,50 @@ struct ThemeCard {
 	QColor radioActive;
 };
 
-[[nodiscard]] std::vector<ThemeCard> ThemeCardsList() {
+[[nodiscard]] std::vector<ThemeCard> ThemeCardsList(bool standard) {
 	const auto color = [](uint32 rgb) {
 		return QColor((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 	};
+	if (standard) {
+		return {
+			{
+				ColorTheme::Light,
+				u"Light"_q,
+				color(0xf0f0f0),
+				color(0x2267f5),
+				color(0xffffff),
+				color(0xb9b9b9),
+				color(0x2c6bed),
+			},
+			{
+				ColorTheme::Dawn,
+				u"Dawn"_q,
+				color(0xf0b8a6),
+				color(0xd26a52),
+				color(0xfff8f3),
+				color(0xfff8f3),
+				color(0xd26a52),
+			},
+			{
+				ColorTheme::Dark,
+				u"Dark"_q,
+				color(0x121212),
+				color(0x2267f5),
+				color(0x323232),
+				color(0x5e5e5e),
+				color(0x2c6bed),
+			},
+			{
+				ColorTheme::Ember,
+				u"Ember"_q,
+				color(0x141a23),
+				color(0x2f6a96),
+				color(0x1b2838),
+				color(0x8f98a0),
+				color(0x66c0f4),
+			},
+		};
+	}
 	return {
 		{
 			ColorTheme::Classic,
@@ -82,6 +123,9 @@ class ThemeCards final : public Ui::RpWidget {
 public:
 	explicit ThemeCards(QWidget *parent);
 
+	// Shingo's own themes, or Telegram's.
+	void setStandard(bool standard);
+
 protected:
 	int resizeGetHeight(int newWidth) override;
 	void paintEvent(QPaintEvent *e) override;
@@ -95,7 +139,7 @@ private:
 	[[nodiscard]] int cardAt(QPoint position) const;
 	void paintCard(QPainter &p, const ThemeCard &card, QRect rect);
 
-	const std::vector<ThemeCard> _cards;
+	std::vector<ThemeCard> _cards;
 	int _over = -1;
 	int _pressed = -1;
 
@@ -103,12 +147,18 @@ private:
 
 ThemeCards::ThemeCards(QWidget *parent)
 : RpWidget(parent)
-, _cards(ThemeCardsList()) {
+, _cards(ThemeCardsList(true)) {
 	setMouseTracking(true);
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
 		update();
 	}, lifetime());
+}
+
+void ThemeCards::setStandard(bool standard) {
+	_cards = ThemeCardsList(standard);
+	_over = _pressed = -1;
+	update();
 }
 
 int ThemeCards::resizeGetHeight(int newWidth) {
@@ -159,7 +209,15 @@ void ThemeCards::paintCard(QPainter &p, const ThemeCard &card, QRect rect) {
 	p.setPen(Qt::NoPen);
 	p.setBrush(card.background);
 	const auto radius = st::roundRadiusLarge;
+	const auto ratio = style::DevicePixelRatio();
+	auto backdrop = Theme::BackdropImage(card.type, rect.size() * ratio);
+	if (!backdrop.isNull()) {
+		backdrop.setDevicePixelRatio(ratio);
+		p.setBrush(QBrush(backdrop));
+		p.setBrushOrigin(rect.topLeft());
+	}
 	p.drawRoundedRect(rect, radius, radius);
+	p.setBrushOrigin(QPoint());
 
 	const auto &bubble = st::settingsThemeBubbleSize;
 	const auto &position = st::settingsThemeBubblePosition;
@@ -250,6 +308,56 @@ void ThemeCards::leaveEventHook(QEvent *e) {
 		setCursor(style::cur_default);
 		update();
 	}
+}
+
+// The themes under two tabs, like Telegram's tabs: Shingo's own and
+// Telegram's, opening on the one with the theme shown.
+class ThemePicker final : public Ui::RpWidget {
+public:
+	explicit ThemePicker(QWidget *parent);
+
+protected:
+	int resizeGetHeight(int newWidth) override;
+	void paintEvent(QPaintEvent *e) override;
+
+private:
+	const not_null<Ui::SettingsSlider*> _tabs;
+	const not_null<ThemeCards*> _cards;
+
+};
+
+ThemePicker::ThemePicker(QWidget *parent)
+: RpWidget(parent)
+, _tabs(Ui::CreateChild<Ui::SettingsSlider>(this, st::settingsThemeTabs))
+, _cards(Ui::CreateChild<ThemeCards>(this)) {
+	_tabs->setSections({ u"Standard"_q, u"Telegram-like"_q });
+	const auto standard = Theme::IsStandardTheme(Theme::CurrentColorTheme());
+	_tabs->setActiveSectionFast(standard ? 0 : 1);
+	_cards->setStandard(standard);
+	_tabs->sectionActivated(
+	) | rpl::on_next([=](int section) {
+		_cards->setStandard(section == 0);
+	}, lifetime());
+}
+
+int ThemePicker::resizeGetHeight(int newWidth) {
+	const auto &padding = st::settingsThemeTabsPadding;
+	_tabs->resizeToWidth(newWidth - padding.left() - padding.right());
+	_tabs->moveToLeft(padding.left(), padding.top(), newWidth);
+	const auto top = padding.top() + _tabs->height() + padding.bottom();
+	_cards->resizeToWidth(newWidth);
+	_cards->moveToLeft(0, top, newWidth);
+	return top + _cards->height();
+}
+
+void ThemePicker::paintEvent(QPaintEvent *e) {
+	const auto bottom = _tabs->y() + _tabs->height();
+	QPainter(this).fillRect(
+		0,
+		bottom - st::lineWidth,
+		width(),
+		st::lineWidth,
+		st::shadowFg);
 }
 
 // Telegram's chat themes as cards over the default wallpaper, the first
@@ -439,7 +547,7 @@ void AddChatColorSwatch(not_null<Ui::RpWidget*> button, int right) {
 }
 
 object_ptr<Ui::RpWidget> CreateThemeCards(not_null<QWidget*> parent) {
-	return object_ptr<ThemeCards>(parent);
+	return object_ptr<ThemePicker>(parent);
 }
 
 void DefaultChatColorBox(not_null<Ui::GenericBox*> box) {

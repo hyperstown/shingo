@@ -5,6 +5,7 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "dialogs/dialogs_list.h"
+#include "window/window_theme.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -62,7 +63,8 @@ Widget::Widget(
 , _searchIn(Ui::CreateChild<Ui::RpWidget>(this)) {
 	paintRequest(
 	) | rpl::on_next([=](QRect clip) {
-		QPainter(this).fillRect(clip, st::dialogsBg);
+		auto p = QPainter(this);
+		Window::Theme::FillPanel(p, this, clip, st::dialogsBg);
 	}, lifetime());
 	setupHeader();
 	setupSearchIn();

@@ -4,6 +4,7 @@
 #include "data/data_session.h"
 #include "history/history_widget.h"
 #include "window/window_chat_columns.h"
+#include "window/window_theme.h"
 #include "ui/layers/box_content.h"
 #include "ui/layers/layer_widget.h"
 #include "ui/qt_object_factory.h"
@@ -24,7 +25,8 @@ ChatWindow::ChatWindow(not_null<Data::Session*> session, const QString &id)
 
 	body()->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
-		QPainter(body()).fillRect(clip, st::windowBg);
+		auto p = QPainter(body());
+		Theme::FillPanel(p, body(), clip, st::windowBg);
 	}, body()->lifetime());
 	body()->sizeValue(
 	) | rpl::on_next([=](QSize size) {

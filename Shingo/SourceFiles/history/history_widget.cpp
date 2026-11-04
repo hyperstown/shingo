@@ -306,7 +306,7 @@ void Widget::setupTopBar() {
 	_groupCallBar->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_groupCallBar);
-		p.fillRect(clip, st::topBarBg);
+		Window::Theme::FillPanel(p, _groupCallBar, clip, st::topBarBg);
 		p.fillRect(
 			0,
 			_groupCallBar->height() - st::lineWidth,
@@ -330,7 +330,7 @@ void Widget::setupTopBar() {
 	_topBar->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_topBar);
-		p.fillRect(clip, st::topBarBg);
+		Window::Theme::FillPanel(p, _topBar, clip, st::topBarBg);
 		p.fillRect(
 			0,
 			_topBar->height() - st::lineWidth,
@@ -481,7 +481,11 @@ void Widget::setupComposer() {
 	_composer->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_composer);
-		p.fillRect(clip, st::historyComposeAreaBg);
+		Window::Theme::FillPanel(
+			p,
+			_composer,
+			clip,
+			st::historyComposeAreaBg);
 		if (!_editing && !_replyTo) {
 			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
 		}
@@ -495,6 +499,8 @@ void Widget::setupComposer() {
 		}
 	}, _composer->lifetime());
 
+	// It's opaque only in themes without a backdrop, which can change.
+	_field->setAttribute(Qt::WA_OpaquePaintEvent, false);
 	_field->setSubmitSettings(Ui::InputField::SubmitSettings::Enter);
 	// Only what Signal has: no underline, quotes or links.
 	_field->setMarkdownReplacesEnabled(rpl::single(Ui::MarkdownEnabledState{
@@ -591,7 +597,11 @@ void Widget::setupEditBar() {
 	) | rpl::on_next([=] {
 		auto p = Painter(_editBar);
 		const auto width = _editBar->width();
-		p.fillRect(_editBar->rect(), st::historyComposeAreaBg);
+		Window::Theme::FillPanel(
+			p,
+			_editBar,
+			_editBar->rect(),
+			st::historyComposeAreaBg);
 		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
 		const auto message = _editing ? &*_editing : _replyTo ? &*_replyTo : nullptr;
 		if (!message) {
@@ -715,7 +725,11 @@ void Widget::setupLinkPreview() {
 	) | rpl::on_next([=] {
 		auto p = Painter(_previewBar);
 		const auto width = _previewBar->width();
-		p.fillRect(_previewBar->rect(), st::historyComposeAreaBg);
+		Window::Theme::FillPanel(
+			p,
+			_previewBar,
+			_previewBar->rect(),
+			st::historyComposeAreaBg);
 		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
 		if (_linkPreview) {
 			paintLinkPreview(p, width);
@@ -1605,6 +1619,15 @@ void Widget::refreshBackground() {
 
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+	// The theme's own wallpaper is its backdrop, joined with the panels'.
+	using Type = Window::Theme::Wallpaper::Type;
+	if (_wallpaper.type == Type::Default && Window::Theme::HasBackdrop()) {
+		Window::Theme::PaintBackdrop(p, this, e->rect());
+		if (_id.isEmpty()) {
+			paintEmpty(p);
+		}
+		return;
+	}
 	if (_background.isNull() && width() > 0 && height() > 0) {
 		_background = Window::Theme::PrepareWallpaper(_wallpaper, size());
 	}

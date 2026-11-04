@@ -9,6 +9,7 @@
 #include "ui/style/style_palette_colorizer.h"
 
 #include <QtCore/QFile>
+#include <QtGui/QPainter>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPalette>
 #include <QtGui/QStyleHints>
@@ -23,24 +24,121 @@ constexpr auto kDayPalette = ":/gui/day.tdesktop-palette";
 constexpr auto kTintedPalette = ":/gui/tinted.tdesktop-palette";
 constexpr auto kNightBaseAccent = "3fc1b0";
 constexpr auto kNightAccent = "a58ed2";
+constexpr auto kDayBaseAccent = "40a7e3";
+constexpr auto kTintedBaseAccent = "5288c1";
 
 // The day background is Telegram's default four color gradient, the
 // night one is the solid color of its Night theme.
 constexpr auto kBackgroundSide = 64;
 
+// Ember's glow: where its middle is, in parts of the window, and how far
+// it reaches, in parts of the window's longer side.
+constexpr auto kEmberGlowX = 0.6;
+constexpr auto kEmberGlowY = 0.42;
+constexpr auto kEmberGlowRadius = 0.62;
+constexpr auto kBackdropCacheSize = 3;
+
 rpl::variable<bool> NightMode = false;
-ColorTheme Current = ColorTheme::Classic;
+ColorTheme Current = ColorTheme::Light;
+
+struct ThemeId {
+	ColorTheme type = ColorTheme::Light;
+	QStringView id;
+};
+constexpr auto kThemeIds = std::array{
+	ThemeId{ ColorTheme::Light, u"light" },
+	ThemeId{ ColorTheme::Dawn, u"dawn" },
+	ThemeId{ ColorTheme::Dark, u"dark" },
+	ThemeId{ ColorTheme::Ember, u"ember" },
+	ThemeId{ ColorTheme::Classic, u"classic" },
+	ThemeId{ ColorTheme::Day, u"day" },
+	ThemeId{ ColorTheme::Tinted, u"tinted" },
+	ThemeId{ ColorTheme::Night, u"night" },
+};
+
+[[nodiscard]] std::optional<ColorTheme> ThemeFromId(const QString &id) {
+	for (const auto &[type, known] : kThemeIds) {
+		if (known == id) {
+			return type;
+		}
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] QString IdOf(ColorTheme theme) {
+	for (const auto &[type, id] : kThemeIds) {
+		if (type == theme) {
+			return id.toString();
+		}
+	}
+	return QString();
+}
 
 [[nodiscard]] ColorTheme DayTheme() {
-	return (Core::DayThemeSetting() == u"day"_q)
-		? ColorTheme::Day
-		: ColorTheme::Classic;
+	const auto theme = ThemeFromId(Core::DayThemeSetting());
+	return (theme && !IsNightTheme(*theme)) ? *theme : ColorTheme::Light;
 }
 
 [[nodiscard]] ColorTheme NightTheme() {
-	return (Core::NightThemeSetting() == u"tinted"_q)
-		? ColorTheme::Tinted
-		: ColorTheme::Night;
+	const auto theme = ThemeFromId(Core::NightThemeSetting());
+	return (theme && IsNightTheme(*theme)) ? *theme : ColorTheme::Dark;
+}
+
+// How the themes are made from Telegram's palettes: its accent recolored
+// like tdesktop's accent variants, the greys turned to the theme's own,
+// then the theme's exact colors over that.
+struct Recipe {
+	const char *base = nullptr;
+	const char *baseAccent = nullptr;
+	const char *accent = nullptr;
+	// Colors less saturated than this are greys, given this hue and
+	// saturation; -1 keeps them.
+	double greyBelow = -1.;
+	int greyHue = 0;
+	double greySaturation = 0.;
+	const char *overlay = nullptr;
+};
+
+[[nodiscard]] Recipe RecipeOf(ColorTheme theme) {
+	switch (theme) {
+	case ColorTheme::Light: return {
+		.base = kDayPalette,
+		.baseAccent = kDayBaseAccent,
+		.accent = "2c6bed",
+		.overlay = ":/gui/light.tdesktop-palette",
+	};
+	case ColorTheme::Dawn: return {
+		.base = kDayPalette,
+		.baseAccent = kDayBaseAccent,
+		.accent = "d26a52",
+		.greyBelow = 0.2,
+		.greyHue = 18,
+		.greySaturation = 0.3,
+		.overlay = ":/gui/dawn.tdesktop-palette",
+	};
+	case ColorTheme::Dark: return {
+		.base = kTintedPalette,
+		.baseAccent = kTintedBaseAccent,
+		.accent = "2c6bed",
+		.greyBelow = 0.42,
+		.overlay = ":/gui/dark.tdesktop-palette",
+	};
+	case ColorTheme::Ember: return {
+		.base = kTintedPalette,
+		.baseAccent = kTintedBaseAccent,
+		.accent = "66c0f4",
+		.overlay = ":/gui/ember.tdesktop-palette",
+	};
+	case ColorTheme::Day: return { .base = kDayPalette };
+	case ColorTheme::Tinted: return { .base = kTintedPalette };
+	case ColorTheme::Night: return {
+		.base = kNightPalette,
+		.baseAccent = kNightBaseAccent,
+		.accent = kNightAccent,
+	};
+	case ColorTheme::Classic: break;
+	}
+	return {};
 }
 
 [[nodiscard]] style::colorizer::Color HsvFromHex(std::string_view hex) {
@@ -52,14 +150,22 @@ ColorTheme Current = ColorTheme::Classic;
 	return result;
 }
 
-// Mirrors ColorizerFrom() for EmbeddedType::NightGreen in tdesktop's
-// window_themes_embedded.cpp.
-[[nodiscard]] style::colorizer NightColorizer() {
+// Mirrors ColorizerFrom() in tdesktop's window_themes_embedded.cpp: the
+// day palette's accent recolored up to a lightness, the night ones' from
+// one, keeping text on buttons readable.
+[[nodiscard]] style::colorizer AccentColorizer(const Recipe &recipe) {
 	auto result = style::colorizer();
+	if (!recipe.accent) {
+		return result;
+	}
 	result.hueThreshold = 15;
-	result.lightnessMin = 64;
-	result.was = HsvFromHex(kNightBaseAccent);
-	result.now = HsvFromHex(kNightAccent);
+	if (recipe.base == kDayPalette) {
+		result.lightnessMax = 160;
+	} else {
+		result.lightnessMin = 64;
+	}
+	result.was = HsvFromHex(recipe.baseAccent);
+	result.now = HsvFromHex(recipe.accent);
 	for (const auto key : {
 		"boxTextFgGood",
 		"boxTextFgError",
@@ -83,8 +189,13 @@ ColorTheme Current = ColorTheme::Classic;
 		result.ignoreKeys.emplace(QLatin1String(key));
 	}
 	using Pair = std::pair<style::colorizer::Color, style::colorizer::Color>;
-	const auto contrast = Pair{ HsvFromHex("2da192"), HsvFromHex("282e33") };
-	result.keepContrast.emplace(QLatin1String("activeButtonFg"), contrast);
+	if (recipe.base == kNightPalette) {
+		const auto contrast = Pair{ HsvFromHex("2da192"), HsvFromHex("282e33") };
+		result.keepContrast.emplace(QLatin1String("activeButtonFg"), contrast);
+	} else if (recipe.base == kTintedPalette) {
+		const auto contrast = Pair{ HsvFromHex("2f6ea5"), HsvFromHex("17212b") };
+		result.keepContrast.emplace(QLatin1String("activeButtonFg"), contrast);
+	}
 	return result;
 }
 
@@ -107,7 +218,8 @@ ColorTheme Current = ColorTheme::Classic;
 void LoadPalette(
 		style::palette &palette,
 		const QByteArray &content,
-		const style::colorizer &colorizer) {
+		const style::colorizer &colorizer,
+		const Recipe &greys = {}) {
 	for (const auto &line : content.split('\n')) {
 		const auto colon = line.indexOf(':');
 		const auto semicolon = line.indexOf(';');
@@ -126,6 +238,21 @@ void LoadPalette(
 				? HexByte(value[7], value[8], error)
 				: uchar(255);
 			if (!error) {
+				auto color = QColor(r, g, b);
+				auto hue = 0.f;
+				auto saturation = 0.f;
+				auto lightness = 0.f;
+				color.getHslF(&hue, &saturation, &lightness);
+				if (saturation < greys.greyBelow
+					&& !colorizer.ignoreKeys.contains(key)) {
+					color.setHslF(
+						greys.greyHue / 360.,
+						greys.greySaturation,
+						lightness);
+					r = color.red();
+					g = color.green();
+					b = color.blue();
+				}
 				style::colorize(key, r, g, b, colorizer);
 				palette.setColor(key, r, g, b, a);
 			}
@@ -135,25 +262,77 @@ void LoadPalette(
 	}
 }
 
+// The "name: value;" lines of a palette, in order.
+[[nodiscard]] std::vector<std::pair<QByteArray, QByteArray>> PaletteEntries(
+		const QByteArray &content) {
+	auto result = std::vector<std::pair<QByteArray, QByteArray>>();
+	for (const auto &line : content.split('\n')) {
+		const auto colon = line.indexOf(':');
+		const auto semicolon = line.indexOf(';');
+		if (colon > 0 && semicolon > colon) {
+			result.emplace_back(
+				line.left(colon).trimmed(),
+				line.mid(colon + 1, semicolon - colon - 1).trimmed());
+		}
+	}
+	return result;
+}
+
+// Telegram's palettes repeat their background in many keys instead of
+// referring to it; those follow what the overlay makes of the key whose
+// color they share, the first that does, if the new color is opaque.
+[[nodiscard]] QByteArray FollowOverlay(
+		const QByteArray &base,
+		const QByteArray &overlay) {
+	const auto entries = PaletteEntries(base);
+	const auto changes = PaletteEntries(overlay);
+	const auto valueIn = [](const auto &list, const QByteArray &name) {
+		const auto i = ranges::find(list, name, [](const auto &entry) {
+			return entry.first;
+		});
+		return (i != end(list)) ? i->second : QByteArray();
+	};
+	auto follow = base::flat_map<QByteArray, QByteArray>();
+	for (const auto &[name, value] : changes) {
+		const auto was = valueIn(entries, name);
+		const auto opaque = (value.size() == 7)
+			|| value.toLower().endsWith("ff");
+		if (was.startsWith('#') && opaque && !follow.contains(was)) {
+			follow.emplace(was, value);
+		}
+	}
+	auto result = overlay;
+	for (const auto &[name, value] : entries) {
+		const auto i = follow.find(value);
+		if (i != end(follow) && valueIn(changes, name).isEmpty()) {
+			result += '\n' + name + ": " + i->second + ';';
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] QByteArray ReadResource(const char *path) {
+	auto file = QFile(QString::fromLatin1(path));
+	return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
 void Apply(bool night) {
 	const auto theme = night ? NightTheme() : DayTheme();
-	if (theme == ColorTheme::Classic) {
+	const auto recipe = RecipeOf(theme);
+	if (!recipe.base) {
 		style::main_palette::reset();
 	} else {
-		const auto path = (theme == ColorTheme::Day)
-			? kDayPalette
-			: (theme == ColorTheme::Tinted)
-			? kTintedPalette
-			: kNightPalette;
-		auto file = QFile(QString::fromLatin1(path));
-		if (!file.open(QIODevice::ReadOnly)) {
+		const auto base = ReadResource(recipe.base);
+		if (base.isEmpty()) {
 			return;
 		}
-		const auto colorizer = (theme == ColorTheme::Night)
-			? NightColorizer()
-			: style::colorizer();
+		const auto colorizer = AccentColorizer(recipe);
 		auto palette = style::palette();
-		LoadPalette(palette, file.readAll(), colorizer);
+		LoadPalette(palette, base, colorizer, recipe);
+		if (recipe.overlay) {
+			const auto overlay = ReadResource(recipe.overlay);
+			LoadPalette(palette, FollowOverlay(base, overlay), {});
+		}
 		palette.finalize(colorizer);
 		style::main_palette::apply(palette);
 	}
@@ -238,7 +417,17 @@ void SetAutoNightMode(bool enabled) {
 }
 
 bool IsNightTheme(ColorTheme theme) {
-	return (theme == ColorTheme::Tinted) || (theme == ColorTheme::Night);
+	return (theme == ColorTheme::Dark)
+		|| (theme == ColorTheme::Ember)
+		|| (theme == ColorTheme::Tinted)
+		|| (theme == ColorTheme::Night);
+}
+
+bool IsStandardTheme(ColorTheme theme) {
+	return (theme == ColorTheme::Light)
+		|| (theme == ColorTheme::Dawn)
+		|| (theme == ColorTheme::Dark)
+		|| (theme == ColorTheme::Ember);
 }
 
 ColorTheme CurrentColorTheme() {
@@ -248,13 +437,9 @@ ColorTheme CurrentColorTheme() {
 void ChooseColorTheme(ColorTheme theme) {
 	const auto night = IsNightTheme(theme);
 	if (night) {
-		Core::SetNightThemeSetting((theme == ColorTheme::Tinted)
-			? u"tinted"_q
-			: u"night"_q);
+		Core::SetNightThemeSetting(IdOf(theme));
 	} else {
-		Core::SetDayThemeSetting((theme == ColorTheme::Day)
-			? u"day"_q
-			: u"classic"_q);
+		Core::SetDayThemeSetting(IdOf(theme));
 	}
 	if (AutoNightMode() && night != SystemDarkMode()) {
 		Core::SetAutoNightModeSetting(false);
@@ -272,6 +457,10 @@ QImage ChatBackground() {
 		return result;
 	};
 	switch (Current) {
+	case ColorTheme::Light: return solid(QColor(0xff, 0xff, 0xff));
+	case ColorTheme::Dark: return solid(QColor(0x12, 0x12, 0x12));
+	case ColorTheme::Dawn:
+	case ColorTheme::Ember: return BackdropImage(Current, size);
 	case ColorTheme::Classic: break;
 	case ColorTheme::Day: return solid(QColor(0x74, 0xb4, 0xe0));
 	case ColorTheme::Tinted: return solid(QColor(0x0e, 0x16, 0x21));
@@ -283,6 +472,85 @@ QImage ChatBackground() {
 		QColor(0xd5, 0xd8, 0x8d),
 		QColor(0x88, 0xb8, 0x84),
 	});
+}
+
+// Ember is Steam's navy with an orange glow a little off the middle,
+// Dawn a peach to rose gradient, like a sunrise.
+QImage BackdropImage(ColorTheme theme, QSize size) {
+	if ((theme != ColorTheme::Ember && theme != ColorTheme::Dawn)
+		|| size.isEmpty()) {
+		return QImage();
+	}
+	auto result = QImage(size, QImage::Format_ARGB32_Premultiplied);
+	auto p = QPainter(&result);
+	const auto rect = QRectF(QPointF(), QSizeF(size));
+	if (theme == ColorTheme::Ember) {
+		p.fillRect(rect, QColor(0x14, 0x1a, 0x23));
+		const auto center = QPointF(
+			rect.width() * kEmberGlowX,
+			rect.height() * kEmberGlowY);
+		const auto radius = std::max(rect.width(), rect.height())
+			* kEmberGlowRadius;
+		auto glow = QRadialGradient(center, radius);
+		glow.setColorAt(0., QColor(0xd2, 0x6e, 0x2a, 0x9c));
+		glow.setColorAt(0.35, QColor(0x9e, 0x4d, 0x1f, 0x52));
+		glow.setColorAt(0.7, QColor(0x4a, 0x2a, 0x1c, 0x1e));
+		glow.setColorAt(1., QColor(0x14, 0x1a, 0x23, 0x00));
+		p.fillRect(rect, glow);
+	} else {
+		auto gradient = QLinearGradient(
+			rect.topLeft(),
+			QPointF(rect.width() * 0.35, rect.height()));
+		gradient.setColorAt(0., QColor(0xf6, 0xcc, 0xa8));
+		gradient.setColorAt(0.55, QColor(0xf0, 0xb8, 0xa6));
+		gradient.setColorAt(1., QColor(0xe6, 0xa0, 0xae));
+		p.fillRect(rect, gradient);
+	}
+	return result;
+}
+
+bool HasBackdrop() {
+	return (Current == ColorTheme::Ember) || (Current == ColorTheme::Dawn);
+}
+
+void PaintBackdrop(QPainter &p, not_null<QWidget*> widget, QRect clip) {
+	struct Cache {
+		ColorTheme theme = ColorTheme::Light;
+		QSize size;
+		QImage image;
+	};
+	static auto cache = std::vector<Cache>();
+	const auto window = widget->window();
+	const auto ratio = style::DevicePixelRatio();
+	const auto size = window->size() * ratio;
+	auto i = ranges::find_if(cache, [&](const Cache &entry) {
+		return (entry.theme == Current) && (entry.size == size);
+	});
+	if (i == end(cache)) {
+		// Each window has its own size; a few stay ready.
+		if (cache.size() >= kBackdropCacheSize) {
+			cache.erase(begin(cache));
+		}
+		cache.push_back({ Current, size, BackdropImage(Current, size) });
+		i = end(cache) - 1;
+	}
+	const auto &image = i->image;
+	const auto offset = widget->mapTo(window, QPoint());
+	const auto source = QRect(
+		(clip.topLeft() + offset) * ratio,
+		clip.size() * ratio);
+	p.drawImage(clip, image, source);
+}
+
+void FillPanel(
+		QPainter &p,
+		not_null<QWidget*> widget,
+		QRect clip,
+		const style::color &color) {
+	if (HasBackdrop()) {
+		PaintBackdrop(p, widget, clip);
+	}
+	p.fillRect(clip, color);
 }
 
 } // namespace Window::Theme

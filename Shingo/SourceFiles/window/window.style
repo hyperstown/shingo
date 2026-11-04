@@ -149,6 +149,10 @@ settingsIconAdvanced: icon {{ "menu/manage", menuIconFg }};
 
 // Appearance: Telegram's theme cards and interface scale slider.
 settingsThemesTopSkip: 10px;
+settingsThemeTabs: SettingsSlider(defaultTabsSlider) {
+	strictSkip: 24px;
+}
+settingsThemeTabsPadding: margins(10px, 0px, 22px, 0px);
 settingsThemesBottomSkip: 8px;
 settingsThemesPadding: 22px;
 settingsThemePreviewSize: size(80px, 92px);

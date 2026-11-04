@@ -1,6 +1,8 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+#include "ui/style/style_core_types.h"
+
 namespace Window::Theme {
 
 // Applies the desktop's dark mode, or the saved day / night choice, and
@@ -15,15 +17,22 @@ void SetNightMode(bool night);
 [[nodiscard]] bool AutoNightMode();
 void SetAutoNightMode(bool enabled);
 
-// Telegram's color themes (window_themes_embedded.cpp): two for the day,
-// two for night mode, which switches between the chosen ones.
+// The color themes, each family with two for the day and two for night
+// mode, which switches between the chosen ones: Shingo's own, after
+// Signal's colors, and Telegram's (window_themes_embedded.cpp).
 enum class ColorTheme {
+	Light,
+	Dawn,
+	Dark,
+	Ember,
 	Classic,
 	Day,
 	Tinted,
 	Night,
 };
 [[nodiscard]] bool IsNightTheme(ColorTheme theme);
+// Shingo's own family, the first of the theme picker's tabs.
+[[nodiscard]] bool IsStandardTheme(ColorTheme theme);
 [[nodiscard]] ColorTheme CurrentColorTheme();
 // Shows the theme, in night mode or not as it is; night mode stops
 // following the desktop if that would undo it.
@@ -31,5 +40,18 @@ void ChooseColorTheme(ColorTheme theme);
 
 // The chat background for the current mode, small: draw it scaled.
 [[nodiscard]] QImage ChatBackground();
+
+// Ember's glow and Dawn's gradient span the window, behind its panels,
+// which paint their part of it and then their color over it.
+[[nodiscard]] bool HasBackdrop();
+void PaintBackdrop(QPainter &p, not_null<QWidget*> widget, QRect clip);
+// Fills a panel with `color`, over the backdrop when there is one.
+void FillPanel(
+	QPainter &p,
+	not_null<QWidget*> widget,
+	QRect clip,
+	const style::color &color);
+// The backdrop of `theme` as big as `size`, null for themes without one.
+[[nodiscard]] QImage BackdropImage(ColorTheme theme, QSize size);
 
 } // namespace Window::Theme

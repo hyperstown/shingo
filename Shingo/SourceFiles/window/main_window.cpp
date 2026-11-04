@@ -6,13 +6,14 @@
 #include "contacts/contacts_box.h"
 #include "contacts/new_group_box.h"
 #include "core/core_service.h"
+#include "core/settings.h"
 #include "info/info_my_profile.h"
 #include "intro/intro_link.h"
 #include "intro/intro_transfer.h"
 #include "window/session_widget.h"
-#include "core/settings.h"
 #include "window/window_main_menu.h"
 #include "window/window_settings_box.h"
+#include "window/window_theme.h"
 #include "window/window_tray.h"
 #include "ui/layers/generic_box.h"
 #include "ui/layers/box_content.h"
@@ -38,7 +39,8 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 
 	body()->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
-		QPainter(body()).fillRect(clip, st::windowBg);
+		auto p = QPainter(body());
+		Theme::FillPanel(p, body(), clip, st::windowBg);
 	}, body()->lifetime());
 
 	style::PaletteChanged(

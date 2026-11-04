@@ -153,7 +153,8 @@ historyComposeField: InputField(defaultInputField) {
 	textMargins: margins(0px, 0px, 0px, 0px);
 	textAlign: align(left);
 	textFg: historyComposeAreaFg;
-	textBg: historyComposeAreaBg;
+	// The composer behind it shows, which backdrop themes see through.
+	textBg: transparent;
 	heightMin: 36px;
 	heightMax: 224px;
 	placeholderFg: placeholderFg;

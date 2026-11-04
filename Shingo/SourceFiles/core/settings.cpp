@@ -72,7 +72,7 @@ void SetNightModeSetting(bool enabled) {
 }
 
 QString DayThemeSetting() {
-	return Settings().value(u"theme/day"_q, u"classic"_q).toString();
+	return Settings().value(u"theme/day"_q, u"light"_q).toString();
 }
 
 void SetDayThemeSetting(const QString &theme) {
@@ -81,7 +81,7 @@ void SetDayThemeSetting(const QString &theme) {
 }
 
 QString NightThemeSetting() {
-	return Settings().value(u"theme/night"_q, u"night"_q).toString();
+	return Settings().value(u"theme/night"_q, u"dark"_q).toString();
 }
 
 void SetNightThemeSetting(const QString &theme) {

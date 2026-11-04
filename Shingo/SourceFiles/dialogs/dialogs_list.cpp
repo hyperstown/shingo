@@ -4,6 +4,7 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "history/history_chat_actions.h"
+#include "window/window_theme.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
@@ -297,7 +298,7 @@ int List::resizeGetHeight(int newWidth) {
 void List::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 	const auto clip = e->rect();
-	p.fillRect(clip, st::dialogsBg);
+	Window::Theme::FillPanel(p, this, clip, st::dialogsBg);
 	for (auto i = 0, count = int(_rows.size()); i != count; ++i) {
 		const auto &row = _rows[i];
 		if (row.top > clip.bottom()) {

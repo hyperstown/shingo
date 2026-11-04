@@ -165,6 +165,8 @@ PRIVATE
     ui/userpic.h
     ui/widgets/continuous_sliders.cpp
     ui/widgets/continuous_sliders.h
+    ui/widgets/discrete_sliders.cpp
+    ui/widgets/discrete_sliders.h
     window/main_window.cpp
     window/main_window.h
     window/session_widget.cpp

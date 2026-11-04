@@ -405,7 +405,7 @@ void AppearancePage(
 			Core::SettingsChanges()
 		) | rpl::map([] {
 			return Theme::DefaultChatThemeEmoji().isEmpty()
-				? u"Telegram's"_q
+				? u"Theme's own"_q
 				: QString();
 		}));
 	AddChatColorSwatch(color, st::settingsToggle.padding.right());

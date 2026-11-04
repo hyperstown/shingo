@@ -2,6 +2,7 @@
 #include "history/history_voice_record.h"
 
 #include "base/event_filter.h"
+#include "window/window_theme.h"
 #include "ui/effects/animation_value.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/toast/toast.h"
@@ -380,7 +381,7 @@ QRect VoiceRecordBar::cancelRect() const {
 
 void VoiceRecordBar::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(e->rect(), st::historyComposeAreaBg);
+	Window::Theme::FillPanel(p, this, e->rect(), st::historyComposeAreaBg);
 
 	const auto row = st::historySend.height;
 	const auto middle = height() - row / 2.;

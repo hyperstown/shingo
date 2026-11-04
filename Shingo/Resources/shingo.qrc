@@ -3,6 +3,10 @@
     <file>night.tdesktop-palette</file>
     <file>day.tdesktop-palette</file>
     <file>tinted.tdesktop-palette</file>
+    <file>light.tdesktop-palette</file>
+    <file>dark.tdesktop-palette</file>
+    <file>ember.tdesktop-palette</file>
+    <file>dawn.tdesktop-palette</file>
     <file>art/shingo.svg</file>
     <file>art/shingo-shape.svg</file>
     <file>art/background.tgv</file>

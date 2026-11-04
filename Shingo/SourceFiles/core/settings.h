@@ -14,8 +14,8 @@ void SetNightModeSetting(bool enabled);
 [[nodiscard]] bool AutoNightModeSetting();
 void SetAutoNightModeSetting(bool enabled);
 
-// Telegram's color themes for day and for night mode: "classic" or
-// "day", and "night" or "tinted".
+// The color themes for day and for night mode: "light", "dawn",
+// "classic" or "day", and "dark", "ember", "night" or "tinted".
 [[nodiscard]] QString DayThemeSetting();
 void SetDayThemeSetting(const QString &theme);
 [[nodiscard]] QString NightThemeSetting();
