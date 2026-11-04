@@ -15,7 +15,7 @@ void SetNightModeSetting(bool enabled);
 void SetAutoNightModeSetting(bool enabled);
 
 // The color themes for day and for night mode: "light", "dawn",
-// "classic" or "day", and "dark", "ember", "night" or "tinted".
+// "classic" or "day", and "dark", "dusk", "night" or "tinted".
 [[nodiscard]] QString DayThemeSetting();
 void SetDayThemeSetting(const QString &theme);
 [[nodiscard]] QString NightThemeSetting();

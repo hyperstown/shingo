@@ -24,7 +24,7 @@ enum class ColorTheme {
 	Light,
 	Dawn,
 	Dark,
-	Ember,
+	Dusk,
 	Classic,
 	Day,
 	Tinted,
@@ -41,7 +41,7 @@ void ChooseColorTheme(ColorTheme theme);
 // The chat background for the current mode, small: draw it scaled.
 [[nodiscard]] QImage ChatBackground();
 
-// Ember's glow and Dawn's gradient span the window, behind its panels,
+// Dawn's and Dusk's gradients span the window, behind its panels,
 // which paint their part of it and then their color over it.
 [[nodiscard]] bool HasBackdrop();
 void PaintBackdrop(QPainter &p, not_null<QWidget*> widget, QRect clip);

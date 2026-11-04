@@ -69,13 +69,13 @@ struct ThemeCard {
 				color(0x2c6bed),
 			},
 			{
-				ColorTheme::Ember,
-				u"Ember"_q,
-				color(0x141a23),
-				color(0x2f6a96),
-				color(0x1b2838),
-				color(0x8f98a0),
-				color(0x66c0f4),
+				ColorTheme::Dusk,
+				u"Dusk"_q,
+				color(0x4a2536),
+				color(0xc9604a),
+				color(0x6e4a55),
+				color(0xc9b3b5),
+				color(0xe8826a),
 			},
 		};
 	}

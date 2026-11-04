@@ -31,11 +31,6 @@ constexpr auto kTintedBaseAccent = "5288c1";
 // night one is the solid color of its Night theme.
 constexpr auto kBackgroundSide = 64;
 
-// Ember's glow: where its middle is, in parts of the window, and how far
-// it reaches, in parts of the window's longer side.
-constexpr auto kEmberGlowX = 0.6;
-constexpr auto kEmberGlowY = 0.42;
-constexpr auto kEmberGlowRadius = 0.62;
 constexpr auto kBackdropCacheSize = 3;
 
 rpl::variable<bool> NightMode = false;
@@ -49,7 +44,7 @@ constexpr auto kThemeIds = std::array{
 	ThemeId{ ColorTheme::Light, u"light" },
 	ThemeId{ ColorTheme::Dawn, u"dawn" },
 	ThemeId{ ColorTheme::Dark, u"dark" },
-	ThemeId{ ColorTheme::Ember, u"ember" },
+	ThemeId{ ColorTheme::Dusk, u"dusk" },
 	ThemeId{ ColorTheme::Classic, u"classic" },
 	ThemeId{ ColorTheme::Day, u"day" },
 	ThemeId{ ColorTheme::Tinted, u"tinted" },
@@ -123,11 +118,14 @@ struct Recipe {
 		.greyBelow = 0.42,
 		.overlay = ":/gui/dark.tdesktop-palette",
 	};
-	case ColorTheme::Ember: return {
+	case ColorTheme::Dusk: return {
 		.base = kTintedPalette,
 		.baseAccent = kTintedBaseAccent,
-		.accent = "66c0f4",
-		.overlay = ":/gui/ember.tdesktop-palette",
+		.accent = "e8826a",
+		.greyBelow = 0.42,
+		.greyHue = 340,
+		.greySaturation = 0.16,
+		.overlay = ":/gui/dusk.tdesktop-palette",
 	};
 	case ColorTheme::Day: return { .base = kDayPalette };
 	case ColorTheme::Tinted: return { .base = kTintedPalette };
@@ -418,7 +416,7 @@ void SetAutoNightMode(bool enabled) {
 
 bool IsNightTheme(ColorTheme theme) {
 	return (theme == ColorTheme::Dark)
-		|| (theme == ColorTheme::Ember)
+		|| (theme == ColorTheme::Dusk)
 		|| (theme == ColorTheme::Tinted)
 		|| (theme == ColorTheme::Night);
 }
@@ -427,7 +425,7 @@ bool IsStandardTheme(ColorTheme theme) {
 	return (theme == ColorTheme::Light)
 		|| (theme == ColorTheme::Dawn)
 		|| (theme == ColorTheme::Dark)
-		|| (theme == ColorTheme::Ember);
+		|| (theme == ColorTheme::Dusk);
 }
 
 ColorTheme CurrentColorTheme() {
@@ -460,7 +458,7 @@ QImage ChatBackground() {
 	case ColorTheme::Light: return solid(QColor(0xff, 0xff, 0xff));
 	case ColorTheme::Dark: return solid(QColor(0x12, 0x12, 0x12));
 	case ColorTheme::Dawn:
-	case ColorTheme::Ember: return BackdropImage(Current, size);
+	case ColorTheme::Dusk: return BackdropImage(Current, size);
 	case ColorTheme::Classic: break;
 	case ColorTheme::Day: return solid(QColor(0x74, 0xb4, 0xe0));
 	case ColorTheme::Tinted: return solid(QColor(0x0e, 0x16, 0x21));
@@ -474,43 +472,34 @@ QImage ChatBackground() {
 	});
 }
 
-// Ember is Steam's navy with an orange glow a little off the middle,
-// Dawn a peach to rose gradient, like a sunrise.
+// Dawn is a peach to rose gradient, like a sunrise, and Dusk the same
+// after sunset: copper into deep rose and plum.
 QImage BackdropImage(ColorTheme theme, QSize size) {
-	if ((theme != ColorTheme::Ember && theme != ColorTheme::Dawn)
+	if ((theme != ColorTheme::Dawn && theme != ColorTheme::Dusk)
 		|| size.isEmpty()) {
 		return QImage();
 	}
 	auto result = QImage(size, QImage::Format_ARGB32_Premultiplied);
 	auto p = QPainter(&result);
 	const auto rect = QRectF(QPointF(), QSizeF(size));
-	if (theme == ColorTheme::Ember) {
-		p.fillRect(rect, QColor(0x14, 0x1a, 0x23));
-		const auto center = QPointF(
-			rect.width() * kEmberGlowX,
-			rect.height() * kEmberGlowY);
-		const auto radius = std::max(rect.width(), rect.height())
-			* kEmberGlowRadius;
-		auto glow = QRadialGradient(center, radius);
-		glow.setColorAt(0., QColor(0xd2, 0x6e, 0x2a, 0x9c));
-		glow.setColorAt(0.35, QColor(0x9e, 0x4d, 0x1f, 0x52));
-		glow.setColorAt(0.7, QColor(0x4a, 0x2a, 0x1c, 0x1e));
-		glow.setColorAt(1., QColor(0x14, 0x1a, 0x23, 0x00));
-		p.fillRect(rect, glow);
-	} else {
-		auto gradient = QLinearGradient(
-			rect.topLeft(),
-			QPointF(rect.width() * 0.35, rect.height()));
+	auto gradient = QLinearGradient(
+		rect.topLeft(),
+		QPointF(rect.width() * 0.35, rect.height()));
+	if (theme == ColorTheme::Dawn) {
 		gradient.setColorAt(0., QColor(0xf6, 0xcc, 0xa8));
 		gradient.setColorAt(0.55, QColor(0xf0, 0xb8, 0xa6));
 		gradient.setColorAt(1., QColor(0xe6, 0xa0, 0xae));
-		p.fillRect(rect, gradient);
+	} else {
+		gradient.setColorAt(0., QColor(0x5c, 0x34, 0x2a));
+		gradient.setColorAt(0.55, QColor(0x4a, 0x25, 0x36));
+		gradient.setColorAt(1., QColor(0x2c, 0x1b, 0x34));
 	}
+	p.fillRect(rect, gradient);
 	return result;
 }
 
 bool HasBackdrop() {
-	return (Current == ColorTheme::Ember) || (Current == ColorTheme::Dawn);
+	return (Current == ColorTheme::Dawn) || (Current == ColorTheme::Dusk);
 }
 
 void PaintBackdrop(QPainter &p, not_null<QWidget*> widget, QRect clip) {

@@ -159,12 +159,13 @@ Early. Implemented so far:
   (Note to Self), Settings and Night mode.
   Settings > Appearance has the color themes under two tabs: Standard,
   with Light and Dark in Signal's colors (the default), Dawn, a peach to
-  rose gradient behind frosted panels, and Ember, Steam-like navy with an
-  orange glow; and Telegram-like, Telegram Desktop's Classic, Day, Tinted
-  and Night. Picking one switches night mode to its side. Night mode
-  follows the desktop's dark mode as it changes unless you turn that
-  off; there's also the default chat color for chats without their own,
-  and Telegram's zoom level (interface scale, applied after a restart)
+  rose gradient behind frosted panels, and Dusk, the same after sunset,
+  copper into deep rose and plum; and Telegram-like, Telegram Desktop's
+  Classic, Day, Tinted and Night. Picking one switches night mode to its
+  side. Night mode follows the desktop's dark mode as it changes unless
+  you turn that off; there's also the default chat color for chats
+  without their own, and Telegram's zoom level (interface scale, applied
+  after a restart)
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the
