@@ -209,6 +209,21 @@ scripts/install.sh Release      # into ~/.local; PREFIX=... for elsewhere
 scripts/install.sh uninstall
 ```
 
+### Release AppImage
+
+The builds above only run with the host's own Qt. For releases,
+`scripts/release.sh` builds an AppImage that carries its own Qt, in a
+container of its own: AlmaLinux 9, whose C library (glibc 2.34) is older
+than those of the distributions in use, with Qt's official binaries of
+the same Qt version. It runs without Qt installed on Ubuntu 22.04,
+Debian 12, Fedora, Arch and openSUSE Tumbleweed.
+
+```sh
+scripts/release.sh          # build/AppImage/Shingo-<version>-x86_64.AppImage
+scripts/release.sh shell    # a shell inside the release container
+scripts/release.sh image    # rebuild the release image
+```
+
 ## Layout
 
 | Path | What |
@@ -218,7 +233,7 @@ scripts/install.sh uninstall
 | `Shingo/SourceFiles/` | The Qt/C++ app |
 | `Shingo/lib_*`, `Shingo/codegen`, `cmake/` | Telegram Desktop's [desktop-app](https://github.com/desktop-app) libraries, pinned to tdesktop v7.2.5 |
 | `Shingo/ThirdParty/` | What those libraries build in: Hunspell, the QR code generator and others |
-| `podman/` | The build container |
+| `podman/` | The build container, and the release container for the AppImage |
 
 The Rust core builds into `libshingocore.so`. The UI sends it commands and
 receives events, both as CBOR, through five C functions (see

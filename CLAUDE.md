@@ -47,6 +47,13 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 
 - The binary must be built against the host's exact Qt version (`lib_ui`
   uses Qt private headers). The image is Manjaro stable for that reason.
+- Release AppImages build with `scripts/release.sh` in
+  `podman/Containerfile.release`: AlmaLinux 9 (glibc 2.34), GCC 14 and
+  Qt's official binaries, so the code must compile with GCC 14 too (it
+  wants `operator==` on the types of a `std::variant` in an
+  `rpl::variable`, which newer GCC doesn't). Restarting and the launcher
+  entry go through `Core::Sandbox::ExecutablePath()`, the AppImage file
+  when Shingo runs from one.
 - The core is a cdylib on purpose: libsignal's BoringSSL would clash with
   the system OpenSSL used by Qt/lib_base if linked statically. Never link
   BoringSSL or anything using OpenSSL symbols into the C++ side.

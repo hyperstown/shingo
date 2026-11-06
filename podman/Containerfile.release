@@ -1,0 +1,69 @@
+# Release build environment for Shingo: the AppImage for GitHub releases.
+#
+# AlmaLinux 9's C library (glibc 2.34) is older than those of the current
+# distributions, so what's built here runs on them; gcc-toolset's GCC 14
+# links the newer parts of its C++ runtime into the binary. Qt comes from
+# Qt's own binaries, which include the private headers lib_ui uses, and
+# goes into the AppImage with Shingo.
+
+FROM docker.io/library/almalinux:9
+
+RUN dnf -y install epel-release dnf-plugins-core \
+ && dnf config-manager --set-enabled crb \
+ && dnf -y install \
+    gcc-toolset-14-gcc-c++ cmake ninja-build git perl python3-pip \
+    pkgconf-pkg-config clang-devel llvm-devel \
+    glib2-devel gobject-introspection-devel \
+    expected-devel guidelines-support-library-devel range-v3-devel \
+    xxhash-devel lz4-devel zlib-devel libjpeg-turbo-devel openssl-devel \
+    vulkan-headers boost-devel unzip \
+    libxkbcommon-devel libxkbcommon-x11 mesa-libGL-devel mesa-libEGL-devel \
+    fontconfig-devel freetype-devel dbus-devel libX11-devel libxcb-devel \
+    xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil \
+    xcb-util-wm libXrandr wayland-devel pulseaudio-libs-devel \
+    file desktop-file-utils patchelf librsvg2-tools \
+ && dnf clean all
+
+# The same Qt as the host's (pacman -Q qt6-base), so both builds compile
+# the same code.
+ARG QT_VERSION=6.11.2
+ENV QT_DIR=/opt/qt/${QT_VERSION}/gcc_64
+RUN pip3 install --no-cache-dir aqtinstall \
+ && aqt install-qt linux desktop ${QT_VERSION} linux_gcc_64 \
+    -m qtimageformats qtmultimedia qtwaylandcompositor -O /opt/qt \
+ && rm -rf aqtinstall.log
+
+# Emoji sprites are rendered from Noto Color Emoji at build time; this is
+# the version Arch packages, at the path the build looks in.
+RUN curl -fsSL -o /tmp/NotoColorEmoji.ttf \
+    https://github.com/googlefonts/noto-emoji/raw/v2.051/fonts/NotoColorEmoji.ttf \
+ && echo "72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b  /tmp/NotoColorEmoji.ttf" \
+    | sha256sum -c - \
+ && install -Dm644 /tmp/NotoColorEmoji.ttf /usr/share/fonts/noto/NotoColorEmoji.ttf \
+ && rm /tmp/NotoColorEmoji.ttf
+
+# libsignal's protos import Google's well-known types, which AlmaLinux's
+# protoc (3.14) comes without; this is the version the build image has.
+RUN curl -fsSL -o /tmp/protoc.zip \
+    https://github.com/protocolbuffers/protobuf/releases/download/v36.0/protoc-36.0-linux-x86_64.zip \
+ && echo "bc8211ce760bd43ee21ddc145d6d9dbaeeabae205267a79d9054a240e367d4b4  /tmp/protoc.zip" \
+    | sha256sum -c - \
+ && unzip -q /tmp/protoc.zip -d /usr/local -x readme.txt \
+ && rm /tmp/protoc.zip
+
+# Keep in sync with core/rust-toolchain.toml.
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path \
+    --profile minimal --default-toolchain 1.98.1
+
+# linuxdeploy makes the AppImage, with its Qt plugin bringing Qt's
+# libraries and plugins; they run extracted, as there is no FUSE here.
+ENV APPIMAGE_EXTRACT_AND_RUN=1
+RUN mkdir -p /opt/linuxdeploy \
+ && cd /opt/linuxdeploy \
+ && curl -fsSLO https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+ && curl -fsSLO https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage \
+ && chmod +x *.AppImage
+ENV PATH=/opt/linuxdeploy:$PATH
