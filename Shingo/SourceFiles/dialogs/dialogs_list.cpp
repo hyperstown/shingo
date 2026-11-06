@@ -338,10 +338,13 @@ void List::paintHeader(Painter &p, const Row &row) {
 void List::paintRow(Painter &p, const Row &row, bool over, bool active) {
 	const auto top = row.top;
 	const auto full = QRect(0, top, width(), st::dialogsRowHeight);
-	if (active) {
-		p.fillRect(full, st::dialogsBgActive);
-	} else if (over) {
-		p.fillRect(full, st::dialogsBgOver);
+	if (active || over) {
+		const auto pill = full.marginsRemoved(st::dialogsRowMargin);
+		const auto radius = st::dialogsRowRadius;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(active ? st::dialogsBgActive : st::dialogsBgOver);
+		p.drawRoundedRect(pill, radius, radius);
 	}
 	const auto &padding = st::dialogsPadding;
 	const auto photo = QRect(

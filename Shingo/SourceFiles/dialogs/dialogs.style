@@ -83,9 +83,12 @@ dialogsMenuToggleLeft: 8px;
 dialogsHeaderStatusSkip: 8px;
 
 dialogsRowHeight: 62px;
-dialogsPadding: margins(10px, 8px, 10px, 8px);
+// Rows are round pills, inset from the list's sides.
+dialogsRowMargin: margins(8px, 2px, 8px, 2px);
+dialogsRowRadius: 12px;
+dialogsPadding: margins(16px, 8px, 16px, 8px);
 dialogsPhotoSize: 46px;
-dialogsNameLeft: 68px;
+dialogsNameLeft: 74px;
 dialogsNameTop: 10px;
 dialogsTextTop: 34px;
 dialogsNameFont: semiboldFont;

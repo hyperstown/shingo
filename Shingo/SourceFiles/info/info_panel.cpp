@@ -227,7 +227,10 @@ void Panel::updateGeometry() {
 }
 
 void Panel::paintEvent(QPaintEvent *e) {
-	QPainter(this).fillRect(e->rect(), st::windowBg);
+	const auto media = !_stack.empty() && _stack.back().media;
+	QPainter(this).fillRect(
+		e->rect(),
+		media ? st::windowBg : st::boxDividerBg);
 }
 
 } // namespace Info

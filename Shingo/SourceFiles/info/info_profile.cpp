@@ -377,6 +377,10 @@ ProfileWidget::ProfileWidget(
 , _id(conversationId)
 , _showBox(std::move(showBox))
 , _sections(add(object_ptr<Ui::VerticalLayout>(this))) {
+	paintRequest(
+	) | rpl::on_next([=](QRect clip) {
+		QPainter(this).fillRect(clip, st::boxDividerBg);
+	}, lifetime());
 	setupCover(chatOpen);
 
 	const auto service = _session->service();
@@ -533,11 +537,28 @@ void ProfileWidget::refresh() {
 	addMedia();
 	addMembers();
 	addActions();
-	if (_sections->count() > 0) {
-		_sections->add(object_ptr<Ui::FixedHeightWidget>(
-			_sections,
-			st::infoSectionSkip));
-	}
+}
+
+not_null<Ui::VerticalLayout*> ProfileWidget::addCard() {
+	const auto card = _sections->add(
+		object_ptr<Ui::VerticalLayout>(_sections),
+		st::infoCardMargin);
+	card->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(card);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = st::infoCardRadius;
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBg);
+		p.drawRoundedRect(card->rect(), radius, radius);
+	}, card->lifetime());
+	// Rows stay clear of the round corners, also when highlighted.
+	card->add(object_ptr<Ui::FixedHeightWidget>(card, st::infoCardPadding));
+	return card;
+}
+
+void ProfileWidget::finishCard(not_null<Ui::VerticalLayout*> card) {
+	card->add(object_ptr<Ui::FixedHeightWidget>(card, st::infoCardPadding));
 }
 
 void ProfileWidget::addDetails() {
@@ -590,16 +611,15 @@ void ProfileWidget::addDetails() {
 	if (rows.empty()) {
 		return;
 	}
-	_sections->add(object_ptr<Ui::FixedHeightWidget>(
-		_sections,
-		st::infoSectionSkip));
+	const auto card = addCard();
 	for (const auto &row : rows) {
-		const auto button = _sections->add(object_ptr<LabeledRow>(
-			_sections,
+		const auto button = card->add(object_ptr<LabeledRow>(
+			card,
 			row.text,
 			row.label));
 		button->setClickedCallback(row.clicked);
 	}
+	finishCard(card);
 }
 
 void ProfileWidget::showTimerMenu() {
@@ -651,21 +671,13 @@ void ProfileWidget::addMedia() {
 	})) {
 		return;
 	}
-	if (_sections->count() > 0) {
-		_sections->add(object_ptr<Ui::FixedHeightWidget>(
-			_sections,
-			st::infoSectionSkip));
-		_sections->add(object_ptr<Ui::BoxContentDivider>(_sections));
-	}
-	_sections->add(object_ptr<Ui::FixedHeightWidget>(
-		_sections,
-		st::infoSectionSkip));
+	const auto card = addCard();
 	for (const auto &[count, text, icon, kind] : rows) {
 		if (!count) {
 			continue;
 		}
-		const auto button = _sections->add(object_ptr<Ui::SettingsButton>(
-			_sections,
+		const auto button = card->add(object_ptr<Ui::SettingsButton>(
+			card,
 			rpl::single(text),
 			st::infoMediaButton));
 		Ui::AddButtonIcon(button, *icon);
@@ -674,8 +686,8 @@ void ProfileWidget::addMedia() {
 		});
 	}
 	if (common) {
-		const auto button = _sections->add(object_ptr<Ui::SettingsButton>(
-			_sections,
+		const auto button = card->add(object_ptr<Ui::SettingsButton>(
+			card,
 			rpl::single((common == 1)
 				? u"1 group in common"_q
 				: u"%1 groups in common"_q.arg(common)),
@@ -685,6 +697,7 @@ void ProfileWidget::addMedia() {
 			_commonGroupsRequests.fire({});
 		});
 	}
+	finishCard(card);
 }
 
 void ProfileWidget::addMembers() {
@@ -708,19 +721,15 @@ void ProfileWidget::addMembers() {
 			session->name(b.id),
 			Qt::CaseInsensitive) < 0;
 	});
-	if (_sections->count() > 0) {
-		_sections->add(object_ptr<Ui::FixedHeightWidget>(
-			_sections,
-			st::infoSectionSkip));
-	}
-	_sections->add(object_ptr<Ui::BoxContentDivider>(_sections));
-	_sections->add(MembersHeader(_sections, int(members.size())));
-	const auto list = _sections->add(object_ptr<PeerList>(
-		_sections,
+	const auto card = addCard();
+	card->add(MembersHeader(card, int(members.size())));
+	const auto list = card->add(object_ptr<PeerList>(
+		card,
 		_session,
 		std::move(members)));
 	list->clicks(
 	) | rpl::start_to_stream(_memberRequests, list->lifetime());
+	finishCard(card);
 }
 
 // Signal's chat actions, where Telegram has "Block user".
@@ -729,22 +738,14 @@ void ProfileWidget::addActions() {
 	if (!conversation || conversation->group || _session->isSelf(_id)) {
 		return;
 	}
-	if (_sections->count() > 0) {
-		_sections->add(object_ptr<Ui::FixedHeightWidget>(
-			_sections,
-			st::infoSectionSkip));
-	}
-	_sections->add(object_ptr<Ui::BoxContentDivider>(_sections));
-	_sections->add(object_ptr<Ui::FixedHeightWidget>(
-		_sections,
-		st::infoSectionSkip));
+	const auto card = addCard();
 	const auto add = [&](
 			const QString &text,
 			const style::icon &icon,
 			Fn<void()> callback,
 			const style::SettingsButton &st = st::infoAttentionButton) {
-		const auto button = _sections->add(object_ptr<Ui::SettingsButton>(
-			_sections,
+		const auto button = card->add(object_ptr<Ui::SettingsButton>(
+			card,
 			rpl::single(text),
 			st));
 		Ui::AddButtonIcon(button, icon);
@@ -770,6 +771,7 @@ void ProfileWidget::addActions() {
 		st::infoIconBlock,
 		[=] { confirmBlock(!blocked); });
 	add(u"Report spam"_q, st::infoIconReport, [=] { confirmReportSpam(); });
+	finishCard(card);
 }
 
 // Signal-Desktop's ConversationDetailsActions confirmations.
