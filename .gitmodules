@@ -34,3 +34,6 @@
 [submodule "Shingo/ThirdParty/hunspell"]
 	path = Shingo/ThirdParty/hunspell
 	url = https://github.com/hunspell/hunspell.git
+[submodule "Shingo/ThirdParty/kcoreaddons"]
+	path = Shingo/ThirdParty/kcoreaddons
+	url = https://github.com/KDE/kcoreaddons.git

@@ -35,6 +35,10 @@ public:
 		return *static_cast<Sandbox*>(QCoreApplication::instance());
 	}
 
+	// What starts Shingo: the AppImage it runs from, if any, as the
+	// binary inside is gone once the AppImage quits.
+	[[nodiscard]] static QString ExecutablePath();
+
 	// Quits, and starts Shingo again once the core is gone, like
 	// Telegram's Core::Restart, as for a new interface scale.
 	void restart();

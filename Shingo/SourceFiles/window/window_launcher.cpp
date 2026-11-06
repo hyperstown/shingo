@@ -1,7 +1,8 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_launcher.h"
 
-#include <QtCore/QCoreApplication>
+#include "core/sandbox.h"
+
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -40,7 +41,7 @@ const auto kGeneratedKey = u"X-Shingo-Generated=true"_q;
 	for (auto &line : lines) {
 		if (line.startsWith(u"Exec="_q)) {
 			line = u"Exec="_q
-				+ ExecValue(QCoreApplication::applicationFilePath());
+				+ ExecValue(Core::Sandbox::ExecutablePath());
 		}
 	}
 	while (!lines.isEmpty() && lines.back().isEmpty()) {

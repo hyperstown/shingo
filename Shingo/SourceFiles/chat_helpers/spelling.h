@@ -33,16 +33,25 @@ void RemoveDictionary(int id);
 
 struct Available {
 	int64 size = 0;
+
+	friend inline bool operator==(
+		const Available &,
+		const Available &) = default;
 };
 struct Loading {
 	int64 already = 0;
 	int64 size = 0;
+
+	friend inline bool operator==(const Loading &, const Loading &) = default;
 };
 struct Ready {
+	friend inline bool operator==(const Ready &, const Ready &) = default;
 };
 struct Active {
+	friend inline bool operator==(const Active &, const Active &) = default;
 };
 struct Failed {
+	friend inline bool operator==(const Failed &, const Failed &) = default;
 };
 using State = std::variant<Available, Loading, Ready, Active, Failed>;
 [[nodiscard]] QString StateDescription(const State &state);

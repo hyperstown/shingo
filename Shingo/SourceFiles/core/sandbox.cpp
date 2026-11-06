@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "core/sandbox.h"
 
+#include <QtCore/QFileInfo>
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
 
@@ -9,6 +10,20 @@ namespace Core {
 Sandbox::Sandbox(int &argc, char **argv)
 : QApplication(argc, argv) {
 	installNativeEventFilter(this);
+}
+
+QString Sandbox::ExecutablePath() {
+	const auto binary = applicationFilePath();
+	const auto appimage = qEnvironmentVariable("APPIMAGE");
+
+	// Apps started from another AppImage inherit its variables.
+	const auto appdir = QFileInfo(qEnvironmentVariable("APPDIR"))
+		.canonicalFilePath();
+	return (!appimage.isEmpty()
+		&& !appdir.isEmpty()
+		&& binary.startsWith(appdir + '/'))
+		? appimage
+		: binary;
 }
 
 bool Sandbox::nativeEventFilter(
@@ -41,7 +56,7 @@ void Sandbox::restart() {
 
 void Sandbox::startRestarted() {
 	if (_restart) {
-		QProcess::startDetached(applicationFilePath(), arguments().mid(1));
+		QProcess::startDetached(ExecutablePath(), arguments().mid(1));
 	}
 }
 
