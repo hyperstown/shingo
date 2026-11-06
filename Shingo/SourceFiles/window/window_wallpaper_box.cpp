@@ -5,6 +5,7 @@
 #include "window/window_wallpaper.h"
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
+#include "ui/pill_button.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
@@ -188,7 +189,7 @@ void WallpaperBox(
 
 	box->addSkip(st::wallpaperFileSkip);
 	const auto file = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(u"Choose from file"_q),
 			st::wallpaperFileButton),

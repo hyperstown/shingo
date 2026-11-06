@@ -19,6 +19,7 @@
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/mute_menu.h"
+#include "ui/pill_button.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/painter.h"
@@ -289,49 +290,17 @@ void Cover::paintEvent(QPaintEvent *e) {
 	}
 }
 
-// A card's row highlights as a pill inside the card.
-[[nodiscard]] QRect CardRowPill(QSize size) {
-	return QRect(QPoint(), size).marginsRemoved(st::infoCardRowMargin);
-}
-
-void PaintCardRowOver(QPainter &p, QSize size) {
-	const auto radius = st::infoCardRowRadius;
-	auto hq = PainterHighQualityEnabler(p);
-	p.setPen(Qt::NoPen);
-	p.setBrush(st::windowBgOver);
-	p.drawRoundedRect(CardRowPill(size), radius, radius);
-}
-
-[[nodiscard]] QImage CardRowRippleMask(QSize size) {
-	return Ui::RippleAnimation::MaskByDrawer(size, false, [&](QPainter &p) {
-		const auto radius = st::infoCardRowRadius;
-		p.drawRoundedRect(CardRowPill(size), radius, radius);
-	});
-}
-
-// A settings button in a card.
-class CardButton final : public Ui::SettingsButton {
-public:
-	using SettingsButton::SettingsButton;
-
-protected:
-	void paintEvent(QPaintEvent *e) override;
-	QImage prepareRippleMask() const override;
-
-};
-
-void CardButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
-	const auto over = (isOver() || isDown()) && !isDisabled();
-	if (over) {
-		PaintCardRowOver(p, size());
-	}
-	paintRipple(p, 0, 0);
-	paintText(p, over, width());
-}
-
-QImage CardButton::prepareRippleMask() const {
-	return CardRowRippleMask(size());
+// A button in one of the cards, highlighted as a pill inside it.
+[[nodiscard]] object_ptr<Ui::PillButton> CardButton(
+		not_null<QWidget*> parent,
+		const QString &text,
+		const style::SettingsButton &st) {
+	return object_ptr<Ui::PillButton>(
+		parent,
+		rpl::single(text),
+		st,
+		st::infoCardRowMargin,
+		st::infoCardRowRadius);
 }
 
 // A value with what it is under it, like "+1 555 0100" over "Mobile".
@@ -379,13 +348,21 @@ int LabeledRow::resizeGetHeight(int newWidth) {
 void LabeledRow::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	if (isOver() || isDown()) {
-		PaintCardRowOver(p, size());
+		Ui::PaintPill(
+			p,
+			rect(),
+			st::infoCardRowMargin,
+			st::infoCardRowRadius,
+			st::windowBgOver);
 	}
 	paintRipple(p, 0, 0);
 }
 
 QImage LabeledRow::prepareRippleMask() const {
-	return CardRowRippleMask(size());
+	return Ui::PillRippleMask(
+		size(),
+		st::infoCardRowMargin,
+		st::infoCardRowRadius);
 }
 
 // The members of a group, each opening their profile.
@@ -726,19 +703,17 @@ void ProfileWidget::addMedia() {
 		if (!count) {
 			continue;
 		}
-		const auto button = card->add(object_ptr<CardButton>(
-			card,
-			rpl::single(text),
-			st::infoMediaButton));
+		const auto button = card->add(
+			CardButton(card, text, st::infoMediaButton));
 		Ui::AddButtonIcon(button, *icon);
 		button->setClickedCallback([=, kind = kind] {
 			_mediaRequests.fire_copy(kind);
 		});
 	}
 	if (common) {
-		const auto button = card->add(object_ptr<CardButton>(
+		const auto button = card->add(CardButton(
 			card,
-			rpl::single((common == 1)
+			((common == 1)
 				? u"1 group in common"_q
 				: u"%1 groups in common"_q.arg(common)),
 			st::infoMediaButton));
@@ -794,10 +769,7 @@ void ProfileWidget::addActions() {
 			const style::icon &icon,
 			Fn<void()> callback,
 			const style::SettingsButton &st = st::infoAttentionButton) {
-		const auto button = card->add(object_ptr<CardButton>(
-			card,
-			rpl::single(text),
-			st));
+		const auto button = card->add(CardButton(card, text, st));
 		Ui::AddButtonIcon(button, icon);
 		button->setClickedCallback(std::move(callback));
 		return button;

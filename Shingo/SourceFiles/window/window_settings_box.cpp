@@ -10,6 +10,7 @@
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
 #include "ui/widgets/box_content_divider.h"
@@ -152,7 +153,7 @@ not_null<Ui::SettingsButton*> AddToggle(
 		bool value,
 		Fn<void(bool)> save) {
 	const auto button = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(text),
 			st::settingsToggle),
@@ -277,7 +278,7 @@ void NotificationsPage(
 	const auto cooldownTime = box->addRow(
 		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 			box,
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<Ui::PillButton>(
 				box,
 				rpl::single(u"Cooldown time"_q),
 				st::settingsToggle)),
@@ -326,7 +327,7 @@ void ChatPage(
 		Core::AutoDownloadDictionariesSetting(),
 		Spelling::SetAutoDownload);
 	const auto manage = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(u"Manage dictionaries"_q),
 			st::settingsToggle),
@@ -366,7 +367,7 @@ void AppearancePage(
 
 	AddSection(box, u"Night mode"_q);
 	const auto system = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(u"Match the system's dark mode"_q),
 			st::settingsToggle),
@@ -380,7 +381,7 @@ void AppearancePage(
 	const auto night = box->addRow(
 		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 			box,
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<Ui::PillButton>(
 				box,
 				rpl::single(u"Night mode"_q),
 				st::settingsToggle)),
@@ -393,7 +394,7 @@ void AppearancePage(
 
 	AddSection(box, u"Chat color"_q);
 	const auto color = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(u"Default chat color"_q),
 			st::settingsToggle),
@@ -435,7 +436,7 @@ void AppearancePage(
 		showBox(Box(RestartBox));
 	};
 	const auto screen = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(u"Match the screen"_q),
 			st::settingsToggle),
@@ -482,7 +483,7 @@ void CallsPage(
 		};
 		const auto device = [&](Kind kind) {
 			const auto button = box->addRow(
-				object_ptr<Ui::SettingsButton>(
+				object_ptr<Ui::PillButton>(
 					box,
 					rpl::single(kind.title),
 					st::settingsToggle),
@@ -585,7 +586,7 @@ void SettingsBox(
 			const style::icon &icon,
 			Fn<void()> open) {
 		const auto button = box->addRow(
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<Ui::PillButton>(
 				box,
 				rpl::single(text),
 				st::settingsCategoryButton),
@@ -624,7 +625,7 @@ void SettingsBox(
 			style::margins());
 		box->addSkip(st::settingsCategoriesSkip);
 		const auto device = box->addRow(
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<Ui::PillButton>(
 				box,
 				rpl::single(u"Device name"_q),
 				st::settingsToggle),

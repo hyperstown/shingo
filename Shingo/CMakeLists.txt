@@ -163,6 +163,8 @@ PRIVATE
     ui/timer_menu.h
     ui/userpic.cpp
     ui/userpic.h
+    ui/pill_button.cpp
+    ui/pill_button.h
     ui/widgets/continuous_sliders.cpp
     ui/widgets/continuous_sliders.h
     ui/widgets/discrete_sliders.cpp

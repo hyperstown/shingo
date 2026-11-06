@@ -6,6 +6,7 @@
 #include "base/call_delayed.h"
 #include "ui/button_icon.h"
 #include "ui/layers/generic_box.h"
+#include "ui/pill_button.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/shadow.h"
@@ -49,7 +50,7 @@ not_null<Ui::SettingsButton*> MainMenu::addButton(
 		const QString &text,
 		const style::icon &icon,
 		Fn<void()> callback) {
-	const auto button = _menu->add(object_ptr<Ui::SettingsButton>(
+	const auto button = _menu->add(object_ptr<Ui::PillButton>(
 		_menu,
 		rpl::single(text),
 		st::mainMenuButton));

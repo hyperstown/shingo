@@ -10,6 +10,7 @@
 #include "history/history_forward_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/qt_object_factory.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
@@ -288,7 +289,7 @@ void CallLinkBox(
 
 	if (admin) {
 		const auto approve = box->addRow(
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<Ui::PillButton>(
 				box,
 				rpl::single(u"Approve new members"_q),
 				st::callLinkSettingsToggle),

@@ -10,6 +10,7 @@
 #include "ui/format.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
 #include "ui/widgets/box_content_divider.h"
@@ -363,7 +364,7 @@ void CallsBox(
 			created));
 	};
 	const auto create = box->addRow(
-		object_ptr<Ui::SettingsButton>(
+		object_ptr<Ui::PillButton>(
 			box,
 			rpl::single(u"Create Call Link"_q),
 			st::callLinkCreateButton),

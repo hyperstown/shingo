@@ -51,6 +51,9 @@ settingsSectionTitle: FlatLabel(defaultFlatLabel) {
 	}
 }
 settingsSectionTitlePadding: margins(22px, 16px, 22px, 6px);
+// Menus' and settings' rows highlight as pills inset from their sides.
+pillButtonMargin: margins(8px, 2px, 8px, 2px);
+pillButtonRadius: 10px;
 settingsToggle: SettingsButton(defaultSettingsButton) {
 	padding: margins(22px, 10px, 22px, 8px);
 }

@@ -7,6 +7,7 @@
 #include "spellcheck/spellcheck_utils.h"
 #include "ui/effects/animation_value.h"
 #include "ui/layers/generic_box.h"
+#include "ui/pill_button.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -48,7 +49,7 @@ not_null<Ui::SettingsButton*> AddRow(
 	const auto wrap = content->add(
 		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 			content,
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<Ui::PillButton>(
 				content,
 				rpl::single(name),
 				st::dictionariesButton)));

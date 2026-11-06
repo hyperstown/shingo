@@ -4,6 +4,7 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/userpic.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
@@ -60,15 +61,12 @@ void PeerList::paintEvent(QPaintEvent *e) {
 		const auto self = _session->isSelf(row.id);
 		if (i == _selected && !self) {
 			// A pill inside the chat info's card, like its other rows.
-			const auto radius = st::infoCardRowRadius;
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(st::windowBgOver);
-			p.drawRoundedRect(
-				QRect(0, top, width(), height).marginsRemoved(
-					st::infoCardRowMargin),
-				radius,
-				radius);
+			Ui::PaintPill(
+				p,
+				QRect(0, top, width(), height),
+				st::infoCardRowMargin,
+				st::infoCardRowRadius,
+				st::windowBgOver);
 		}
 		const auto name = self
 			? u"You"_q
