@@ -165,8 +165,9 @@ Early. Implemented so far:
   Classic, Day, Tinted and Night. Picking one switches night mode to its
   side. Night mode follows the desktop's dark mode as it changes unless
   you turn that off; there's also the default chat color for chats
-  without their own, and Telegram's zoom level (interface scale, applied
-  after a restart)
+  without their own, Blur behind messages, which frosts a chat's
+  wallpaper behind the messages and notices that let it through, and
+  Telegram's zoom level (interface scale, applied after a restart)
 
 Not yet: playing video and voice messages (they open in another app),
 animated GIFs, photo albums laid out as a grid, mentioning people from the

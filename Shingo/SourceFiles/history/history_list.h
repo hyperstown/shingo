@@ -34,6 +34,13 @@ public:
 		std::optional<Window::Theme::BubbleColors> colors);
 	// Dates and notices over a wallpaper of the chat's own.
 	void setServiceBg(std::optional<QColor> color);
+	// The chat's wallpaper blurred, for bubbles and notices to frost it
+	// where their color lets it through: it covers `owner`, a pixel of it
+	// `scale` logical pixels. Null for none.
+	void setBlurredBackground(
+		QImage image,
+		QWidget *owner,
+		float64 scale);
 
 	// Fired with the added height when older messages were inserted above,
 	// so the scroll can keep the visible messages in place.
@@ -170,6 +177,15 @@ private:
 	void paintElement(Painter &p, const Element &element) const;
 	void paintBubble(QPainter &p, const Element &element) const;
 	void paintQuote(QPainter &p, const Element &element) const;
+	void paintFrost(
+		QPainter &p,
+		const QPainterPath &path,
+		const QColor &color) const;
+	void paintFrost(
+		QPainter &p,
+		const style::icon &icon,
+		QPoint position,
+		const QColor &color) const;
 	void paintPreview(Painter &p, const Element &element) const;
 	void paintPreviewPhoto(
 		QPainter &p,
@@ -223,6 +239,9 @@ private:
 	int _visibleBottom = 0;
 	std::optional<BubbleColors> _bubbleColors;
 	std::optional<QColor> _serviceBg;
+	QImage _blurred;
+	QPointer<QWidget> _blurOwner;
+	float64 _blurScale = 1.;
 	style::owned_color _linkColor = style::owned_color(QColor());
 	style::TextPalette _themedPalette;
 

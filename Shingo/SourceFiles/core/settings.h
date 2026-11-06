@@ -123,6 +123,10 @@ void SetRecentEmojiSetting(const QStringList &list);
 [[nodiscard]] QStringList EmojiVariantsSetting();
 void SetEmojiVariantsSetting(const QStringList &list);
 
+// Messages and notices frost the chat's wallpaper behind them.
+[[nodiscard]] bool BlurSetting();
+void SetBlurSetting(bool enabled);
+
 // Fetching previews of links we write from their websites, like
 // Signal's "Generate link previews". Received previews always show.
 [[nodiscard]] bool LinkPreviewsSetting();

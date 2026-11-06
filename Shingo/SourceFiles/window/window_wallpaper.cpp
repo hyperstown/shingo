@@ -33,6 +33,11 @@ constexpr auto kImageMaxSide = 2560;
 constexpr auto kImageQuality = 90;
 // The chat and the thumbnails of the box want a pattern each.
 constexpr auto kPatternCacheSize = 4;
+
+// Frosted glass blurs a quarter size copy, which spreads it further for
+// the same work.
+constexpr auto kBlurDownscale = 4;
+constexpr auto kBlurRadius = 10;
 // Previews show the pattern a bit bigger than a chat does, like
 // Telegram's previews of themes: a preview pixel per this many of the
 // pattern's.
@@ -358,6 +363,35 @@ std::optional<Wallpaper> ImportWallpaper(const QString &path) {
 
 QImage PrepareWallpaper(const Wallpaper &wallpaper, QSize size) {
 	return Prepare(wallpaper, size, false);
+}
+
+QImage BlurWallpaper(const QImage &wallpaper) {
+	if (wallpaper.isNull()) {
+		return QImage();
+	}
+	auto small = wallpaper.scaled(
+		std::max(wallpaper.width() / kBlurDownscale, 1),
+		std::max(wallpaper.height() / kBlurDownscale, 1),
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation);
+	small.setDevicePixelRatio(1.);
+	return Images::BlurLargeImage(std::move(small), kBlurRadius);
+}
+
+void PaintFrost(
+		QPainter &p,
+		const QPainterPath &path,
+		const QImage &blurred,
+		QPointF offset,
+		float64 scale) {
+	auto brush = QBrush(blurred);
+	brush.setTransform(QTransform()
+		.translate(-offset.x(), -offset.y())
+		.scale(scale, scale));
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(brush);
+	p.drawPath(path);
 }
 
 QImage PrepareWallpaperPreview(const Wallpaper &wallpaper, QSize size) {

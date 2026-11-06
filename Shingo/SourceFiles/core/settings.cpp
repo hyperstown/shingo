@@ -271,6 +271,14 @@ void SetExportPathSetting(const QString &path) {
 	Changes().fire({});
 }
 
+bool BlurSetting() {
+	return Get(u"theme/blur"_q, false);
+}
+
+void SetBlurSetting(bool enabled) {
+	Set(u"theme/blur"_q, enabled);
+}
+
 bool LinkPreviewsSetting() {
 	return Get(u"chat/link_previews"_q, true);
 }

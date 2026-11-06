@@ -417,6 +417,17 @@ void AppearancePage(
 		u"Chats without a color of their own have this one. The "
 			"wallpaper is in each chat's menu."_q);
 
+	AddSection(box, u"Effects"_q);
+	AddToggle(
+		box,
+		u"Blur behind messages"_q,
+		Core::BlurSetting(),
+		Core::SetBlurSetting);
+	AddAbout(
+		box,
+		u"Messages and notices that let a chat's wallpaper through "
+			"blur it, like frosted glass."_q);
+
 	// Signal's zoom level is Telegram's interface scale.
 	AddSection(box, u"Zoom level"_q);
 	const auto offerRestart = [=](int scale) {

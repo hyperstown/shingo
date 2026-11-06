@@ -235,6 +235,15 @@ Widget::Widget(
 	}) | rpl::on_next([=] {
 		refreshTheme();
 	}, lifetime());
+	_blur = Core::BlurSetting();
+	Core::SettingsChanges(
+	) | rpl::filter([=] {
+		return (_blur != Core::BlurSetting());
+	}) | rpl::on_next([=] {
+		_blur = Core::BlurSetting();
+		refreshBlur();
+		update();
+	}, lifetime());
 
 	setupTopBar();
 	setupComposer();
@@ -1380,6 +1389,7 @@ void Widget::createList() {
 		_list->setVisibleTopBottom(top, top + _scroll->height());
 	}, _list->lifetime());
 	refreshTheme();
+	applyBlur();
 }
 
 void Widget::updateTitle() {
@@ -1613,7 +1623,28 @@ void Widget::refreshBackground() {
 	_backgroundTimer.cancel();
 	if (width() > 0 && height() > 0) {
 		_background = Window::Theme::PrepareWallpaper(_wallpaper, size());
+		refreshBlur();
 		update();
+	}
+}
+
+// The theme's own backdrop is smooth already, nothing to blur.
+void Widget::refreshBlur() {
+	using Type = Window::Theme::Wallpaper::Type;
+	const auto backdrop = (_wallpaper.type == Type::Default)
+		&& Window::Theme::HasBackdrop();
+	_blurred = (_blur && !backdrop)
+		? Window::Theme::BlurWallpaper(_background)
+		: QImage();
+	applyBlur();
+}
+
+void Widget::applyBlur() {
+	if (_list) {
+		const auto scale = _blurred.isNull()
+			? 1.
+			: (width() / float64(_blurred.width()));
+		_list->setBlurredBackground(_blurred, this, scale);
 	}
 }
 
@@ -1630,6 +1661,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 	}
 	if (_background.isNull() && width() > 0 && height() > 0) {
 		_background = Window::Theme::PrepareWallpaper(_wallpaper, size());
+		refreshBlur();
 	}
 	if (_background.size() == size() * _background.devicePixelRatio()) {
 		p.drawImage(0, 0, _background);
@@ -1653,11 +1685,21 @@ void Widget::paintEmpty(QPainter &p) {
 		textWidth + padding.left() + padding.right(),
 		font->height + padding.top() + padding.bottom());
 	{
-		auto hq = PainterHighQualityEnabler(p);
 		const auto radius = std::min(st::msgServiceRadius, pill.height() / 2);
+		auto shape = QPainterPath();
+		shape.addRoundedRect(pill, radius, radius);
+		if (!_blurred.isNull() && st::msgServiceBg->c.alpha() < 255) {
+			Window::Theme::PaintFrost(
+				p,
+				shape,
+				_blurred,
+				QPointF(),
+				width() / float64(_blurred.width()));
+		}
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::msgServiceBg);
-		p.drawRoundedRect(pill, radius, radius);
+		p.drawPath(shape);
 	}
 	p.setFont(font);
 	p.setPen(st::msgServiceFg);

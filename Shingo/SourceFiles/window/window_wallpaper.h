@@ -1,6 +1,9 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
+class QPainter;
+class QPainterPath;
+
 namespace Window::Theme {
 
 // A chat's wallpaper: the theme's own, Telegram's pattern over a
@@ -48,6 +51,18 @@ void NotifyChatWallpaperChanged(const QString &conversationId);
 // own background, which the palette is made for.
 [[nodiscard]] std::optional<QColor> WallpaperServiceBg(
 	const Wallpaper &wallpaper);
+
+// A wallpaper as drawn, blurred and smaller, for frosted glass over it.
+[[nodiscard]] QImage BlurWallpaper(const QImage &wallpaper);
+// Fills `path` with the part of `blurred` under it, which covers what's
+// at `offset` from the painter's origin, a pixel of it `scale` logical
+// pixels.
+void PaintFrost(
+	QPainter &p,
+	const QPainterPath &path,
+	const QImage &blurred,
+	QPointF offset,
+	float64 scale);
 
 // The same for a small preview: the pattern as big as in a chat,
 // cropped, like Telegram's previews of themes.

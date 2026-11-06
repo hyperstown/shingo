@@ -126,6 +126,9 @@ private:
 	void markRead();
 	void markReadIfActive();
 	void refreshBackground();
+	// The wallpaper blurred for frosted bubbles, when that's on.
+	void refreshBlur();
+	void applyBlur();
 	void paintEmpty(QPainter &p);
 	[[nodiscard]] int composerHeight() const;
 	[[nodiscard]] Data::FormattedText composedText() const;
@@ -190,6 +193,8 @@ private:
 	std::optional<QString> _themePreview;
 	Window::Theme::Wallpaper _wallpaper;
 	QImage _background; // The wallpaper as big as it was last drawn.
+	QImage _blurred;
+	bool _blur = false;
 	base::Timer _backgroundTimer;
 
 };

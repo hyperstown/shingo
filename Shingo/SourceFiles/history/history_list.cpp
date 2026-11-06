@@ -919,6 +919,62 @@ void ListWidget::setServiceBg(std::optional<QColor> color) {
 	}
 }
 
+void ListWidget::setBlurredBackground(
+		QImage image,
+		QWidget *owner,
+		float64 scale) {
+	_blurred = std::move(image);
+	_blurOwner = owner;
+	_blurScale = scale;
+	update();
+}
+
+void ListWidget::paintFrost(
+		QPainter &p,
+		const QPainterPath &path,
+		const QColor &color) const {
+	if (_blurred.isNull() || !_blurOwner || color.alpha() == 255) {
+		return;
+	}
+	Window::Theme::PaintFrost(
+		p,
+		path,
+		_blurred,
+		mapTo(_blurOwner, QPoint()),
+		_blurScale);
+}
+
+// The tail is an icon: the frost goes through its shape.
+void ListWidget::paintFrost(
+		QPainter &p,
+		const style::icon &icon,
+		QPoint position,
+		const QColor &color) const {
+	if (_blurred.isNull() || !_blurOwner || color.alpha() == 255) {
+		return;
+	}
+	const auto ratio = style::DevicePixelRatio();
+	auto image = QImage(
+		icon.size() * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(ratio);
+	image.fill(Qt::transparent);
+	{
+		auto q = QPainter(&image);
+		auto shape = QPainterPath();
+		shape.addRect(QRectF(QPointF(), QSizeF(icon.size())));
+		Window::Theme::PaintFrost(
+			q,
+			shape,
+			_blurred,
+			mapTo(_blurOwner, position),
+			_blurScale);
+		q.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		icon.paint(q, 0, 0, icon.width());
+	}
+	p.drawImage(position, image);
+}
+
 QColor ListWidget::outColor(
 		const style::color &fallback,
 		QColor BubbleColors::*field) const {
@@ -1359,11 +1415,15 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 		textWidth + padding.left() + padding.right(),
 		padding.top() + font->height + padding.bottom());
 	{
-		auto hq = PainterHighQualityEnabler(p);
 		const auto radius = std::min(st::msgServiceRadius, pill.height() / 2);
+		const auto color = _serviceBg.value_or(st::msgServiceBg->c);
+		auto shape = QPainterPath();
+		shape.addRoundedRect(pill, radius, radius);
+		paintFrost(p, shape, color);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(_serviceBg.value_or(st::msgServiceBg->c));
-		p.drawRoundedRect(pill, radius, radius);
+		p.setBrush(color);
+		p.drawPath(shape);
 	}
 	p.setFont(font);
 	p.setPen(st::msgServiceFg);
@@ -1376,13 +1436,17 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 void ListWidget::paintService(Painter &p, const Element &element) const {
 	const auto pill = element.bubble;
 	{
-		auto hq = PainterHighQualityEnabler(p);
 		const auto radius = std::min(
 			st::msgServiceRadius,
 			st::msgServiceFont->height / 2 + st::msgServicePadding.top());
+		const auto color = _serviceBg.value_or(st::msgServiceBg->c);
+		auto shape = QPainterPath();
+		shape.addRoundedRect(pill, radius, radius);
+		paintFrost(p, shape, color);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(_serviceBg.value_or(st::msgServiceBg->c));
-		p.drawRoundedRect(pill, radius, radius);
+		p.setBrush(color);
+		p.drawPath(shape);
 	}
 	const auto &padding = st::msgServicePadding;
 	p.setPen(st::msgServiceFg);
@@ -1440,7 +1504,13 @@ void ListWidget::paintBubble(QPainter &p, const Element &element) const {
 			gradient.setColorAt(1., _bubbleColors->bottom);
 			p.setBrush(gradient);
 		} else {
-			p.setBrush(outgoing ? st::msgOutBg : st::msgInBg);
+			const auto &color = outgoing ? st::msgOutBg : st::msgInBg;
+			paintFrost(p, path, color->c);
+			if (tail) {
+				paintFrost(p, tailIcon, QPoint(tailLeft, tailTop), color->c);
+			}
+			p.setPen(Qt::NoPen);
+			p.setBrush(color);
 		}
 		p.drawPath(path);
 	}
