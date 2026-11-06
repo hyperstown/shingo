@@ -289,6 +289,51 @@ void Cover::paintEvent(QPaintEvent *e) {
 	}
 }
 
+// A card's row highlights as a pill inside the card.
+[[nodiscard]] QRect CardRowPill(QSize size) {
+	return QRect(QPoint(), size).marginsRemoved(st::infoCardRowMargin);
+}
+
+void PaintCardRowOver(QPainter &p, QSize size) {
+	const auto radius = st::infoCardRowRadius;
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::windowBgOver);
+	p.drawRoundedRect(CardRowPill(size), radius, radius);
+}
+
+[[nodiscard]] QImage CardRowRippleMask(QSize size) {
+	return Ui::RippleAnimation::MaskByDrawer(size, false, [&](QPainter &p) {
+		const auto radius = st::infoCardRowRadius;
+		p.drawRoundedRect(CardRowPill(size), radius, radius);
+	});
+}
+
+// A settings button in a card.
+class CardButton final : public Ui::SettingsButton {
+public:
+	using SettingsButton::SettingsButton;
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	QImage prepareRippleMask() const override;
+
+};
+
+void CardButton::paintEvent(QPaintEvent *e) {
+	auto p = Painter(this);
+	const auto over = (isOver() || isDown()) && !isDisabled();
+	if (over) {
+		PaintCardRowOver(p, size());
+	}
+	paintRipple(p, 0, 0);
+	paintText(p, over, width());
+}
+
+QImage CardButton::prepareRippleMask() const {
+	return CardRowRippleMask(size());
+}
+
 // A value with what it is under it, like "+1 555 0100" over "Mobile".
 class LabeledRow final : public Ui::RippleButton {
 public:
@@ -297,6 +342,7 @@ public:
 protected:
 	int resizeGetHeight(int newWidth) override;
 	void paintEvent(QPaintEvent *e) override;
+	QImage prepareRippleMask() const override;
 
 private:
 	not_null<Ui::FlatLabel*> _text;
@@ -333,9 +379,13 @@ int LabeledRow::resizeGetHeight(int newWidth) {
 void LabeledRow::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	if (isOver() || isDown()) {
-		p.fillRect(e->rect(), st::windowBgOver);
+		PaintCardRowOver(p, size());
 	}
 	paintRipple(p, 0, 0);
+}
+
+QImage LabeledRow::prepareRippleMask() const {
+	return CardRowRippleMask(size());
 }
 
 // The members of a group, each opening their profile.
@@ -676,7 +726,7 @@ void ProfileWidget::addMedia() {
 		if (!count) {
 			continue;
 		}
-		const auto button = card->add(object_ptr<Ui::SettingsButton>(
+		const auto button = card->add(object_ptr<CardButton>(
 			card,
 			rpl::single(text),
 			st::infoMediaButton));
@@ -686,7 +736,7 @@ void ProfileWidget::addMedia() {
 		});
 	}
 	if (common) {
-		const auto button = card->add(object_ptr<Ui::SettingsButton>(
+		const auto button = card->add(object_ptr<CardButton>(
 			card,
 			rpl::single((common == 1)
 				? u"1 group in common"_q
@@ -744,7 +794,7 @@ void ProfileWidget::addActions() {
 			const style::icon &icon,
 			Fn<void()> callback,
 			const style::SettingsButton &st = st::infoAttentionButton) {
-		const auto button = card->add(object_ptr<Ui::SettingsButton>(
+		const auto button = card->add(object_ptr<CardButton>(
 			card,
 			rpl::single(text),
 			st));

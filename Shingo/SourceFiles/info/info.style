@@ -75,8 +75,11 @@ infoActionNickname: icon {{ "profile/nickname-28x28", windowBoldFg }};
 infoSectionSkip: 8px;
 // Sections are round cards on the panel, where Telegram has dividers.
 infoCardMargin: margins(12px, 0px, 12px, 12px);
-infoCardPadding: 8px;
+infoCardPadding: 6px;
 infoCardRadius: 12px;
+// Rows in them highlight as pills inside the card.
+infoCardRowMargin: margins(6px, 0px, 6px, 0px);
+infoCardRowRadius: 8px;
 infoLabeledPadding: margins(23px, 9px, 20px, 7px);
 infoLabeledText: FlatLabel(defaultFlatLabel) {
 	minWidth: 100px;

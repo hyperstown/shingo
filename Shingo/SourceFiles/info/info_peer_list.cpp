@@ -59,7 +59,16 @@ void PeerList::paintEvent(QPaintEvent *e) {
 		const auto top = i * height;
 		const auto self = _session->isSelf(row.id);
 		if (i == _selected && !self) {
-			p.fillRect(0, top, width(), height, st::windowBgOver);
+			// A pill inside the chat info's card, like its other rows.
+			const auto radius = st::infoCardRowRadius;
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(st::windowBgOver);
+			p.drawRoundedRect(
+				QRect(0, top, width(), height).marginsRemoved(
+					st::infoCardRowMargin),
+				radius,
+				radius);
 		}
 		const auto name = self
 			? u"You"_q
