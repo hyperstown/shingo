@@ -31,6 +31,7 @@ mod protocol_store;
 mod provisioning;
 mod receiver;
 mod safety;
+mod sealed_sender;
 mod storage;
 mod store;
 mod text;
@@ -664,7 +665,7 @@ pub(crate) struct Wanted {
 struct Shared {
     runtime: tokio::runtime::Handle,
     queue: EventQueue,
-    network: Network,
+    network: Arc<Network>,
     store: Arc<Store>,
     account: Mutex<Option<Account>>,
     chat: tokio::sync::RwLock<Option<Arc<AuthenticatedChatConnection>>>,
@@ -3520,6 +3521,7 @@ impl Shared {
             self.store.clone(),
             aci_store.clone(),
             &account,
+            self.network.clone(),
         )));
         let receiver = Arc::new(Receiver::new(
             self.store.clone(),
@@ -3591,7 +3593,7 @@ impl Core {
 
         let network = {
             let _entered = runtime.enter();
-            Network::new()
+            Arc::new(Network::new())
         };
         let shared = Arc::new(Shared {
             runtime: runtime.handle().clone(),

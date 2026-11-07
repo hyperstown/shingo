@@ -5,9 +5,6 @@ are done.
 
 ## Blockers
 
-- **Sealed sender for the messages we send.** Shingo receives sealed
-  messages but sends unsealed ones, so Signal's server learns who writes
-  to whom (`core/crates/shingo-core/src/outgoing.rs`).
 - **Encryption at rest.** The database and attachments are stored in the
   clear; Signal Desktop encrypts its database with a key kept in the
   system keychain.
@@ -44,7 +41,9 @@ people, in stages:
   that says what arrived and points to the phone. Group admins'
   deletes and pinned messages are left out.
 - Sender keys for messages to groups (they go to each member one by one,
-  which is slow in big groups).
+  which is slow in big groups), and group send endorsements, so members
+  whose profile key we don't have get sealed messages too instead of
+  unsealed ones.
 - Photo albums laid out as a grid, edit history, thumbnails in the
   replies we send, animated GIFs, a group's avatar when creating it.
 

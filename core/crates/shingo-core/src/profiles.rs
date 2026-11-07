@@ -15,6 +15,8 @@ use libsignal_net::chat::Request;
 use serde::{Deserialize, Serialize};
 use signal_crypto::{Aes256GcmDecryption, Aes256GcmEncryption};
 
+use crate::sealed_sender::SealedSender;
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_AVATAR_SIZE: usize = 10 * 1024 * 1024;
 const NONCE_LEN: usize = Aes256GcmDecryption::NONCE_SIZE;
@@ -126,6 +128,10 @@ struct ProfileResponse {
     phone_number_sharing: Option<String>,
     #[serde(default)]
     badges: Vec<BadgeResponse>,
+    /// Proves which access key sealed messages to them take.
+    unidentified_access: Option<String>,
+    #[serde(default)]
+    unrestricted_unidentified_access: bool,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +155,8 @@ pub struct Profile {
     pub payment_address: Option<String>,
     pub phone_number_sharing: Option<String>,
     pub visible_badges: Vec<String>,
+    /// Whether they take sealed messages; unknown without a profile.
+    pub sealed_sender: Option<SealedSender>,
 }
 
 pub async fn fetch(
@@ -182,7 +190,16 @@ pub async fn fetch(
         .name
         .as_deref()
         .and_then(|name| decrypt_name_parts(name, profile_key));
+    let verifier = profile
+        .unidentified_access
+        .as_deref()
+        .and_then(|verifier| BASE64.decode(verifier).ok());
     Ok(Profile {
+        sealed_sender: Some(SealedSender::from_profile(
+            verifier.as_deref(),
+            profile.unrestricted_unidentified_access,
+            profile_key,
+        )),
         name: profile
             .name
             .as_deref()

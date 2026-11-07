@@ -8,6 +8,7 @@ use crate::groups::{GroupChange, GroupState, describe_change};
 use crate::link_previews::{self, LinkPreview, NewLinkPreview};
 use crate::long_text;
 use crate::safety::VerifiedState;
+use crate::sealed_sender::SealedSender;
 use crate::call_history::CallItem;
 use crate::text::BodyRange;
 use crate::store::{Result, Store};
@@ -950,7 +951,8 @@ impl Store {
         self.connection().execute(
             "UPDATE conversations
              SET profile_name = ?2, about = ?3, about_emoji = ?4,
-                profile_fetched_key = ?5, profile_fetched_at = ?6
+                profile_fetched_key = ?5, profile_fetched_at = ?6,
+                sealed_sender = COALESCE(?7, sealed_sender)
              WHERE id = ?1",
             params![
                 id,
@@ -958,8 +960,31 @@ impl Store {
                 profile.about,
                 profile.about_emoji,
                 fetched_with,
-                fetched_at as i64
+                fetched_at as i64,
+                profile.sealed_sender.map(SealedSender::column),
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether someone takes sealed messages, and their profile key for
+    /// the access key.
+    pub fn sealed_sender(&self, id: &str) -> Result<(SealedSender, Option<Vec<u8>>)> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT sealed_sender, profile_key FROM conversations WHERE id = ?1",
+                [id],
+                |row| Ok((SealedSender::from_column(row.get(0)?), row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_sealed_sender(&self, id: &str, state: SealedSender) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET sealed_sender = ?2 WHERE id = ?1",
+            params![id, state.column()],
         )?;
         Ok(())
     }

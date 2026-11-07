@@ -295,6 +295,9 @@ const MIGRATIONS: &[&str] = &[
     // 25: messages with something Shingo can't show yet, like a poll; the
     // body says what came.
     "ALTER TABLE messages ADD COLUMN unsupported INTEGER NOT NULL DEFAULT 0;",
+    // 26: whether someone takes sealed messages, from their profile
+    // (sealed_sender::SealedSender).
+    "ALTER TABLE conversations ADD COLUMN sealed_sender INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

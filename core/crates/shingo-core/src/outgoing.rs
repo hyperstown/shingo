@@ -15,20 +15,26 @@ use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatC
 use libsignal_core::{Aci, DeviceId, ServiceId};
 use libsignal_net::chat::Request;
 use libsignal_net_chat::api::RequestError;
+use libsignal_bridge_types::net::chat::UnauthenticatedChatConnection;
+use libsignal_net_chat::api::UserBasedAuthorization;
 use libsignal_net_chat::api::messages::{
-    AuthenticatedChatApi as _, MismatchedDeviceError, SingleOutboundUnsealedMessage,
-    UnsealedSendFailure,
+    AuthenticatedChatApi as _, MismatchedDeviceError, SealedSendFailure,
+    SingleOutboundSealedSenderMessage, SingleOutboundUnsealedMessage,
+    UnauthenticatedChatApi as _, UnsealedSendFailure, UserBasedSendAuthorization,
 };
 use libsignal_protocol::{
-    CiphertextMessage, IdentityKey, KyberPreKeyId, PreKeyBundle, PreKeyId, ProtocolAddress,
-    PublicKey, SessionStore as _, SignedPreKeyId, Timestamp, kem, message_encrypt,
-    process_prekey_bundle,
+    CiphertextMessage, ContentHint, IdentityKey, KyberPreKeyId, PreKeyBundle, PreKeyId,
+    ProtocolAddress, PublicKey, SenderCertificate, SessionStore as _, SignedPreKeyId, Timestamp,
+    UnidentifiedSenderMessageContent, kem, message_encrypt, process_prekey_bundle,
+    sealed_sender_encrypt_from_usmc,
 };
 use prost::Message as _;
 use rand::Rng as _;
 use serde::Deserialize;
 
 use crate::account::Account;
+use crate::net::Network;
+use crate::sealed_sender::SealedSender;
 use crate::disappearing::Timer;
 use crate::link_previews::NewLinkPreview;
 use crate::text::BodyRange;
@@ -159,6 +165,10 @@ pub struct Outgoing {
     aci: Aci,
     device_id: DeviceId,
     profile_key: Vec<u8>,
+    network: Arc<Network>,
+    /// What sealed messages go over, made when first needed and again
+    /// when it went.
+    unauthenticated: tokio::sync::Mutex<Option<Arc<UnauthenticatedChatConnection>>>,
 }
 
 pub enum Outbound {
@@ -182,19 +192,44 @@ pub enum Destination {
 /// What to send to one account's devices.
 enum Payload<'a> {
     Message(&'a [u8]),
+    /// A message in the group with this id.
+    Group(&'a [u8], &'a [u8]),
     SyncToOurDevices(&'a [u8]),
     /// Dropped by the server for devices that aren't connected.
     Online(&'a [u8]),
 }
 
+/// Why a sealed message didn't go.
+enum SealedFailure {
+    /// The server turned the access key down.
+    Unauthorized,
+    Mismatch(MismatchedDeviceError),
+    /// The connection went; the next try makes a new one.
+    Disconnected,
+    Other(SendError),
+}
+
+impl From<SendError> for SealedFailure {
+    fn from(error: SendError) -> Self {
+        Self::Other(error)
+    }
+}
+
 impl Outgoing {
-    pub fn new(store: Arc<Store>, protocol: ProtocolStore, account: &Account) -> Self {
+    pub fn new(
+        store: Arc<Store>,
+        protocol: ProtocolStore,
+        account: &Account,
+        network: Arc<Network>,
+    ) -> Self {
         Self {
             store,
             protocol,
             aci: Aci::parse_from_service_id_string(&account.aci).expect("stored ACI is valid"),
             device_id: DeviceId::try_from(account.device_id).expect("valid device id"),
             profile_key: account.profile_key.clone(),
+            network,
+            unauthenticated: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -286,13 +321,20 @@ impl Outgoing {
             ..Default::default()
         };
         let padded = pad(&content);
+        let group_id = match destination {
+            Destination::Group { master_key, .. } => crate::groups::secret_params(master_key)
+                .map(|secret| secret.get_group_identifier().to_vec()),
+            Destination::Direct(_) => None,
+        };
         let results: Vec<(ServiceId, Result<()>)> = futures::stream::iter(recipients)
             .map(|recipient| {
                 let padded = &padded;
+                let payload = match &group_id {
+                    Some(group_id) => Payload::Group(padded, group_id),
+                    None => Payload::Message(padded),
+                };
                 async move {
-                    let result = self
-                        .send_to(chat, recipient, timestamp, Payload::Message(padded), true)
-                        .await;
+                    let result = self.send_to(chat, recipient, timestamp, payload, true).await;
                     (recipient, result)
                 }
             })
@@ -818,10 +860,24 @@ impl Outgoing {
         payload: Payload<'_>,
         urgent: bool,
     ) -> Result<()> {
-        let (plaintext, sync, online) = match payload {
-            Payload::Message(plaintext) => (plaintext, false, false),
-            Payload::SyncToOurDevices(plaintext) => (plaintext, true, false),
-            Payload::Online(plaintext) => (plaintext, false, true),
+        let (plaintext, sync, online, group_id) = match payload {
+            Payload::Message(plaintext) => (plaintext, false, false, None),
+            Payload::Group(plaintext, group_id) => (plaintext, false, false, Some(group_id)),
+            Payload::SyncToOurDevices(plaintext) => (plaintext, true, false, None),
+            Payload::Online(plaintext) => (plaintext, false, true, None),
+        };
+        // Typing doesn't matter if it fails. Shingo doesn't send messages
+        // again when asked to, so the rest aren't marked resendable.
+        let hint = if online {
+            ContentHint::Implicit
+        } else {
+            ContentHint::Default
+        };
+        // Never to our own devices, like Signal-Desktop's getSendOptions.
+        let mut sealed = if sync || destination == ServiceId::from(self.aci) {
+            None
+        } else {
+            Some(self.store.sealed_sender(&destination.service_id_string())?)
         };
         let name = destination.service_id_string();
         for _ in 0..MAX_ATTEMPTS {
@@ -852,6 +908,39 @@ impl Outgoing {
                     contents,
                 })
                 .collect();
+            let authorization = sealed
+                .as_ref()
+                .and_then(|(state, profile_key)| state.authorization(profile_key.as_deref()));
+            if let Some(authorization) = authorization {
+                let sent = self
+                    .send_sealed(
+                        chat,
+                        destination,
+                        timestamp,
+                        encrypted,
+                        authorization,
+                        (hint, group_id),
+                        online,
+                        urgent,
+                    )
+                    .await;
+                match sent {
+                    Ok(()) => return Ok(()),
+                    Err(SealedFailure::Unauthorized) => {
+                        log::info!("sealed message turned down, sending it unsealed");
+                        self.store.set_sealed_sender(&name, SealedSender::Disabled)?;
+                        sealed = None;
+                    }
+                    Err(SealedFailure::Disconnected) => {
+                        self.unauthenticated.lock().await.take();
+                    }
+                    Err(SealedFailure::Mismatch(mismatch)) => {
+                        self.handle_mismatch(chat, destination, mismatch).await?;
+                    }
+                    Err(SealedFailure::Other(error)) => return Err(error),
+                }
+                continue;
+            }
             let timestamp = Timestamp::from_epoch_millis(timestamp);
             let mismatch = if sync {
                 match chat
@@ -882,6 +971,141 @@ impl Outgoing {
             self.handle_mismatch(chat, destination, mismatch).await?;
         }
         Err(SendError::TooManyRetries)
+    }
+
+    /// Sends a message sealed, each device's encrypted message wrapped
+    /// with our sender certificate. Without a certificate it goes
+    /// unsealed, like Signal-Desktop's sendMessageProtoAndWait.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_sealed(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+        timestamp: u64,
+        encrypted: Vec<(DeviceId, u32, CiphertextMessage)>,
+        authorization: UserBasedAuthorization,
+        (hint, group_id): (ContentHint, Option<&[u8]>),
+        online: bool,
+        urgent: bool,
+    ) -> std::result::Result<(), SealedFailure> {
+        let with_number = self
+            .store
+            .item::<bool>(crate::storage::SHARE_PHONE_NUMBER_ITEM)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let certificate =
+            match crate::sealed_sender::certificate(&self.store, chat, with_number).await {
+                Ok(certificate) => certificate,
+                Err(error) => {
+                    log::warn!("no sender certificate: {error}");
+                    return Err(SealedFailure::Unauthorized);
+                }
+            };
+        let sealed = self
+            .seal(
+                &destination.service_id_string(),
+                encrypted,
+                certificate,
+                hint,
+                group_id.map(<[u8]>::to_vec),
+            )
+            .await?;
+        let connection = self.unauthenticated().await?;
+        let messages = sealed
+            .iter()
+            .map(|(device_id, registration_id, contents)| SingleOutboundSealedSenderMessage {
+                device_id: *device_id,
+                registration_id: *registration_id,
+                contents: contents.as_slice().into(),
+            })
+            .collect();
+        let sent = connection
+            .as_typed(|chat| {
+                chat.send_message(
+                    destination,
+                    Timestamp::from_epoch_millis(timestamp),
+                    messages,
+                    UserBasedSendAuthorization::User(authorization),
+                    online,
+                    urgent,
+                )
+            })
+            .await;
+        match sent {
+            Ok(()) => Ok(()),
+            Err(RequestError::Other(SealedSendFailure::Unauthorized)) => {
+                Err(SealedFailure::Unauthorized)
+            }
+            Err(RequestError::Other(SealedSendFailure::ServiceIdNotFound)) => {
+                Err(SendError::Unregistered.into())
+            }
+            Err(RequestError::Other(SealedSendFailure::MismatchedDevices(mismatch))) => {
+                Err(SealedFailure::Mismatch(mismatch))
+            }
+            Err(RequestError::Disconnected(_) | RequestError::Timeout) => {
+                Err(SealedFailure::Disconnected)
+            }
+            Err(error) => Err(SendError::Server(error.to_string()).into()),
+        }
+    }
+
+    /// Wraps each device's encrypted message with our sender certificate,
+    /// so only the device learns who it's from.
+    async fn seal(
+        &self,
+        name: &str,
+        encrypted: Vec<(DeviceId, u32, CiphertextMessage)>,
+        certificate: SenderCertificate,
+        hint: ContentHint,
+        group_id: Option<Vec<u8>>,
+    ) -> Result<Vec<(DeviceId, u32, Vec<u8>)>> {
+        let protocol = self.protocol.clone();
+        let store = self.store.clone();
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(async {
+                let mut result = Vec::with_capacity(encrypted.len());
+                for (device, registration_id, message) in encrypted {
+                    let content = UnidentifiedSenderMessageContent::new(
+                        message.message_type(),
+                        certificate.clone(),
+                        message.serialize().to_vec(),
+                        hint,
+                        group_id.clone(),
+                    )?;
+                    let address = ProtocolAddress::new(name.clone(), device);
+                    let sealed = sealed_sender_encrypt_from_usmc(
+                        &address,
+                        &content,
+                        &protocol,
+                        &mut rand::rng(),
+                    )
+                    .await?;
+                    result.push((device, registration_id, sealed));
+                }
+                Ok(result)
+            })
+        })
+        .await
+        .expect("sealing does not panic")
+    }
+
+    /// The connection sealed messages go over.
+    async fn unauthenticated(
+        &self,
+    ) -> std::result::Result<Arc<UnauthenticatedChatConnection>, SealedFailure> {
+        let mut connection = self.unauthenticated.lock().await;
+        if let Some(connection) = &*connection {
+            return Ok(connection.clone());
+        }
+        let made = self
+            .network
+            .unauthenticated()
+            .await
+            .map_err(|error| SendError::Server(error.to_string()))?;
+        Ok(connection.insert(Arc::new(made)).clone())
     }
 
     async fn handle_mismatch(
@@ -1034,9 +1258,9 @@ fn addressable(author: &str, sent_at: u64) -> proto::AddressableMessage {
 #[cfg(test)]
 mod tests {
     use libsignal_protocol::{
-        GenericSignedPreKey as _, IdentityKeyPair, InMemSignalProtocolStore,
-        KyberPreKeyStore as _, PreKeySignalMessage, SignedPreKeyStore as _,
-        message_decrypt_prekey,
+        GenericSignedPreKey as _, IdentityKeyPair, InMemSignalProtocolStore, KeyPair,
+        KyberPreKeyStore as _, PreKeySignalMessage, ServerCertificate, SignedPreKeyStore as _,
+        message_decrypt_prekey, sealed_sender_decrypt_to_usmc,
     };
 
     use base64::Engine as _;
@@ -1087,7 +1311,12 @@ mod tests {
         let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, our_identity, 1234);
         let mut account = crate::account::tests::sample(&our_identity);
         account.device_id = 2;
-        let outgoing = Outgoing::new(store.clone(), protocol.clone(), &account);
+        let outgoing = Outgoing::new(
+            store.clone(),
+            protocol.clone(),
+            &account,
+            Arc::new(Network::new()),
+        );
         let bob_address = ProtocolAddress::new(
             bob_aci.service_id_string(),
             DeviceId::try_from(3u32).unwrap(),
@@ -1139,5 +1368,52 @@ mod tests {
         .unwrap();
         let unpadded = &decrypted[..decrypted.iter().rposition(|&byte| byte == 0x80).unwrap()];
         assert_eq!(proto::Content::decode(unpadded).unwrap(), content);
+
+        // Sealed, only Bob's device learns who it's from.
+        let trust_root = KeyPair::generate(&mut rand::rng());
+        let server_key = KeyPair::generate(&mut rand::rng());
+        let server_certificate = ServerCertificate::new(
+            1,
+            server_key.public_key,
+            &trust_root.private_key,
+            &mut rand::rng(),
+        )
+        .unwrap();
+        let certificate = SenderCertificate::new(
+            account.aci.clone(),
+            None,
+            *our_identity.public_key(),
+            DeviceId::try_from(2u32).unwrap(),
+            Timestamp::from_epoch_millis(u64::MAX / 2),
+            server_certificate,
+            &server_key.private_key,
+            &mut rand::rng(),
+        )
+        .unwrap();
+        let bob_name = bob_aci.service_id_string();
+        let encrypted = runtime.block_on(outgoing.encrypt(&bob_name, &[3], &padded)).unwrap();
+        let sealed = runtime
+            .block_on(outgoing.seal(
+                &bob_name,
+                encrypted,
+                certificate,
+                ContentHint::Implicit,
+                Some(vec![9; 32]),
+            ))
+            .unwrap();
+        let usmc = futures::executor::block_on(sealed_sender_decrypt_to_usmc(
+            &sealed[0].2,
+            &bob.identity_store,
+        ))
+        .unwrap();
+        let sender = usmc.sender().unwrap();
+        assert_eq!(sender.sender_uuid().unwrap(), account.aci);
+        assert!(
+            sender
+                .validate(&trust_root.public_key, Timestamp::from_epoch_millis(now_millis()))
+                .unwrap()
+        );
+        assert_eq!(usmc.content_hint().unwrap(), ContentHint::Implicit);
+        assert_eq!(usmc.group_id().unwrap(), Some(&[9; 32][..]));
     }
 }

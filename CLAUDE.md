@@ -83,6 +83,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - Schema changes go in a new entry of `MIGRATIONS` in `store.rs`.
 - The storage service is read only for us: never write records or the
   manifest, it would change the user's account on every device.
+- Messages to others go sealed (`sealed_sender.rs`): over an
+  unauthenticated connection `Outgoing` keeps, with our sender
+  certificate and the recipient's access key from their profile key.
+  The server turning one down marks them `sealed_sender` disabled and
+  the message goes again unsealed; messages to our own devices are never
+  sealed.
 - Group messages fan out to each member as 1:1 messages (no sender keys
   yet); group state comes from the storage service host via
   `groups::fetch`, which needs zkgroup auth credentials.
