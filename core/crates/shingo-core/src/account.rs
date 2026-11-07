@@ -118,6 +118,23 @@ pub fn set_read_receipts(store: &Store, enabled: bool) -> Result<(), StoreError>
     store.put_item(READ_RECEIPTS_ITEM, &enabled)
 }
 
+const TYPING_INDICATORS_ITEM: &str = "typing_indicators";
+
+/// Whether we show who's typing and say when we are: the phone's setting,
+/// from the storage service and configuration syncs, on until we hear
+/// otherwise, like `typingIndicators` in Signal-Desktop.
+pub fn typing_indicators(store: &Store) -> bool {
+    store
+        .item(TYPING_INDICATORS_ITEM)
+        .ok()
+        .flatten()
+        .unwrap_or(true)
+}
+
+pub fn set_typing_indicators(store: &Store, enabled: bool) -> Result<(), StoreError> {
+    store.put_item(TYPING_INDICATORS_ITEM, &enabled)
+}
+
 impl Account {
     pub fn load(store: &Store) -> Result<Option<Self>, StoreError> {
         store.item(ACCOUNT_ITEM)

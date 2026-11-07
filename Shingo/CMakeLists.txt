@@ -99,6 +99,8 @@ PRIVATE
     data/data_text.cpp
     data/data_text.h
     data/data_types.h
+    data/data_typing.cpp
+    data/data_typing.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
     dialogs/dialogs_widget.cpp
@@ -161,6 +163,8 @@ PRIVATE
     ui/mute_menu.h
     ui/timer_menu.cpp
     ui/timer_menu.h
+    ui/typing_dots.cpp
+    ui/typing_dots.h
     ui/userpic.cpp
     ui/userpic.h
     ui/pill_button.cpp

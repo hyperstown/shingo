@@ -11,6 +11,7 @@
 #include "ui/format.h"
 #include "ui/mute_menu.h"
 #include "ui/painter.h"
+#include "ui/typing_dots.h"
 #include "ui/userpic.h"
 #include "styles/palette.h"
 #include "styles/style_dialogs.h"
@@ -22,11 +23,6 @@ namespace {
 
 // Typing fast searches once, when the typing stops.
 constexpr auto kSearchDelay = crl::time(300);
-
-[[nodiscard]] QString FirstName(const QString &name) {
-	const auto words = name.split(' ', Qt::SkipEmptyParts);
-	return words.isEmpty() ? name : words.front();
-}
 
 } // namespace
 
@@ -44,6 +40,22 @@ List::List(
 	_session->conversationsChanged(
 	) | rpl::on_next([=] {
 		rebuild();
+	}, lifetime());
+	_typingAnimation.init([=] {
+		auto typing = false;
+		for (auto i = 0, count = int(_rows.size()); i != count; ++i) {
+			if (!typingText(_rows[i]).isEmpty()) {
+				typing = true;
+				updateRow(i);
+			}
+		}
+		if (!typing) {
+			_typingAnimation.stop();
+		}
+	});
+	_session->typing().changes(
+	) | rpl::on_next([=](const QString &id) {
+		typingChanged(id);
 	}, lifetime());
 	_session->service()->searchResults(
 	) | rpl::filter([=](const Data::SearchResults &results) {
@@ -154,7 +166,7 @@ auto List::chatRow(const Data::Conversation &conversation) const -> Row {
 		const auto &author = conversation.previewAuthor;
 		row.author = (_session->isSelf(author)
 			? u"You"_q
-			: FirstName(_session->name(author))) + ':';
+			: Data::FirstName(_session->name(author))) + ':';
 	}
 	row.name.setText(st::semiboldTextStyle, conversation.title);
 	// Contacts we never wrote with show their number instead.
@@ -274,7 +286,7 @@ void List::addSearchResults() {
 			if (found.outgoing) {
 				row.author = u"You:"_q;
 			} else if (row.group) {
-				row.author = FirstName(_session->name(found.author)) + ':';
+				row.author = Data::FirstName(_session->name(found.author)) + ':';
 			}
 			row.name.setText(
 				st::semiboldTextStyle,
@@ -333,6 +345,28 @@ void List::paintHeader(Painter &p, const Row &row) {
 		row.top + st::dialogsSearchHeaderTop,
 		width() - st::dialogsPadding.left() - st::dialogsPadding.right(),
 		width());
+}
+
+QString List::typingText(const Row &row) const {
+	return (row.kind == Kind::Chat)
+		? _session->typingText(row.id)
+		: QString();
+}
+
+void List::typingChanged(const QString &id) {
+	for (auto i = 0, count = int(_rows.size()); i != count; ++i) {
+		if (_rows[i].id == id) {
+			updateRow(i);
+		}
+	}
+	const auto typing = ranges::any_of(_rows, [&](const Row &row) {
+		return !typingText(row).isEmpty();
+	});
+	if (!typing) {
+		_typingAnimation.stop();
+	} else if (!_typingAnimation.animating()) {
+		_typingAnimation.start();
+	}
 }
 
 void List::paintRow(Painter &p, const Row &row, bool over, bool active) {
@@ -486,6 +520,21 @@ void List::paintRow(Painter &p, const Row &row, bool over, bool active) {
 		p.drawTextLeft(previewLeft, top + st::dialogsTextTop, width(), elided);
 		previewLeft += font->width(elided) + font->spacew;
 	};
+	if (const auto typing = typingText(row); !typing.isEmpty()) {
+		Ui::PaintTypingDots(
+			p,
+			(active
+				? st::dialogsTextFgServiceActive
+				: over
+				? st::dialogsTextFgServiceOver
+				: st::dialogsTextFgService),
+			previewLeft,
+			top + st::dialogsTextTop + st::dialogsTextFont->ascent,
+			crl::now());
+		previewLeft += Ui::TypingDotsWidth();
+		paintService(typing);
+		return;
+	}
 	if (!row.author.isEmpty()) {
 		paintService(row.author);
 	}

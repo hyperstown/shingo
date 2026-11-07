@@ -5,6 +5,7 @@
 #include "base/timer.h"
 #include "base/unique_qptr.h"
 #include "data/data_types.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 #include "ui/text/text.h"
 
@@ -101,6 +102,8 @@ private:
 	[[nodiscard]] int rowAt(QPoint position) const;
 	void updateRow(int index);
 	void showChatMenu(const QString &id, QPoint globalPosition);
+	[[nodiscard]] QString typingText(const Row &row) const;
+	void typingChanged(const QString &id);
 
 	const not_null<Data::Session*> _session;
 	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
@@ -123,6 +126,8 @@ private:
 	rpl::event_stream<QString> _chatDeleted;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	rpl::event_stream<std::pair<int, int>> _scrollToRequests;
+	// Moves the typing dots of the chats where someone types.
+	Ui::Animations::Basic _typingAnimation;
 
 };
 

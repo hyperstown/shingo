@@ -7,7 +7,8 @@
 namespace Data {
 
 Session::Session(not_null<Core::Service*> service)
-: _service(service) {
+: _service(service)
+, _typing(service) {
 	_service->conversationsLoaded(
 	) | rpl::on_next([=](std::vector<Conversation> &&list) {
 		_conversations = std::move(list);
@@ -30,6 +31,14 @@ not_null<Core::Service*> Session::service() const {
 	return _service;
 }
 
+Typing &Session::typing() {
+	return _typing;
+}
+
+const Typing &Session::typing() const {
+	return _typing;
+}
+
 const std::vector<Conversation> &Session::conversations() const {
 	return _conversations;
 }
@@ -48,6 +57,24 @@ QString Session::name(const QString &id) const {
 		return conversation->title;
 	}
 	return u"Unknown"_q;
+}
+
+QString Session::typingText(const QString &id) const {
+	const auto typing = _typing.typing(id);
+	const auto conversation = this->conversation(id);
+	if (typing.empty()) {
+		return QString();
+	} else if (!conversation || !conversation->group) {
+		return u"typing"_q;
+	}
+	const auto first = [&](int index) {
+		return FirstName(name(typing[index]));
+	};
+	switch (typing.size()) {
+	case 1: return u"%1 is typing"_q.arg(first(0));
+	case 2: return u"%1 and %2 are typing"_q.arg(first(0), first(1));
+	}
+	return u"%1 people are typing"_q.arg(typing.size());
 }
 
 QImage Session::userpic(const QString &id, int size) const {
@@ -144,6 +171,11 @@ void Session::sort() {
 		}
 	}
 	_unreadCount = unread;
+}
+
+QString FirstName(const QString &name) {
+	const auto words = name.split(' ', Qt::SkipEmptyParts);
+	return words.isEmpty() ? name : words.front();
 }
 
 } // namespace Data

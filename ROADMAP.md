@@ -37,7 +37,6 @@ people, in stages:
 ## Expected in daily use
 
 - Playing voice messages and videos in the app (they open in another app).
-- Typing indicators, both ways.
 - Managing groups: adding and removing members, the name, avatar and
   description, admins, invite links and join requests, accepting invites.
 - Mentioning people from the composer.

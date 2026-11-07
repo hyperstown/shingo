@@ -170,6 +170,7 @@ public:
 		const QString &note);
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
+	void sendTyping(const QString &conversationId, bool started);
 	// In every chat, or only in `conversationId`.
 	void searchMessages(
 		const QString &query,
@@ -271,6 +272,7 @@ public:
 	[[nodiscard]] rpl::producer<Data::MessageRemoved> messageRemoved() const;
 	// Many of a chat's messages are gone at once: load it again.
 	[[nodiscard]] rpl::producer<QString> conversationCleared() const;
+	[[nodiscard]] rpl::producer<Data::TypingUpdate> typingUpdates() const;
 	[[nodiscard]] auto receiptsLoaded() const
 		-> rpl::producer<Data::MessageReceipts>;
 	[[nodiscard]] auto infoLoaded() const
@@ -323,6 +325,7 @@ private:
 	rpl::event_stream<Data::Message> _messageUpdated;
 	rpl::event_stream<Data::MessageRemoved> _messageRemoved;
 	rpl::event_stream<QString> _conversationCleared;
+	rpl::event_stream<Data::TypingUpdate> _typingUpdates;
 	rpl::event_stream<Data::MessageReceipts> _receiptsLoaded;
 	rpl::event_stream<Data::ConversationInfo> _infoLoaded;
 	rpl::event_stream<Data::SharedMedia> _mediaLoaded;

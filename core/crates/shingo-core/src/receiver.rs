@@ -546,6 +546,9 @@ impl Receiver {
                             log::info!("read receipts turned {}", if enabled { "on" } else { "off" });
                             crate::account::set_read_receipts(&self.store, enabled)?;
                         }
+                        if let Some(enabled) = configuration.typing_indicators {
+                            crate::account::set_typing_indicators(&self.store, enabled)?;
+                        }
                     }
                     Some(sync_message::Content::FetchLatest(fetch))
                         if fetch.r#type() == sync_message::fetch_latest::Type::StorageManifest =>
@@ -590,8 +593,43 @@ impl Receiver {
                     .map(|message| Event::MessageUpdated { message })
                     .collect())
             }
+            Some(Content::TypingMessage(typing)) => self.handle_typing(sender, &typing),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// Someone started or stopped typing to us or in a group. Mirrors
+    /// Signal-Desktop's `onTyping`: nothing shows when our setting is off,
+    /// or for our own devices, the blocked and people outside the group.
+    fn handle_typing(&self, sender: &Sender, typing: &proto::TypingMessage) -> Result<Vec<Event>> {
+        if !crate::account::typing_indicators(&self.store)
+            || sender.service_id == self.aci.service_id_string()
+        {
+            return Ok(Vec::new());
+        }
+        let conversation_id = match typing.group_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(group_id) => {
+                let id = groups::conversation_id_of(group_id);
+                let Some(group) = self.store.group(&id)? else {
+                    return Ok(Vec::new());
+                };
+                if !group.is_member || !group.members.contains(&sender.service_id) {
+                    log::warn!("dropping typing from outside a group");
+                    return Ok(Vec::new());
+                }
+                id
+            }
+            None => sender.service_id.clone(),
+        };
+        if self.is_blocked(&sender.service_id, &conversation_id)? {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Event::Typing {
+            conversation_id,
+            sender: sender.service_id.clone(),
+            device: sender.device.into(),
+            started: typing.action() == proto::typing_message::Action::Started,
+        }])
     }
 
     /// A 1:1 call's signaling, for the calls library. Mirrors
@@ -1890,6 +1928,30 @@ mod tests {
         assert_eq!(messages[0].body, "");
         let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!(conversation.preview, "This message was deleted.");
+    }
+
+    #[test]
+    fn typing_shows_unless_turned_off() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let typing = proto::Content {
+            content: Some(proto::content::Content::TypingMessage(proto::TypingMessage {
+                timestamp: Some(now),
+                action: Some(proto::typing_message::Action::Started.into()),
+                group_id: None,
+            })),
+            ..Default::default()
+        };
+        let events = deliver(&receiver, &our_address, &mut alice, &typing, now);
+        let alice_id = alice.aci.service_id_string();
+        assert!(matches!(
+            events.as_slice(),
+            [Event::Typing { conversation_id, sender, started: true, .. }]
+                if *conversation_id == alice_id && *sender == alice_id
+        ));
+
+        crate::account::set_typing_indicators(&receiver.store, false).unwrap();
+        assert!(deliver(&receiver, &our_address, &mut alice, &typing, now + 1).is_empty());
     }
 
     #[test]

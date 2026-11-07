@@ -249,6 +249,7 @@ pub async fn sync(
                 }
                 Some(storage_record::Record::Account(record)) => {
                     crate::account::set_read_receipts(store, record.read_receipts)?;
+                    crate::account::set_typing_indicators(store, record.typing_indicators)?;
                     let username = Some(record.username.clone()).filter(|name| !name.is_empty());
                     store.put_item(USERNAME_ITEM, &username)?;
                     let everybody = record.phone_number_sharing_mode()

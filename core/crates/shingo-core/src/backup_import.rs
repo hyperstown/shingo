@@ -536,6 +536,7 @@ impl<'a> Importer<'a> {
         }
         if let Some(settings) = &account.account_settings {
             crate::account::set_read_receipts(self.store, settings.read_receipts)?;
+            crate::account::set_typing_indicators(self.store, settings.typing_indicators)?;
             self.store.put_item(
                 messages::KEEP_MUTED_ARCHIVED_ITEM,
                 &settings.keep_muted_chats_archived,

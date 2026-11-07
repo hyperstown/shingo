@@ -2,6 +2,7 @@
 #pragma once
 
 #include "data/data_types.h"
+#include "data/data_typing.h"
 
 namespace Core {
 class Service;
@@ -17,11 +18,16 @@ public:
 	explicit Session(not_null<Core::Service*> service);
 
 	[[nodiscard]] not_null<Core::Service*> service() const;
+	[[nodiscard]] Typing &typing();
+	[[nodiscard]] const Typing &typing() const;
 
 	[[nodiscard]] const std::vector<Conversation> &conversations() const;
 	[[nodiscard]] const Conversation *conversation(const QString &id) const;
 	[[nodiscard]] bool isSelf(const QString &id) const;
 	[[nodiscard]] QString name(const QString &id) const;
+	// Who's typing in a chat, as its header and the chat list say it:
+	// "typing", or who in a group; empty when no one is.
+	[[nodiscard]] QString typingText(const QString &id) const;
 
 	// The avatar cut to a circle of `size` logical pixels, null if the
 	// conversation has none.
@@ -62,8 +68,12 @@ private:
 	rpl::event_stream<> _conversationsChanged;
 	rpl::event_stream<Conversation> _conversationUpdated;
 	CallLinkNames _callLinkNames;
+	Typing _typing;
 	rpl::lifetime _lifetime;
 
 };
+
+// The first word of a name, for "You:" and "Alice is typing".
+[[nodiscard]] QString FirstName(const QString &name);
 
 } // namespace Data

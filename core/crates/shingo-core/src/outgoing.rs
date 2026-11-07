@@ -183,6 +183,8 @@ pub enum Destination {
 enum Payload<'a> {
     Message(&'a [u8]),
     SyncToOurDevices(&'a [u8]),
+    /// Dropped by the server for devices that aren't connected.
+    Online(&'a [u8]),
 }
 
 impl Outgoing {
@@ -503,6 +505,52 @@ impl Outgoing {
             .await
     }
 
+    /// Tells someone, or a group's members, that we started or stopped
+    /// typing, like Signal-Desktop's sendTypingMessage: online only, so
+    /// whoever isn't connected never gets it, and not urgent.
+    pub async fn send_typing(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: &Destination,
+        started: bool,
+    ) -> Result<()> {
+        use proto::typing_message::Action;
+        let timestamp = now_millis();
+        let (recipients, group_id) = match destination {
+            Destination::Direct(recipient) => (vec![*recipient], None),
+            Destination::Group {
+                master_key,
+                members,
+                ..
+            } => (
+                members
+                    .iter()
+                    .copied()
+                    .filter(|member| *member != ServiceId::from(self.aci))
+                    .collect(),
+                crate::groups::secret_params(master_key)
+                    .map(|secret| secret.get_group_identifier().to_vec()),
+            ),
+        };
+        let content = proto::Content {
+            content: Some(proto::content::Content::TypingMessage(proto::TypingMessage {
+                timestamp: Some(timestamp),
+                action: Some(if started { Action::Started } else { Action::Stopped }.into()),
+                group_id,
+            })),
+            ..Default::default()
+        };
+        let padded = pad(&content);
+        let results: Vec<Result<()>> = futures::stream::iter(recipients)
+            .map(|recipient| {
+                self.send_to(chat, recipient, timestamp, Payload::Online(&padded), false)
+            })
+            .buffer_unordered(GROUP_SEND_CONCURRENCY)
+            .collect()
+            .await;
+        results.into_iter().collect()
+    }
+
     /// A 1:1 call's signaling to all of `destination`'s devices, as
     /// Signal-Desktop's sendCallingMessage does.
     pub async fn send_call_message(
@@ -770,9 +818,10 @@ impl Outgoing {
         payload: Payload<'_>,
         urgent: bool,
     ) -> Result<()> {
-        let (plaintext, sync) = match payload {
-            Payload::Message(plaintext) => (plaintext, false),
-            Payload::SyncToOurDevices(plaintext) => (plaintext, true),
+        let (plaintext, sync, online) = match payload {
+            Payload::Message(plaintext) => (plaintext, false, false),
+            Payload::SyncToOurDevices(plaintext) => (plaintext, true, false),
+            Payload::Online(plaintext) => (plaintext, false, true),
         };
         let name = destination.service_id_string();
         for _ in 0..MAX_ATTEMPTS {
@@ -816,7 +865,7 @@ impl Outgoing {
             } else {
                 match chat
                     .as_typed(|chat| {
-                        chat.send_message(destination, timestamp, &messages, false, urgent)
+                        chat.send_message(destination, timestamp, &messages, online, urgent)
                     })
                     .await
                 {

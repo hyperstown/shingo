@@ -612,6 +612,13 @@ void Service::handleEvent(const QCborMap &event) {
 		_callEvents.fire_copy(event);
 	} else if (type == u"conversation_cleared"_q) {
 		_conversationCleared.fire(event[u"conversation_id"_q].toString());
+	} else if (type == u"typing"_q) {
+		_typingUpdates.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.sender = event[u"sender"_q].toString(),
+			.device = int(event[u"device"_q].toInteger()),
+			.started = event[u"started"_q].toBool(),
+		});
 	} else if (type == u"search_results"_q) {
 		auto results = std::vector<Data::SearchResult>();
 		for (const auto &item : event[u"results"_q].toArray()) {
@@ -880,6 +887,14 @@ void Service::setTimer(const QString &conversationId, int seconds) {
 		{ u"type"_q, u"set_timer"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"seconds"_q, seconds },
+	});
+}
+
+void Service::sendTyping(const QString &conversationId, bool started) {
+	send(QCborMap{
+		{ u"type"_q, u"send_typing"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"started"_q, started },
 	});
 }
 
@@ -1309,6 +1324,10 @@ auto Service::callsLoaded() const
 
 rpl::producer<QString> Service::conversationCleared() const {
 	return _conversationCleared.events();
+}
+
+rpl::producer<Data::TypingUpdate> Service::typingUpdates() const {
+	return _typingUpdates.events();
 }
 
 rpl::producer<Data::SearchResults> Service::searchResults() const {

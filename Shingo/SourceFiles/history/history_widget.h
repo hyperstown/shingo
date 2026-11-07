@@ -6,6 +6,7 @@
 #include "base/unique_qptr.h"
 #include "data/data_text.h"
 #include "window/window_wallpaper.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 
 namespace Data {
@@ -132,6 +133,7 @@ private:
 	void paintEmpty(QPainter &p);
 	[[nodiscard]] int composerHeight() const;
 	[[nodiscard]] Data::FormattedText composedText() const;
+	void updateStatus();
 	// Says so when the text is longer than Signal takes.
 	[[nodiscard]] bool tooLong(const Data::FormattedText &text);
 
@@ -142,6 +144,9 @@ private:
 	not_null<Ui::RpWidget*> _topBar;
 	not_null<Ui::FlatLabel*> _title;
 	not_null<Ui::FlatLabel*> _status;
+	// Before the status while someone types.
+	not_null<Ui::RpWidget*> _typingDots;
+	Ui::Animations::Basic _typingAnimation;
 	not_null<Ui::IconButton*> _infoToggle;
 	not_null<Ui::IconButton*> _searchButton;
 	not_null<Ui::IconButton*> _callButton;

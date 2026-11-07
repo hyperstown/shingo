@@ -255,6 +255,14 @@ struct MessageReceipts {
 	std::vector<Receipt> receipts;
 };
 
+// Someone started or stopped typing on one of their devices.
+struct TypingUpdate {
+	QString conversationId;
+	QString sender;
+	int device = 0;
+	bool started = false;
+};
+
 struct MessageRemoved {
 	QString conversationId;
 	int64 messageId = 0;

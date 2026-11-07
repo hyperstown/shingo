@@ -34,6 +34,7 @@
 #include "ui/format.h"
 #include "ui/masked_image.h"
 #include "ui/timer_menu.h"
+#include "ui/typing_dots.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -174,6 +175,7 @@ Widget::Widget(
 	_topBar.get(),
 	QString(),
 	st::historyTopBarStatus))
+, _typingDots(Ui::CreateChild<Ui::RpWidget>(_topBar.get()))
 , _infoToggle(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarInfo))
@@ -329,6 +331,29 @@ void Widget::setupTopBar() {
 	}, _groupCallBar->lifetime());
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_typingDots->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_typingDots->resize(
+		Ui::TypingDotsWidth(),
+		st::historyTopBarStatus.style.font->height);
+	_typingDots->hide();
+	_typingDots->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(_typingDots);
+		Ui::PaintTypingDots(
+			p,
+			st::windowActiveTextFg,
+			0,
+			st::historyTopBarStatus.style.font->ascent,
+			crl::now());
+	}, _typingDots->lifetime());
+	_typingAnimation.init([=] { _typingDots->update(); });
+	_session->typing().changes(
+	) | rpl::filter([=](const QString &id) {
+		return (id == _id);
+	}) | rpl::on_next([=] {
+		updateStatus();
+		updateGeometry();
+	}, lifetime());
 	_topBar->setCursor(style::cur_pointer);
 	base::install_event_filter(_topBar, [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::MouseButtonRelease) {
@@ -538,6 +563,10 @@ void Widget::setupComposer() {
 	_field->changes(
 	) | rpl::on_next([=] {
 		updateSendType();
+		// Only what the user types, not a draft put back or a clear.
+		if (_field->hasFocus() && !_field->empty() && !_id.isEmpty()) {
+			_session->typing().bump(_id);
+		}
 	}, _field->lifetime());
 	updateSendType();
 	_send->recordStarts(
@@ -1210,6 +1239,7 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	cancelEditing();
 	const auto id = _id;
 	const auto caption = composedText();
+	_session->typing().sent(id);
 	const auto quote = _replyTo ? _replyTo->id : int64();
 	cancelReplying();
 	_field->clear();
@@ -1400,10 +1430,29 @@ void Widget::createList() {
 	applyBlur();
 }
 
+void Widget::updateStatus() {
+	const auto conversation = _session->conversation(_id);
+	const auto typing = _session->typingText(_id);
+	_status->setText(!typing.isEmpty()
+		? typing
+		: conversation
+		? Status(*conversation)
+		: QString());
+	_status->setTextColorOverride(typing.isEmpty()
+		? std::optional<QColor>()
+		: st::windowActiveTextFg->c);
+	_typingDots->setVisible(!typing.isEmpty());
+	if (typing.isEmpty()) {
+		_typingAnimation.stop();
+	} else if (!_typingAnimation.animating()) {
+		_typingAnimation.start();
+	}
+}
+
 void Widget::updateTitle() {
 	const auto conversation = _session->conversation(_id);
 	_title->setText(conversation ? conversation->title : QString());
-	_status->setText(conversation ? Status(*conversation) : QString());
+	updateStatus();
 	const auto sending = canSend();
 	const auto timer = conversation ? conversation->expireTimer : 0;
 	_unblock->setVisible(conversation && conversation->blocked);
@@ -1486,6 +1535,7 @@ void Widget::send() {
 		return;
 	} else if (_editing) {
 		const auto editing = *_editing;
+		_session->typing().sent(_id);
 		auto preview = takeLinkPreview(text);
 		cancelEditing();
 		const auto previewChanged = preview
@@ -1508,6 +1558,7 @@ void Widget::send() {
 	cancelReplying();
 	const auto preview = takeLinkPreview(text);
 	_session->service()->sendText(_id, text, quote, preview);
+	_session->typing().sent(_id);
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
 }
@@ -1548,13 +1599,15 @@ void Widget::updateGeometry() {
 		hasStatus
 			? st::historyTopBarTitleTop
 			: (barHeight - _title->height()) / 2);
+	const auto dots = _typingDots->isHidden() ? 0 : _typingDots->width();
 	_status->setVisible(hasStatus);
 	_status->resizeToWidth(std::max(
 		std::min(
 			_status->textMaxWidth(),
-			width() - padding.left() - titleRight),
+			width() - padding.left() - dots - titleRight),
 		1));
-	_status->moveToLeft(padding.left(), st::historyTopBarStatusTop);
+	_status->moveToLeft(padding.left() + dots, st::historyTopBarStatusTop);
+	_typingDots->moveToLeft(padding.left(), st::historyTopBarStatusTop);
 
 	const auto &margins = st::historyComposeFieldMargins;
 	const auto timer = _timer->isHidden() ? 0 : _timer->width();

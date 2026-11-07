@@ -291,6 +291,12 @@ pub enum Command {
         conversation_id: String,
         seconds: u32,
     },
+    /// We started or stopped typing in a chat; the UI keeps the timing of
+    /// Signal-Desktop's bumpTyping.
+    SendTyping {
+        conversation_id: String,
+        started: bool,
+    },
     /// Answered with `SearchResults`. Searches every chat, or only
     /// `conversation_id`.
     SearchMessages {
@@ -472,6 +478,15 @@ pub enum Event {
     GroupCallUpdate {
         conversation_id: String,
         era_id: Option<String>,
+    },
+    /// Someone started or stopped typing in a chat. Like Signal-Desktop,
+    /// it shows until a stop, their next message or 15 seconds without
+    /// another start, for each of their devices.
+    Typing {
+        conversation_id: String,
+        sender: String,
+        device: u32,
+        started: bool,
     },
     Calls {
         calls: Vec<call_history::CallRecord>,
@@ -785,6 +800,23 @@ impl Shared {
         self.queue.push(self.preferred_reactions_event());
         if std::env::var_os("SHINGO_OFFLINE").is_some() {
             log::warn!("SHINGO_OFFLINE is set, not connecting");
+            // Development aid: "chat:sender,chat:sender" start typing, once
+            // the chats are shown.
+            let typing = std::env::var("SHINGO_FAKE_TYPING").unwrap_or_default();
+            let shared = self.clone();
+            self.runtime.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                for pair in typing.split(',') {
+                    if let Some((conversation_id, sender)) = pair.rsplit_once(':') {
+                        shared.queue.push(Event::Typing {
+                            conversation_id: conversation_id.to_owned(),
+                            sender: sender.to_owned(),
+                            device: 1,
+                            started: true,
+                        });
+                    }
+                }
+            });
         } else {
             self.start_session(account);
         }
@@ -3294,6 +3326,33 @@ impl Shared {
         }
     }
 
+    /// Tells the chat we started or stopped typing, unless our setting is
+    /// off. Mirrors Signal-Desktop's sendTypingMessage: not to our own
+    /// devices, nor to a group we're not in.
+    async fn send_typing(self: Arc<Self>, conversation_id: String, started: bool) {
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let note_to_self = self
+            .account()
+            .is_none_or(|account| account.aci == conversation_id);
+        if note_to_self || !account::typing_indicators(&self.store) {
+            return;
+        }
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let result = async {
+            let destination = self.destination(&chat, &conversation_id).await?;
+            outgoing.send_typing(&chat, &destination, started).await
+        }
+        .await;
+        if let Err(error) = result {
+            log::info!("couldn't send typing: {error}");
+        }
+    }
+
     /// Changes a 1:1 chat's disappearing message timer and tells the other
     /// side and our devices. Mirrors Signal-Desktop's
     /// `sendDirectExpirationTimerUpdate`.
@@ -3922,6 +3981,13 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().set_timer(conversation_id, seconds));
+            }
+            Command::SendTyping {
+                conversation_id,
+                started,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().send_typing(conversation_id, started));
             }
             Command::SearchMessages {
                 query,
