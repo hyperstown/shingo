@@ -94,10 +94,20 @@ impl BodyRange {
 
 /// The ranges of a message we can use, dropping ones outside the body.
 pub fn ranges_of(body: &str, ranges: &[proto::BodyRange]) -> Vec<BodyRange> {
+    fitting(body, all_ranges(ranges))
+}
+
+/// The ranges of a message whose full text comes as a long text: they
+/// may reach past the body we have until then.
+pub fn all_ranges(ranges: &[proto::BodyRange]) -> Vec<BodyRange> {
+    ranges.iter().filter_map(BodyRange::from_proto).collect()
+}
+
+/// The ranges that are inside the body.
+pub fn fitting(body: &str, ranges: Vec<BodyRange>) -> Vec<BodyRange> {
     let length = body.encode_utf16().count() as u64;
     ranges
-        .iter()
-        .filter_map(BodyRange::from_proto)
+        .into_iter()
         .filter(|range| u64::from(range.start) + u64::from(range.length) <= length)
         .collect()
 }

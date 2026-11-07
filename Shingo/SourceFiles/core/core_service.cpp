@@ -359,6 +359,7 @@ constexpr auto kTextStyles = std::array{
 		.bodyRanges = ParseRanges(map[u"body_ranges"_q].toArray()),
 		.call = ParseCall(map[u"call"_q]),
 		.linkPreview = ParseLinkPreview(map[u"link_preview"_q]),
+		.unsupported = map[u"unsupported"_q].toBool(),
 	};
 }
 

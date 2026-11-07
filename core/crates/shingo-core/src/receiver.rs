@@ -20,6 +20,7 @@ use crate::disappearing::Timer;
 use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::text;
+use crate::{long_text, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
     NewQuote,
@@ -171,6 +172,13 @@ fn attachment(pointer: &proto::AttachmentPointer, sticker: bool) -> NewAttachmen
         AttachmentKind::classify(&content_type, pointer.flags())
     };
     let size = u64::from(pointer.size());
+    let state = if long_text::is_content_type(&content_type) {
+        long_text::download_state(size)
+    } else if kind.downloads_automatically(size) {
+        AttachmentState::Queued
+    } else {
+        AttachmentState::Pending
+    };
     NewAttachment {
         kind,
         content_type,
@@ -182,16 +190,56 @@ fn attachment(pointer: &proto::AttachmentPointer, sticker: bool) -> NewAttachmen
         pointer: Some(pointer.encode_to_vec()),
         plaintext_hash: None,
         file: None,
-        state: if kind.downloads_automatically(size) {
-            AttachmentState::Queued
-        } else {
-            AttachmentState::Pending
-        },
+        state,
     }
 }
 
 fn link_preview(message: &proto::DataMessage) -> Option<NewLinkPreview> {
     link_previews::of_message(message, |pointer| attachment(pointer, false))
+}
+
+/// A message's formatting; with a long text it may reach past the body.
+fn body_ranges(message: &proto::DataMessage) -> Vec<text::BodyRange> {
+    let long = message.attachments.iter().any(|pointer| {
+        pointer
+            .content_type
+            .as_deref()
+            .is_some_and(long_text::is_content_type)
+    });
+    if long {
+        text::all_ranges(&message.body_ranges)
+    } else {
+        text::ranges_of(message.body(), &message.body_ranges)
+    }
+}
+
+/// What a message shows: its text, files and preview, or what it has
+/// that we can't show yet, in words.
+struct Content {
+    body: String,
+    ranges: Vec<text::BodyRange>,
+    attachments: Vec<NewAttachment>,
+    preview: Option<NewLinkPreview>,
+    unsupported: bool,
+}
+
+fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
+    match unsupported::of_message(message, outgoing) {
+        Some(notice) => Content {
+            body: notice.body,
+            ranges: notice.ranges,
+            attachments: Vec::new(),
+            preview: None,
+            unsupported: true,
+        },
+        None => Content {
+            body: message.body().to_owned(),
+            ranges: body_ranges(message),
+            attachments: attachments(message),
+            preview: link_preview(message),
+            unsupported: false,
+        },
+    }
 }
 
 impl Receiver {
@@ -803,37 +851,36 @@ impl Receiver {
         if direct {
             events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
         }
-        let body = message.body.as_deref().unwrap_or_default();
-        let attachments = attachments(message);
-        if body.is_empty() && attachments.is_empty() {
+        let content = content(message, false);
+        if content.body.is_empty() && content.attachments.is_empty() {
             return Ok(events);
         }
-        let preview = link_preview(message);
         // The countdown starts once we read it.
-        let stored = self.store.insert_message(&NewMessage {
+        let mut stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
             author_device: sender.device.into(),
             sent_at,
             received_at: now_millis(),
             outgoing: false,
-            body,
+            body: &content.body,
             status: MessageStatus::Delivered,
-            attachments: &attachments,
+            attachments: &content.attachments,
             quote: quote(message).as_ref(),
             expire_timer: message.expire_timer(),
             expires_at: None,
-            body_ranges: &text::ranges_of(body, &message.body_ranges),
-            link_preview: preview.as_ref(),
+            body_ranges: &content.ranges,
+            link_preview: content.preview.as_ref(),
         })?;
+        self.mark_unsupported(&content, &mut stored)?;
         if let Some(message) = &stored {
             self.store.unarchive_for_message(&conversation_id)?;
             if let Some(guid) = server_guid(envelope) {
                 self.store.set_server_guid(message.id, &guid)?;
             }
         }
-        self.queue_downloads(&attachments);
-        self.queue_preview_download(preview.as_ref());
+        self.queue_downloads(&content.attachments);
+        self.queue_preview_download(content.preview.as_ref());
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
     }
@@ -909,9 +956,8 @@ impl Receiver {
         if direct {
             events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
         }
-        let body = message.body.as_deref().unwrap_or_default();
-        let attachments = attachments(message);
-        if body.is_empty() && attachments.is_empty() {
+        let content = content(message, true);
+        if content.body.is_empty() && content.attachments.is_empty() {
             return Ok(events);
         }
         // Our messages count down from when they were sent.
@@ -920,29 +966,29 @@ impl Receiver {
             version: None,
         };
         let start = sent.expiration_start_timestamp.unwrap_or(sent_at).min(now_millis());
-        let preview = link_preview(message);
-        let stored = self.store.insert_message(&NewMessage {
+        let mut stored = self.store.insert_message(&NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
             author_device: sender.device.into(),
             sent_at,
             received_at: now_millis(),
             outgoing: true,
-            body,
+            body: &content.body,
             status: MessageStatus::Sent,
-            attachments: &attachments,
+            attachments: &content.attachments,
             quote: quote(message).as_ref(),
             expire_timer: timer.seconds,
             expires_at: timer.expires_at(start),
-            body_ranges: &text::ranges_of(body, &message.body_ranges),
-            link_preview: preview.as_ref(),
+            body_ranges: &content.ranges,
+            link_preview: content.preview.as_ref(),
         })?;
+        self.mark_unsupported(&content, &mut stored)?;
         self.wanted.expiry.notify_one();
         if stored.is_some() {
             self.store.unarchive_for_message(&conversation_id)?;
         }
-        self.queue_downloads(&attachments);
-        self.queue_preview_download(preview.as_ref());
+        self.queue_downloads(&content.attachments);
+        self.queue_preview_download(content.preview.as_ref());
         events.extend(self.message_events(&conversation_id, stored)?);
         Ok(events)
     }
@@ -1135,13 +1181,17 @@ impl Receiver {
             log::warn!("dropping an edit of an old message");
             return Ok(Vec::new());
         }
-        let body = edit.body.as_deref().unwrap_or_default();
-        self.store.edit_message(
-            message.id,
-            body,
-            &text::ranges_of(body, &edit.body_ranges),
-            edit.timestamp(),
-        )?;
+        if message.unsupported {
+            log::warn!("dropping an edit of a message we can't show");
+            return Ok(Vec::new());
+        }
+        self.store.edit_message(message.id, edit.body(), &body_ranges(edit), edit.timestamp())?;
+        // An edit's long text takes the place of the message's.
+        let long_text = attachments(edit).into_iter().find(long_text::is_long_text);
+        self.store.replace_long_text(message.id, long_text.as_ref())?;
+        if let Some(long_text) = &long_text {
+            self.queue_downloads(std::slice::from_ref(long_text));
+        }
         // An edit comes with the preview of its text, like Signal-Desktop's
         // handleEditMessage takes it.
         let preview = link_preview(edit);
@@ -1314,6 +1364,18 @@ impl Receiver {
             }
         }
         Ok(events)
+    }
+
+    fn mark_unsupported(
+        &self,
+        content: &Content,
+        stored: &mut Option<crate::messages::Message>,
+    ) -> Result<()> {
+        if let Some(message) = stored.as_mut().filter(|_| content.unsupported) {
+            self.store.mark_unsupported(message.id)?;
+            message.unsupported = true;
+        }
+        Ok(())
     }
 
     fn message_events(
@@ -1828,6 +1890,83 @@ mod tests {
         assert_eq!(messages[0].body, "");
         let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!(conversation.preview, "This message was deleted.");
+    }
+
+    #[test]
+    fn long_texts_become_the_body_and_view_once_media_a_notice() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let pointer = |content_type: &str, key: u8, size: u32| proto::AttachmentPointer {
+            content_type: Some(content_type.into()),
+            attachment_identifier: Some(proto::attachment_pointer::AttachmentIdentifier::CdnKey(
+                format!("key{key}"),
+            )),
+            key: Some(vec![key; 64]),
+            digest: Some(vec![key; 32]),
+            size: Some(size),
+            ..Default::default()
+        };
+        let data = |body: String, attachments, timestamp| proto::DataMessage {
+            body: Some(body),
+            attachments,
+            timestamp: Some(timestamp),
+            ..Default::default()
+        };
+        let mut long = data(
+            "a".repeat(long_text::MAX_BODY_BYTES),
+            vec![pointer(long_text::CONTENT_TYPE, 1, 3_000)],
+            now,
+        );
+        // Formatting in the part of the text still to come.
+        long.body_ranges.push(proto::BodyRange {
+            start: Some(2_500),
+            length: Some(5),
+            associated_value: Some(proto::body_range::AssociatedValue::Style(
+                proto::body_range::Style::Italic.into(),
+            )),
+        });
+        let content = |message| proto::Content {
+            content: Some(proto::content::Content::DataMessage(message)),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &content(long), now);
+        let alice_id = alice.aci.service_id_string();
+        let message = |index: usize| receiver.store.messages(&alice_id, None, 10).unwrap()[index].clone();
+        assert!(message(0).attachments.is_empty());
+        assert!(message(0).body_ranges.is_empty());
+        let queued = receiver.store.attachments_to_download().unwrap();
+        assert_eq!(queued.len(), 1);
+        receiver.store.apply_long_text(queued[0], "b".repeat(3_000).as_bytes()).unwrap();
+        assert_eq!(message(0).body, "b".repeat(3_000));
+        assert_eq!(message(0).body_ranges.len(), 1);
+
+        // An edit brings its own.
+        let edit = proto::Content {
+            content: Some(proto::content::Content::EditMessage(proto::EditMessage {
+                target_sent_timestamp: Some(now),
+                data_message: Some(data(
+                    "c".repeat(long_text::MAX_BODY_BYTES),
+                    vec![pointer(long_text::CONTENT_TYPE, 2, 4_000)],
+                    now + 10,
+                )),
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &edit, now + 10);
+        assert_eq!(message(0).body, "c".repeat(long_text::MAX_BODY_BYTES));
+        let edited = receiver.store.attachments_to_download().unwrap();
+        assert_eq!(edited.len(), 1);
+        assert_ne!(edited, queued);
+
+        // A view-once photo isn't kept, only said.
+        let mut view_once = data(String::new(), vec![pointer("image/jpeg", 3, 10)], now + 20);
+        view_once.is_view_once = Some(true);
+        deliver(&receiver, &our_address, &mut alice, &content(view_once), now + 20);
+        let notice = message(1);
+        assert!(notice.unsupported);
+        assert!(notice.attachments.is_empty());
+        assert!(notice.body.starts_with("View-once photo\n"));
+        assert_eq!(receiver.store.attachments_to_download().unwrap(), edited);
     }
 
     #[test]

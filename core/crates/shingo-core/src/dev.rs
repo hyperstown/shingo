@@ -643,5 +643,27 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         body_ranges: &ranges,
         link_preview: None,
     })?;
+
+    // A poll, which Shingo can only describe.
+    let poll = crate::unsupported::poll_notice("Which day works?", ["Saturday", "Sunday"]);
+    let stored = store.insert_message(&NewMessage {
+        conversation_id: &id,
+        author: carol,
+        author_device: 1,
+        sent_at: now - 5 * MINUTE,
+        received_at: now - 5 * MINUTE,
+        outgoing: false,
+        body: &poll.body,
+        status: MessageStatus::Delivered,
+        attachments: &[],
+        quote: None,
+        expire_timer: 0,
+        expires_at: None,
+        body_ranges: &poll.ranges,
+        link_preview: None,
+    })?;
+    if let Some(message) = stored {
+        store.mark_unsupported(message.id)?;
+    }
     Ok(())
 }

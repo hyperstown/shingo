@@ -5,13 +5,6 @@ are done.
 
 ## Blockers
 
-- **No message lost or cut short.**
-  - Messages Shingo can't show yet (polls, shared contacts, payments,
-    gift badges) are dropped without a trace; they need a notice that
-    something arrived.
-  - Long messages: Signal sends texts over about 2 KB as a short body
-    plus the full text as a `text/x-signal-plain` attachment. Shingo shows
-    the short body and a stray file, and sends long texts unsplit.
 - **Sealed sender for the messages we send.** Shingo receives sealed
   messages but sends unsealed ones, so Signal's server learns who writes
   to whom (`core/crates/shingo-core/src/outgoing.rs`).
@@ -48,6 +41,9 @@ people, in stages:
 - Managing groups: adding and removing members, the name, avatar and
   description, admins, invite links and join requests, accepting invites.
 - Mentioning people from the composer.
+- Polls, shared contacts and view-once media: they come as a message
+  that says what arrived and points to the phone. Group admins'
+  deletes and pinned messages are left out.
 - Sender keys for messages to groups (they go to each member one by one,
   which is slow in big groups).
 - Photo albums laid out as a grid, edit history, thumbnails in the

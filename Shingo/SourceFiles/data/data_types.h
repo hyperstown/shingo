@@ -239,6 +239,8 @@ struct Message {
 	// A call rather than something written.
 	std::optional<CallItem> call;
 	std::optional<LinkPreview> linkPreview;
+	// Something Shingo can't show yet, like a poll; the body says what.
+	bool unsupported = false;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

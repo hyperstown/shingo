@@ -1256,6 +1256,7 @@ mod tests {
             body_ranges: Vec::new(),
             call: None,
             link_preview: None,
+            unsupported: false,
         }
     }
 

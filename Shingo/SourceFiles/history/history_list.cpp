@@ -422,6 +422,7 @@ bool ListWidget::canEdit(const Data::Message &message) const {
 		&& sent
 		&& !message.service
 		&& !message.deleted
+		&& !message.unsupported
 		&& !message.body.isEmpty()
 		&& !voice
 		&& (age <= kEditMaxAge || _session->isSelf(_conversationId));
@@ -1327,6 +1328,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		}, &st::historyMenuIconShowInFolder);
 	}
 	const auto forwardable = !message.deleted
+		&& !message.unsupported
 		&& (!message.body.isEmpty() || !message.attachments.empty());
 	if (forwardable) {
 		_menu->addAction(u"Forward"_q, [=] {

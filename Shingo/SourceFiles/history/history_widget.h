@@ -132,6 +132,8 @@ private:
 	void paintEmpty(QPainter &p);
 	[[nodiscard]] int composerHeight() const;
 	[[nodiscard]] Data::FormattedText composedText() const;
+	// Says so when the text is longer than Signal takes.
+	[[nodiscard]] bool tooLong(const Data::FormattedText &text);
 
 	const not_null<Data::Session*> _session;
 	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;

@@ -292,6 +292,9 @@ const MIGRATIONS: &[&str] = &[
         description TEXT,
         date INTEGER
     );",
+    // 25: messages with something Shingo can't show yet, like a poll; the
+    // body says what came.
+    "ALTER TABLE messages ADD COLUMN unsupported INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

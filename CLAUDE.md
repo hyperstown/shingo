@@ -84,6 +84,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - Group messages fan out to each member as 1:1 messages (no sender keys
   yet); group state comes from the storage service host via
   `groups::fetch`, which needs zkgroup auth credentials.
+- Attachments at a negative position aren't files of the message: -1
+  is a link preview's picture, -2 a long text (`text/x-signal-plain`,
+  `long_text.rs`), whose download becomes the body. What Shingo can't
+  show yet (polls, shared contacts, payments, view-once media...) is
+  stored as a message whose body says what came, flagged `unsupported`
+  (`unsupported.rs`), so nothing arrives without a trace.
 - Avatars and attachments are files under the data directory
   (`avatars/`, `attachments/`), referenced from the database by relative
   path. The UI writes files to send into `tmp/`, which is cleared at

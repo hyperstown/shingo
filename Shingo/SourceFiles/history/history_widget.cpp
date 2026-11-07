@@ -69,6 +69,10 @@ constexpr auto kLinkPreviewDelay = crl::time(200);
 // Signal-Desktop's ts/util/getDeleteMaxAgeMs.dom.ts.
 constexpr auto kDeleteForEveryoneMaxAge = int64(24 * 60 * 60 * 1000);
 
+// The longest text that goes, Signal-Desktop's
+// MAX_BODY_ATTACHMENT_BYTE_LENGTH from ts/util/longAttachment.std.ts.
+constexpr auto kMaxTextBytes = 64 * 1024;
+
 // What Signal-Desktop's media picker accepts, from
 // ts/util/GoogleChrome.std.ts.
 [[nodiscard]] QString MediaFilter() {
@@ -1198,7 +1202,7 @@ bool Widget::sendMimeData(not_null<const QMimeData*> data) {
 }
 
 void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
-	if (!canSend() || _id.isEmpty()) {
+	if (!canSend() || _id.isEmpty() || tooLong(composedText())) {
 		return;
 	} else if (confirmSafety([=] { sendFiles(prepare); })) {
 		return;
@@ -1464,9 +1468,19 @@ Data::FormattedText Widget::composedText() const {
 	return Data::ParseComposed(_field->getTextWithAppliedMarkdown());
 }
 
+bool Widget::tooLong(const Data::FormattedText &text) {
+	if (text.body.toUtf8().size() <= kMaxTextBytes) {
+		return false;
+	}
+	Ui::Toast::Show(window(), u"Message body is too long."_q);
+	return true;
+}
+
 void Widget::send() {
 	const auto text = composedText();
-	if (_editing) {
+	if (tooLong(text)) {
+		return;
+	} else if (_editing) {
 		const auto editing = *_editing;
 		auto preview = takeLinkPreview(text);
 		cancelEditing();

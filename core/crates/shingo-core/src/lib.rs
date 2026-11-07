@@ -21,6 +21,7 @@ mod https;
 mod info;
 mod keys;
 mod link_previews;
+mod long_text;
 mod messages;
 mod net;
 mod outgoing;
@@ -34,6 +35,7 @@ mod storage;
 mod store;
 mod text;
 mod transfer;
+mod unsupported;
 mod voice;
 
 use text::BodyRange;
@@ -1757,6 +1759,26 @@ impl Shared {
         }
     }
 
+    /// The body a message goes with: over 2 KiB, cut short, with the full
+    /// text as an attachment to go ahead of the others, like
+    /// Signal-Desktop's sendNormalMessage.
+    async fn long_body(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        body: &str,
+    ) -> Result<(String, Option<proto::AttachmentPointer>), SendError> {
+        if !long_text::too_long(body) {
+            return Ok((body.to_owned(), None));
+        }
+        let upload = Upload {
+            attachment: long_text::attachment(body.len()),
+            data: Some(body.as_bytes().to_vec()),
+            waveform: None,
+        };
+        let pointer = self.upload(chat, upload).await?;
+        Ok((long_text::trim(body), Some(pointer)))
+    }
+
     async fn send_message(
         self: Arc<Self>,
         conversation_id: String,
@@ -1770,6 +1792,10 @@ impl Shared {
             log::error!("can't send before linking");
             return;
         };
+        if body.len() > long_text::MAX_TEXT_BYTES {
+            self.push_error("Message body is too long.");
+            return;
+        }
         let _queue = self.send_queue.lock().await;
         let quote = match quote.map(|id| self.store.quote_of(id)).transpose() {
             Ok(quote) => quote.flatten(),
@@ -1843,10 +1869,11 @@ impl Shared {
                             .pop(),
                         _ => None,
                     };
+                    let (body, long_text) = self.long_body(&chat, &message.body).await?;
                     let data = proto::DataMessage {
-                        body: Some(message.body.clone()).filter(|body| !body.is_empty()),
+                        body: Some(body).filter(|body| !body.is_empty()),
                         body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
-                        attachments: pointers,
+                        attachments: long_text.into_iter().chain(pointers).collect(),
                         quote: quote.as_ref().map(|quote| proto::data_message::Quote {
                             id: Some(quote.sent_at),
                             author_aci: Some(quote.author.clone()),
@@ -2405,6 +2432,7 @@ impl Shared {
         let editable = message.outgoing
             && !message.service
             && !message.deleted
+            && !message.unsupported
             && !matches!(
                 message.status,
                 messages::MessageStatus::Failed | messages::MessageStatus::Sending
@@ -2415,12 +2443,15 @@ impl Shared {
         if !editable {
             self.push_error("This message can't be edited anymore.");
             return;
+        } else if body.len() > long_text::MAX_TEXT_BYTES {
+            self.push_error("Message body is too long.");
+            return;
         }
         let Some(chat) = self.chat.read().await.clone() else {
             self.push_error("Can't edit messages while offline.");
             return;
         };
-        let attachments = match self.store.attachment_pointers(id) {
+        let attachments: Vec<proto::AttachmentPointer> = match self.store.attachment_pointers(id) {
             Ok(pointers) => pointers
                 .iter()
                 .filter_map(|pointer| proto::AttachmentPointer::decode(pointer.as_slice()).ok())
@@ -2475,10 +2506,11 @@ impl Shared {
                     .and_then(|image| image.pointer.as_deref())
                     .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok()),
             };
+            let (sent_body, long_text) = self.long_body(&chat, &body).await?;
             let data = proto::DataMessage {
-                body: Some(body.clone()),
+                body: Some(sent_body),
                 body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
-                attachments,
+                attachments: long_text.into_iter().chain(attachments).collect(),
                 expire_timer: (expire_timer > 0).then_some(expire_timer),
                 preview: preview
                     .iter()
@@ -2503,6 +2535,10 @@ impl Shared {
         match result {
             Ok(image) => {
                 if let Err(error) = self.store.edit_message(id, &body, &ranges, timestamp) {
+                    log::error!("database error: {error}");
+                }
+                // A long text the phone sent it with is no longer its text.
+                if let Err(error) = self.store.replace_long_text(id, None) {
                     log::error!("database error: {error}");
                 }
                 let changed = new_preview || (had_one && preview.is_none());
@@ -3368,7 +3404,13 @@ impl Shared {
                 .map_err(|error| error.to_string())?;
             self.store
                 .set_attachment_file(id, &file)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            if long_text::is_content_type(&download.content_type) {
+                self.store
+                    .apply_long_text(id, &data)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
         });
         if let Err(error) = stored {
             log::warn!("failed to download an attachment: {error}");

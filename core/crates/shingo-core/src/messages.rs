@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
 use crate::link_previews::{self, LinkPreview, NewLinkPreview};
+use crate::long_text;
 use crate::safety::VerifiedState;
 use crate::call_history::CallItem;
 use crate::text::BodyRange;
@@ -138,6 +139,8 @@ pub struct Message {
     pub call: Option<CallItem>,
     /// What a link in the body is, as the sender's app saw it.
     pub link_preview: Option<LinkPreview>,
+    /// Something Shingo can't show yet, like a poll; the body says what.
+    pub unsupported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -218,6 +221,7 @@ pub struct StoredMessage {
     pub service: bool,
     pub deleted: bool,
     pub edit_count: u32,
+    pub unsupported: bool,
 }
 
 const KIND_GROUP_CHANGE: i64 = 1;
@@ -493,7 +497,14 @@ pub(crate) fn insert_message_row(
         return Ok(None);
     }
     let id = connection.last_insert_rowid();
-    for (position, attachment) in message.attachments.iter().enumerate() {
+    // The first long text is the body, any others go, like
+    // Signal-Desktop's partitionBodyAndNormalAttachments.
+    let (long_texts, files): (Vec<_>, Vec<_>) =
+        message.attachments.iter().partition(|attachment| long_text::is_long_text(attachment));
+    if let Some(long_text) = long_texts.first() {
+        insert_attachment_row(connection, id, long_text::POSITION, long_text)?;
+    }
+    for (position, attachment) in files.into_iter().enumerate() {
         insert_attachment_row(connection, id, position as i64, attachment)?;
     }
     if let Some(preview) = message.link_preview {
@@ -507,7 +518,7 @@ pub(crate) fn insert_message_row(
 }
 
 /// Stores one of a message's attachments; a link preview's picture is at
-/// position -1, out of the message's list.
+/// position -1 and a long text at -2, out of the message's list.
 pub(crate) fn insert_attachment_row(
     connection: &rusqlite::Connection,
     message_id: i64,
@@ -1038,6 +1049,7 @@ impl Store {
             body_ranges: Vec::new(),
             call: None,
             link_preview: None,
+            unsupported: false,
         }))
     }
 
@@ -1333,13 +1345,12 @@ impl Store {
         let text = connection
             .query_row(
                 "SELECT body, body_ranges FROM messages
-                 WHERE id = ?1 AND kind = 0 AND deleted = 0",
+                 WHERE id = ?1 AND kind = 0 AND deleted = 0 AND unsupported = 0",
                 [id],
                 |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                        ranges_from_column(row.get(1)?),
-                    ))
+                    let body = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+                    let ranges = crate::text::fitting(&body, ranges_from_column(row.get(1)?));
+                    Ok((body, ranges))
                 },
             )
             .optional()?;
@@ -1472,6 +1483,13 @@ impl Store {
                 MessageStatus::Sent.column()
             ],
         )?;
+        Ok(())
+    }
+
+    /// Marks a message whose body says what it has that we can't show.
+    pub fn mark_unsupported(&self, id: i64) -> Result<()> {
+        self.connection()
+            .execute("UPDATE messages SET unsupported = 1 WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -1939,7 +1957,8 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
-        quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges
+        quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges,
+        unsupported
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -1958,6 +1977,9 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
     } else {
         None
     };
+    let body = row.get::<_, Option<String>>(5)?.unwrap_or_default();
+    // A long text's ranges reach past the body until it's downloaded.
+    let body_ranges = crate::text::fitting(&body, ranges_from_column(row.get(18)?));
     Ok(MessageRow {
         message: Message {
             id: row.get(0)?,
@@ -1965,7 +1987,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             author: row.get(2)?,
             outgoing: row.get(3)?,
             sent_at: row.get::<_, i64>(4)? as u64,
-            body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            body,
             status: MessageStatus::from_column(row.get(6)?),
             service,
             edited: row.get::<_, Option<i64>>(9)?.is_some(),
@@ -1976,9 +1998,10 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             reactions: Vec::new(),
             expire_timer: row.get(16)?,
             expires_at: row.get::<_, Option<i64>>(17)?.map(|at| at as u64),
-            body_ranges: ranges_from_column(row.get(18)?),
+            body_ranges,
             call,
             link_preview: None,
+            unsupported: row.get(19)?,
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {
@@ -2000,7 +2023,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
 }
 
 const STORED_MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at,
-        status, kind, deleted, edit_count
+        status, kind, deleted, edit_count, unsupported
     FROM messages";
 
 fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
@@ -2014,6 +2037,7 @@ fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMe
         service: row.get::<_, i64>(6)? == KIND_GROUP_CHANGE,
         deleted: row.get(7)?,
         edit_count: row.get(8)?,
+        unsupported: row.get(9)?,
     })
 }
 

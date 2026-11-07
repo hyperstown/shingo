@@ -3,8 +3,8 @@
 //! for what Shingo shows: contacts, groups, chats with their settings, and
 //! messages with their attachments, quotes, reactions and edits, with the
 //! notices about group changes, timers and safety numbers. Like our
-//! receiver we leave out stories, calls, payments, polls, shared contacts
-//! and view-once media.
+//! receiver we leave out stories, and payments, polls, shared contacts
+//! and view-once media come as messages that say what they were.
 
 use std::collections::HashMap;
 
@@ -15,6 +15,7 @@ use rusqlite::params;
 
 use crate::groups::{GroupChange, GroupUpdate};
 use crate::link_previews::{self, NewLinkPreview};
+use crate::long_text;
 use crate::messages::{
     self, AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment,
     NewMessage, NewQuote,
@@ -23,6 +24,7 @@ use crate::proto::{self, backups};
 use crate::safety::VerifiedState;
 use crate::store::{Store, StoreError};
 use crate::text::{BodyRange, TextStyle};
+use crate::unsupported::{self, Notice};
 
 /// The only backup version there is, from Signal-Desktop's
 /// `BACKUP_VERSION`.
@@ -115,14 +117,14 @@ fn join_name(given: &str, family: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// The ranges we can show, dropping ones outside the body. Mirrors
-/// `#fromBodyRanges`.
-fn body_ranges(text: &backups::Text) -> Vec<BodyRange> {
+/// The ranges we can show, dropping ones outside the body unless they
+/// are in a long text's. Mirrors `#fromBodyRanges`.
+fn body_ranges(text: &backups::Text, long_text: bool) -> Vec<BodyRange> {
     use backups::body_range::{AssociatedValue, Style};
     let length = text.body.encode_utf16().count() as u64;
     text.body_ranges
         .iter()
-        .filter(|range| u64::from(range.start) + u64::from(range.length) <= length)
+        .filter(|range| long_text || u64::from(range.start) + u64::from(range.length) <= length)
         .filter_map(|range| {
             let (mention, style) = match range.associated_value.as_ref()? {
                 AssociatedValue::MentionAci(aci) => (Some(aci_string(aci)?), None),
@@ -218,6 +220,38 @@ fn attachment(pointer: &backups::FilePointer, flags: u32, sticker: bool) -> NewA
         file: None,
         state,
     }
+}
+
+/// A message's full text, which downloads right away like a received
+/// one's.
+fn long_text(pointer: &backups::FilePointer) -> NewAttachment {
+    let mut attachment = attachment(pointer, 0, false);
+    attachment.content_type = long_text::CONTENT_TYPE.to_owned();
+    if attachment.state != AttachmentState::Failed {
+        attachment.state = long_text::download_state(attachment.size);
+    }
+    attachment
+}
+
+/// A shared contact, as a notice.
+fn contact_notice(contact: &backups::ContactAttachment) -> Notice {
+    let name = contact.name.clone().unwrap_or_default();
+    unsupported::contact_notice(
+        [
+            &name.prefix,
+            &name.given_name,
+            &name.middle_name,
+            &name.family_name,
+            &name.suffix,
+        ],
+        &name.nickname,
+        &contact.organization,
+        contact
+            .number
+            .iter()
+            .map(|number| number.value.as_str())
+            .chain(contact.email.iter().map(|email| email.value.as_str())),
+    )
 }
 
 fn message_attachment(attachment: &backups::MessageAttachment) -> Option<NewAttachment> {
@@ -807,13 +841,15 @@ impl<'a> Importer<'a> {
         let mut preview = None;
         let mut reactions: &[backups::Reaction] = &[];
         let mut deleted = false;
+        let mut notice = None;
         match content {
             Item::StandardMessage(message) => {
                 if let Some(text) = &message.text {
                     body.clone_from(&text.body);
-                    ranges = body_ranges(text);
+                    ranges = body_ranges(text, message.long_text.is_some());
                 }
                 attachments = message.attachments.iter().filter_map(message_attachment).collect();
+                attachments.extend(message.long_text.as_ref().map(long_text));
                 quote = message.quote.as_ref().and_then(|quote| self.quote(quote));
                 preview = link_previews::received(
                     &body,
@@ -852,8 +888,35 @@ impl<'a> Importer<'a> {
                 };
                 if let Some(text) = &reply.text {
                     body.clone_from(&text.body);
-                    ranges = body_ranges(text);
+                    ranges = body_ranges(text, reply.long_text.is_some());
                 }
+                attachments.extend(reply.long_text.as_ref().map(long_text));
+                reactions = &message.reactions;
+            }
+            Item::ContactMessage(message) => {
+                let Some(contact) = &message.contact else {
+                    self.counts.skipped += 1;
+                    return Ok(());
+                };
+                notice = Some(contact_notice(contact));
+                reactions = &message.reactions;
+            }
+            Item::Poll(poll) => {
+                notice = Some(unsupported::poll_notice(
+                    &poll.question,
+                    poll.options.iter().map(|option| option.option.as_str()),
+                ));
+                reactions = &poll.reactions;
+            }
+            Item::PaymentNotification(payment) => {
+                notice = Some(unsupported::payment(payment.note.as_deref()));
+            }
+            Item::GiftBadge(_) => notice = Some(unsupported::donation(outgoing)),
+            Item::ViewOnceMessage(message) => {
+                let pointer = message.attachment.as_ref().and_then(|attachment| attachment.pointer.as_ref());
+                notice = Some(unsupported::view_once(
+                    pointer.and_then(|pointer| pointer.content_type.as_deref()),
+                ));
                 reactions = &message.reactions;
             }
             Item::RemoteDeletedMessage(_) | Item::AdminDeletedMessage(_) => deleted = true,
@@ -865,10 +928,11 @@ impl<'a> Importer<'a> {
             Item::UpdateMessage(update) => {
                 return self.notice(&conversation_id, &author, item.date_sent, update);
             }
-            _ => {
-                self.counts.skipped += 1;
-                return Ok(());
-            }
+        }
+        let unsupported = notice.is_some();
+        if let Some(notice) = notice {
+            body = notice.body;
+            ranges = notice.ranges;
         }
         if body.is_empty() && attachments.is_empty() && !deleted {
             self.counts.skipped += 1;
@@ -910,6 +974,9 @@ impl<'a> Importer<'a> {
                     params![id, item.date_sent as i64, item.revisions.len() as i64],
                 )?;
             }
+            if unsupported {
+                connection.execute("UPDATE messages SET unsupported = 1 WHERE id = ?1", [id])?;
+            }
             for receipt in &receipts {
                 connection.execute(
                     "INSERT OR REPLACE INTO receipts (message_id, recipient, delivered_at, read_at)
@@ -941,7 +1008,7 @@ impl<'a> Importer<'a> {
         let (text, ranges) = quote
             .text
             .as_ref()
-            .map(|text| (text.body.clone(), body_ranges(text)))
+            .map(|text| (text.body.clone(), body_ranges(text, false)))
             .unwrap_or_default();
         Some(NewQuote {
             sent_at: quote.target_sent_timestamp.unwrap_or_default(),
@@ -1197,6 +1264,27 @@ pub(crate) mod sample {
             }),
             ..Default::default()
         });
+        // Its full text, which its formatting reaches into.
+        reply.long_text = Some(backups::FilePointer {
+            locator_info: Some(backups::file_pointer::LocatorInfo {
+                key: vec![4; 64],
+                size: 5_000,
+                transit_cdn_key: Some("def".into()),
+                transit_cdn_number: Some(3),
+                integrity_check: Some(
+                    backups::file_pointer::locator_info::IntegrityCheck::PlaintextHash(vec![5; 32]),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        reply.text.as_mut().unwrap().body_ranges.push(backups::BodyRange {
+            start: 8,
+            length: 4,
+            associated_value: Some(backups::body_range::AssociatedValue::Style(
+                backups::body_range::Style::Italic.into(),
+            )),
+        });
         let mut edited = backups::ChatItem {
             chat_id: 10,
             author_id: 2,
@@ -1319,7 +1407,22 @@ pub(crate) mod sample {
                     )),
                 }),
             ),
-            incoming(10, 2, now - 4_000, false, Item::Poll(Default::default())),
+            incoming(
+                10,
+                2,
+                now - 4_000,
+                false,
+                Item::Poll(backups::Poll {
+                    question: "Lunch?".into(),
+                    options: ["Pizza", "Sushi"]
+                        .map(|option| backups::poll::PollOption {
+                            option: option.into(),
+                            votes: Vec::new(),
+                        })
+                        .into(),
+                    ..Default::default()
+                }),
+            ),
             frame(FrameItem::ChatItem(backups::ChatItem {
                 chat_id: 11,
                 author_id: 2,
@@ -1396,8 +1499,8 @@ pub(crate) mod tests {
         let (counts, profile) = import(&store, sample());
         assert_eq!(counts.contacts, 1);
         assert_eq!(counts.groups, 1);
-        // The poll, the chat with someone known by number and its message.
-        assert_eq!(counts.skipped, 3);
+        // The chat with someone known by number and its message.
+        assert_eq!(counts.skipped, 2);
         assert_eq!(profile.unwrap().given_name, "Felix");
         assert!(crate::account::read_receipts(&store, &crate::account::tests::sample(
             &libsignal_protocol::IdentityKeyPair::generate(&mut rand::rng())
@@ -1409,12 +1512,23 @@ pub(crate) mod tests {
         assert_eq!(chat.phone.as_deref(), Some("+15550001111"));
         assert_eq!(chat.pinned, 1);
         assert!(chat.muted);
-        assert_eq!(chat.unread, 0);
-        assert_eq!(chat.last_activity, NOW - 4_500);
+        assert_eq!(chat.unread, 1);
+        assert_eq!(chat.last_activity, NOW - 4_000);
 
         let messages = store.messages(&alice, None, 50).unwrap();
         let bodies: Vec<&str> = messages.iter().map(|message| message.body.as_str()).collect();
-        assert_eq!(bodies, ["hello there", "look", "fixed", "", "Missed video call"]);
+        assert_eq!(
+            bodies,
+            [
+                "hello there",
+                "look",
+                "fixed",
+                "",
+                "Missed video call",
+                "Poll: Lunch?\n• Pizza\n• Sushi\nShingo can't show polls yet; vote on your phone.",
+            ]
+        );
+        assert!(messages[5].unsupported && !messages[0].unsupported);
         let first = &messages[0];
         assert_eq!(first.body_ranges[0].style, Some(TextStyle::Bold));
         assert_eq!(first.reactions[0].emoji, "👍");
@@ -1431,6 +1545,25 @@ pub(crate) mod tests {
         let pointer = proto::AttachmentPointer::decode(download.pointer.as_slice()).unwrap();
         assert_eq!(pointer.cdn_number, Some(3));
         assert_eq!(store.receipts(reply.id).unwrap()[0].recipient, alice);
+        // The full text waits out of the files; once it's here it's the
+        // body, with the formatting that reaches into it.
+        assert_eq!(reply.attachments.len(), 1);
+        assert!(reply.body_ranges.is_empty());
+        let long_text = store
+            .connection()
+            .query_row(
+                "SELECT id FROM attachments WHERE message_id = ?1 AND position = -2",
+                [reply.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert!(store.attachments_to_download().unwrap().contains(&long_text));
+        let download = store.attachment_download(long_text).unwrap().unwrap();
+        assert_eq!(download.content_type, long_text::CONTENT_TYPE);
+        store.apply_long_text(long_text, "look at this".as_bytes()).unwrap();
+        let full = store.message(reply.id).unwrap().unwrap();
+        assert_eq!(full.body, "look at this");
+        assert_eq!(full.body_ranges[0].style, Some(TextStyle::Italic));
         let edited = &messages[2];
         assert!(edited.edited);
         assert_eq!(edited.sent_at, NOW - 7_000);
@@ -1454,7 +1587,7 @@ pub(crate) mod tests {
 
         // Importing again changes nothing.
         let (again, _) = import(&store, sample());
-        assert_eq!((counts.messages, again.messages), (7, 0));
-        assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 5);
+        assert_eq!((counts.messages, again.messages), (8, 0));
+        assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 6);
     }
 }
