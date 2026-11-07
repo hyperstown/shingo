@@ -20,6 +20,7 @@
 #include <QtCore/QDate>
 #include <QtCore/QFileInfo>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QTextBoundaryFinder>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QGuiApplication>
@@ -59,6 +60,48 @@ constexpr auto kPreviewLines = 5;
 constexpr auto kPreviewThumbMinLines = 2;
 // Signal-Desktop's shouldUseFullSizeLinkPreviewImage.
 constexpr auto kPreviewFullSizeMin = 200;
+
+// Long texts show this many characters at first and this many more with
+// each "Read more", and fold only when that hides more than the buffer;
+// Signal-Desktop's MessageBodyReadMore.dom.tsx.
+constexpr auto kReadMoreInitial = 800;
+constexpr auto kReadMoreStep = 3000;
+constexpr auto kReadMoreBuffer = 100;
+
+const auto kReadMoreUrl = u"internal:read_more"_q;
+
+// The text up to about `limit` with "Read more" after it, ending on a
+// whole grapheme and never inside a link, like Signal-Desktop's
+// graphemeAndLinkAwareSlice; nothing when it all fits.
+[[nodiscard]] std::optional<TextWithEntities> ReadMoreSlice(
+		const TextWithEntities &text,
+		int limit) {
+	if (text.text.size() <= limit + kReadMoreBuffer) {
+		return std::nullopt;
+	}
+	auto finder = QTextBoundaryFinder(
+		QTextBoundaryFinder::Grapheme,
+		text.text);
+	finder.setPosition(limit);
+	auto cut = finder.isAtBoundary() ? limit : finder.toNextBoundary();
+	for (const auto &entity : text.entities) {
+		const auto type = entity.type();
+		const auto link = (type == EntityType::Url)
+			|| (type == EntityType::CustomUrl)
+			|| (type == EntityType::Email);
+		const auto till = entity.offset() + entity.length();
+		if (link && entity.offset() < cut && till > cut) {
+			cut = till;
+		}
+	}
+	if (cut < 0 || cut >= text.text.size()) {
+		return std::nullopt;
+	}
+	auto result = Ui::Text::Mid(text, 0, cut);
+	result.append(u"... "_q);
+	result.append(Ui::Text::Link(u"Read more"_q, kReadMoreUrl));
+	return result;
+}
 
 [[nodiscard]] bool Attached(const Data::Message &a, const Data::Message &b) {
 	return !a.service
@@ -375,6 +418,10 @@ rpl::producer<int> ListWidget::scrollToRequests() const {
 	return _scrollToRequests.events();
 }
 
+rpl::producer<int> ListWidget::keepScrollRequests() const {
+	return _keepScrollRequests.events();
+}
+
 void ListWidget::jumpTo(int64 messageId) {
 	if (!messageId) {
 		return;
@@ -469,9 +516,14 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 			st::msgTextStyle,
 			Ui::Text::Italic(u"This message was deleted."_q));
 	} else {
+		auto text = Data::RichText(_session, Data::MessageText(message));
+		const auto limit = _textLimits.find(message.id);
+		auto folded = ReadMoreSlice(
+			text,
+			(limit != end(_textLimits)) ? limit->second : kReadMoreInitial);
 		result.text.setMarkedText(
 			st::msgTextStyle,
-			Data::RichText(_session, Data::MessageText(message)),
+			folded ? std::move(*folded) : std::move(text),
 			kMarkupTextOptions,
 			{ .repaint = _repaint });
 		if (result.text.hasSpoilers()) {
@@ -1158,11 +1210,24 @@ void ListWidget::activate(const Hit &hit) {
 	const auto mention = url
 		? Data::MentionFromUrl(url->originalUrl())
 		: QString();
-	if (!mention.isEmpty()) {
+	if (url && url->originalUrl() == kReadMoreUrl) {
+		readMore(hit.element);
+	} else if (!mention.isEmpty()) {
 		_profileRequests.fire_copy(mention);
 	} else {
 		hit.link->onClick({ Qt::LeftButton });
 	}
+}
+
+void ListWidget::readMore(int index) {
+	const auto message = _elements[index].data;
+	const auto i = _textLimits.find(message.id);
+	_textLimits[message.id] = ((i != end(_textLimits))
+		? i->second
+		: kReadMoreInitial) + kReadMoreStep;
+	const auto top = _visibleTop;
+	updateMessage(message);
+	_keepScrollRequests.fire_copy(top);
 }
 
 auto ListWidget::media(Hit hit) const -> const Media * {

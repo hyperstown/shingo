@@ -1379,6 +1379,10 @@ void Widget::createList() {
 		// Some of the messages before it stay in view, like in Telegram.
 		_scroll->scrollToY(top - _scroll->height() / 3);
 	}, _list->lifetime());
+	_list->keepScrollRequests(
+	) | rpl::on_next([=](int top) {
+		_scroll->scrollToY(top);
+	}, _list->lifetime());
 	_list->deleteRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		confirmDelete(message);

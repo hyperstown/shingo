@@ -69,6 +69,9 @@ public:
 
 	// Where the list wants to scroll to show a message: its top.
 	[[nodiscard]] rpl::producer<int> scrollToRequests() const;
+	// Where the visible part has to start to stay where it was, as more
+	// of a long text shows below.
+	[[nodiscard]] rpl::producer<int> keepScrollRequests() const;
 	void jumpTo(int64 messageId);
 
 	// Our newest message that can still be edited, for the Up key.
@@ -170,6 +173,8 @@ private:
 	[[nodiscard]] const Media *media(Hit hit) const;
 	void activate(const Data::Attachment &attachment);
 	void activate(const Hit &hit);
+	// Shows more of a long text.
+	void readMore(int index);
 	void saveAs(const Data::Attachment &attachment);
 
 	void paintDay(QPainter &p, const QString &title, int top) const;
@@ -269,6 +274,8 @@ private:
 	base::flat_set<int64> _decoding;
 	base::flat_map<QString, QImage> _thumbnails;
 	int64 _jumpTarget = 0;
+	// How much of a long text shows, once "Read more" was clicked.
+	base::flat_map<int64, int> _textLimits;
 	int64 _highlighted = 0;
 	Ui::Animations::Simple _highlight;
 	Ui::Animations::Basic _loadingAnimation;
@@ -287,6 +294,7 @@ private:
 	rpl::event_stream<bool> _callRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;
+	rpl::event_stream<int> _keepScrollRequests;
 
 };
 
