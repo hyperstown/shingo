@@ -23,6 +23,12 @@ pub struct ConversationInfo {
     pub members: Vec<Member>,
     /// People invited to the group who haven't joined yet.
     pub invited: Vec<Invited>,
+    /// Who asked to join through the group link.
+    pub requests: Vec<String>,
+    /// The group's signal.group link, when it's on.
+    pub link: Option<String>,
+    /// Joining through the link needs an admin's approval.
+    pub link_approval: bool,
     /// The groups we're in with this person, the most active first.
     pub common_groups: Vec<String>,
     pub photos: u32,
@@ -133,6 +139,38 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut statement = connection.prepare(
+            "SELECT member FROM group_pending
+             WHERE group_id = ?1 AND requesting = 1 ORDER BY timestamp",
+        )?;
+        let requests = statement
+            .query_map([id], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        let (link, link_approval) = connection
+            .query_row(
+                "SELECT master_key, invite_link_password, link_access FROM groups
+                 WHERE id = ?1 AND is_member = 1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        crate::groups::Access::from_column(row.get(2)?),
+                    ))
+                },
+            )
+            .optional()?
+            .map(|(master_key, password, access)| {
+                let on = matches!(access, crate::groups::Access::Any | crate::groups::Access::Admin);
+                (
+                    password
+                        .filter(|_| on)
+                        .map(|password| crate::groups::invite_link(&master_key, &password)),
+                    access == crate::groups::Access::Admin,
+                )
+            })
+            .unwrap_or_default();
+
+        let mut statement = connection.prepare(
             "SELECT member, added_by FROM group_pending
              WHERE group_id = ?1 AND requesting = 0 ORDER BY timestamp",
         )?;
@@ -165,6 +203,9 @@ impl Store {
             description,
             members,
             invited,
+            requests,
+            link,
+            link_approval,
             common_groups,
             photos: 0,
             videos: 0,

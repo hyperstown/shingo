@@ -897,6 +897,19 @@ impl Receiver {
         let mut events = Vec::new();
         let direct = group.is_none();
         if let Some(change) = group.and_then(|group| group.change) {
+            // An admin answered our request to join.
+            let us = self.aci.service_id_string();
+            let answered = change.updates.iter().any(|update| {
+                matches!(
+                    update,
+                    groups::GroupUpdate::JoinApproved { member }
+                        | groups::GroupUpdate::JoinDenied { member }
+                        if *member == us
+                )
+            });
+            if answered {
+                self.store.clear_join_request(&conversation_id)?;
+            }
             let stored = self.store.insert_group_change(
                 &conversation_id,
                 &sender.service_id,

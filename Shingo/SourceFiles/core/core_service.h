@@ -201,6 +201,22 @@ public:
 		const QString &conversationId,
 		const QString &member,
 		bool admin);
+	// Lets someone who asked through the group link in, or not.
+	void answerJoinRequest(
+		const QString &conversationId,
+		const QString &member,
+		bool approve);
+	// The group link on or off, with or without the admins' approval;
+	// `reset` makes a new link.
+	void setGroupLink(
+		const QString &conversationId,
+		bool enabled,
+		bool approval,
+		bool reset);
+	// Answered with groupLinks().
+	void loadGroupLink(const QString &url);
+	// Joins through a group link, or asks to; then groupJoined().
+	void joinGroup(const QString &url);
 	void updateGroup(
 		const QString &conversationId,
 		const Data::GroupEdit &edit);
@@ -324,6 +340,8 @@ public:
 		-> rpl::producer<Data::ExportProgress>;
 	[[nodiscard]] rpl::producer<Data::ExportResult> exportResults() const;
 	[[nodiscard]] rpl::producer<QString> groupCreated() const;
+	[[nodiscard]] rpl::producer<QString> groupJoined() const;
+	[[nodiscard]] rpl::producer<Data::GroupLink> groupLinks() const;
 	// What the network says about calls, for the calls library: the
 	// call_signal, call_signal_sent, ice_servers, call_opaque,
 	// group_call_auth, call_link_auth and group_call_update events as
@@ -374,6 +392,8 @@ private:
 	rpl::event_stream<Data::ExportProgress> _exportProgress;
 	rpl::event_stream<Data::ExportResult> _exportResults;
 	rpl::event_stream<QString> _groupCreated;
+	rpl::event_stream<QString> _groupJoined;
+	rpl::event_stream<Data::GroupLink> _groupLinks;
 	rpl::event_stream<QCborMap> _callEvents;
 	rpl::event_stream<std::vector<Data::CallRecord>> _callsLoaded;
 	rpl::event_stream<std::vector<Data::CallLink>> _callLinksLoaded;

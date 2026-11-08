@@ -7,6 +7,7 @@
 #include "history/history_chat_actions.h"
 #include "contacts/new_group_box.h"
 #include "info/info_edit_group_box.h"
+#include "info/info_group_link_box.h"
 #include "info/info_nickname_box.h"
 #include "info/info_peer_list.h"
 #include "info/info_safety_box.h"
@@ -109,6 +110,10 @@ void AddRightLabel(
 [[nodiscard]] QString CoverStatus(const Data::Conversation &conversation) {
 	if (!conversation.group) {
 		return QString();
+	} else if (conversation.invited) {
+		return u"You were invited"_q;
+	} else if (conversation.requesting) {
+		return u"Request to join pending"_q;
 	} else if (conversation.left) {
 		return u"You are not a member"_q;
 	}
@@ -676,6 +681,22 @@ void ProfileWidget::addDetails() {
 				copy(_info.description),
 			});
 		}
+		// Signal-Desktop's "Group link", for admins to manage and members
+		// to share.
+		if (conversation->admin || !_info.link.isEmpty()) {
+			const auto session = _session;
+			const auto id = _id;
+			const auto showBox = _showBox;
+			rows.push_back({
+				(_info.link.isEmpty()
+					? u"Off"_q
+					: _info.linkApproval
+					? u"On, admins approve new members"_q
+					: u"On"_q),
+				u"Group link"_q,
+				[=] { showBox(Box(GroupLinkBox, session, id, _info)); },
+			});
+		}
 	} else {
 		const auto phone = _session->isSelf(_id)
 			? _session->service()->account().number
@@ -881,7 +902,72 @@ void ProfileWidget::addMembers() {
 			showInvitedMenu(request.id, request.globalPosition);
 		}, invited->lifetime());
 	}
+
+	// People asking to join through the group link, for admins to answer.
+	if (!_info.requests.empty()) {
+		card->add(MembersHeader(
+			card,
+			Count(int(_info.requests.size()), u"REQUEST"_q, u"REQUESTS"_q),
+			false));
+		auto rows = std::vector<Data::GroupMember>();
+		for (const auto &request : _info.requests) {
+			rows.push_back({ .id = request });
+		}
+		const auto requests = card->add(object_ptr<PeerList>(
+			card,
+			_session,
+			std::move(rows)));
+		requests->setStatus([](const QString &) {
+			return u"Requested to join"_q;
+		});
+		requests->clicks(
+		) | rpl::start_to_stream(_memberRequests, requests->lifetime());
+		requests->menuRequests(
+		) | rpl::on_next([=](const PeerList::MenuRequest &request) {
+			showRequestMenu(request.id, request.globalPosition);
+		}, requests->lifetime());
+	}
 	finishCard(card);
+}
+
+// Signal-Desktop's PendingRequests: approving or denying.
+void ProfileWidget::showRequestMenu(const QString &member, QPoint position) {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation || !conversation->admin) {
+		return;
+	}
+	const auto name = _session->name(member);
+	const auto service = _session->service();
+	const auto id = _id;
+	const auto showBox = _showBox;
+	const auto link = !_info.link.isEmpty();
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu.get());
+	addAction(u"Approve Request"_q, [=] {
+		Confirm(
+			showBox,
+			u"Approve request from \"%1\"?"_q.arg(name),
+			u"Approve Request"_q,
+			false,
+			[=] { service->answerJoinRequest(id, member, true); });
+	}, &st::infoMenuIconAdmin);
+	addAction({
+		.text = u"Deny Request"_q,
+		.handler = [=] {
+			Confirm(
+				showBox,
+				(link
+					? u"Deny request from \"%1\"? They will not be able to "
+						"request to join via the group link again."_q
+					: u"Deny request from \"%1\"?"_q).arg(name),
+				u"Deny Request"_q,
+				true,
+				[=] { service->answerJoinRequest(id, member, false); });
+		},
+		.icon = &st::infoMenuIconRemove,
+		.isAttention = true,
+	});
+	_menu->popup(position);
 }
 
 // Signal-Desktop's ContactModal for admins: roles and removing.

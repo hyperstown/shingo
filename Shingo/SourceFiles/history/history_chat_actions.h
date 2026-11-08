@@ -35,6 +35,12 @@ void ConfirmLeaveGroup(
 	const QString &id,
 	Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
+// Asks, then takes back our request to join a group through its link.
+void ConfirmCancelJoinRequest(
+	not_null<Data::Session*> session,
+	const QString &id,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox);
+
 // Asks, then blocks a group and leaves it, or unblocks it.
 void ConfirmBlockGroup(
 	not_null<Data::Session*> session,

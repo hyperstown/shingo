@@ -63,6 +63,8 @@ struct Conversation {
 	bool lastAdmin = false;
 	// Invited and not answered yet.
 	bool invited = false;
+	// Asked to join through the group link, waiting for an admin.
+	bool requesting = false;
 	// May change the name, avatar, description and timer.
 	bool canEdit = false;
 	bool canAddMembers = false;
@@ -136,6 +138,24 @@ struct Attachment {
 			|| (state == AttachmentState::Downloading)
 			|| (state == AttachmentState::Uploading);
 	}
+};
+
+// What a group link shows before joining, or why it can't be used.
+struct GroupLink {
+	QString url;
+	QString conversationId;
+	QString title;
+	QString description;
+	int memberCount = 0;
+	// An admin has to let us in.
+	bool approval = false;
+	// We asked to join already.
+	bool requested = false;
+	// We're in it already.
+	bool member = false;
+	QString avatar;
+	// "revoked", "banned", "ended" or "failed"; empty when it can be used.
+	QString error;
 };
 
 // Changes to a group's name, description and avatar; what's unset stays.
@@ -344,6 +364,12 @@ struct ConversationInfo {
 	QString description;
 	std::vector<GroupMember> members;
 	std::vector<GroupInvited> invited;
+	// Who asked to join through the group link.
+	std::vector<QString> requests;
+	// The group's signal.group link, when it's on.
+	QString link;
+	// Joining through the link needs an admin's approval.
+	bool linkApproval = false;
 	// The groups we're in with this person, the most active first.
 	std::vector<QString> commonGroups;
 	int photos = 0;

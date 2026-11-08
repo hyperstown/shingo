@@ -54,6 +54,11 @@ pub enum GroupError {
     Conflict,
     #[error("the group doesn't let us make this change")]
     NotAllowed,
+    /// An admin removed us: no joining through the link.
+    #[error("banned from the group link")]
+    Banned,
+    #[error("the group was ended")]
+    Ended,
     #[error("group not found")]
     NotFound,
     #[error("server: {0}")]
@@ -196,6 +201,16 @@ impl Access {
         }
     }
 
+    fn to_proto(self) -> access_control::AccessRequired {
+        match self {
+            Self::Unknown => access_control::AccessRequired::Unknown,
+            Self::Any => access_control::AccessRequired::Any,
+            Self::Member => access_control::AccessRequired::Member,
+            Self::Admin => access_control::AccessRequired::Administrator,
+            Self::Nobody => access_control::AccessRequired::Unsatisfiable,
+        }
+    }
+
     /// Whether a member, an admin if `admin`, has it.
     pub fn allows(self, admin: bool) -> bool {
         match self {
@@ -207,6 +222,7 @@ impl Access {
 }
 
 /// A group as the server has it, decrypted.
+#[derive(Default)]
 pub struct GroupState {
     pub revision: u32,
     pub title: String,
@@ -524,9 +540,15 @@ pub async fn fetch(
 /// What an invite link shows of a group before joining it.
 pub struct JoinInfo {
     pub title: String,
+    pub description: Option<String>,
     pub member_count: u32,
     /// The decrypted avatar, if it has one and it downloaded.
     pub avatar: Option<Vec<u8>>,
+    pub revision: u32,
+    /// Any joins right away, Admin asks the admins, Nobody can't join.
+    pub link_access: Access,
+    /// We asked to join already.
+    pub requested: bool,
 }
 
 /// Fetches what a group's invite link shows, with the link's password;
@@ -553,8 +575,12 @@ pub async fn join_info(
     );
     let response = https::send(request).await?;
     match response.status {
+        StatusCode::FORBIDDEN if response.headers.contains_key("x-signal-forbidden-reason") => {
+            return Err(GroupError::Banned);
+        }
         StatusCode::FORBIDDEN => return Err(GroupError::NotMember),
         StatusCode::NOT_FOUND => return Err(GroupError::NotFound),
+        StatusCode::LOCKED => return Err(GroupError::Ended),
         status if !status.is_success() => {
             return Err(GroupError::Server(format!("group join info: {status}")));
         }
@@ -566,6 +592,10 @@ pub async fn join_info(
         Some(group_attribute_blob::Content::Title(title)) => title,
         _ => String::new(),
     };
+    let description = match decrypt_blob(&secret, &info.description) {
+        Some(group_attribute_blob::Content::DescriptionText(text)) => Some(text),
+        _ => None,
+    };
     let avatar = if info.avatar.is_empty() {
         None
     } else {
@@ -576,8 +606,12 @@ pub async fn join_info(
     };
     Ok(JoinInfo {
         title,
+        description,
         member_count: info.member_count,
         avatar,
+        revision: info.version,
+        link_access: Access::from_proto(info.add_from_invite_link),
+        requested: info.pending_admin_approval,
     })
 }
 
@@ -1013,34 +1047,196 @@ pub fn remove_member_change(
     member: Aci,
 ) -> proto::group_change::Actions {
     use proto::group_change::actions;
-    // Signal-Desktop's getGroupSizeHardLimit without a remote value.
-    const MAX_BANNED: usize = 1001 - 1;
     let mut result = proto::group_change::Actions {
         delete_members: vec![actions::DeleteMemberAction {
             deleted_user_id: user_id(secret, member.into()),
         }],
         ..Default::default()
     };
-    let banned = ServiceId::from(member);
+    ban(secret, state, member.into(), &mut result);
+    result
+}
+
+/// Bans someone from the group link, unless they are already; the oldest
+/// bans go when there are too many. Mirrors
+/// `_maybeBuildAddBannedMemberActions`.
+fn ban(
+    secret: &GroupSecretParams,
+    state: &GroupState,
+    banned: ServiceId,
+    actions: &mut proto::group_change::Actions,
+) {
+    use proto::group_change::actions;
+    // Signal-Desktop's getGroupSizeHardLimit without a remote value.
+    const MAX_BANNED: usize = 1001 - 1;
     if state.banned.iter().any(|ban| ban.service_id == banned) {
-        return result;
+        return;
     }
     let mut oldest: Vec<&Banned> = state.banned.iter().collect();
     oldest.sort_by_key(|ban| std::cmp::Reverse(ban.timestamp));
-    result.delete_members_banned = oldest
+    actions.delete_members_banned = oldest
         .iter()
         .skip(MAX_BANNED)
         .map(|ban| actions::DeleteMemberBannedAction {
             deleted_user_id: user_id(secret, ban.service_id),
         })
         .collect();
-    result.add_members_banned = vec![actions::AddMemberBannedAction {
+    actions.add_members_banned = vec![actions::AddMemberBannedAction {
         added: Some(proto::MemberBanned {
             user_id: user_id(secret, banned),
             timestamp: 0,
         }),
     }];
+}
+
+/// Accepts an invitation, to our ACI or `by_number` to our PNI, with the
+/// server's word for our profile key. Mirrors `buildPromoteMemberChange`.
+pub fn accept_invite_change(
+    secret: &GroupSecretParams,
+    ours: ExpiringProfileKeyCredential,
+    by_number: bool,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let presentation = zkgroup::serialize(
+        &server_public_params()
+            .create_expiring_profile_key_credential_presentation(random(), *secret, ours),
+    );
+    if by_number {
+        proto::group_change::Actions {
+            promote_members_pending_pni_aci_profile_key: vec![
+                actions::PromoteMemberPendingPniAciProfileKeyAction {
+                    presentation,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    } else {
+        proto::group_change::Actions {
+            promote_members_pending_profile_key: vec![
+                actions::PromoteMemberPendingProfileKeyAction {
+                    presentation,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+}
+
+/// Joins through the group link, or asks the admins to let us in when
+/// the link needs `approval`. Mirrors `buildAddMember` and
+/// `buildAddPendingAdminApprovalMemberChange`.
+pub fn join_change(
+    secret: &GroupSecretParams,
+    ours: ExpiringProfileKeyCredential,
+    approval: bool,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let presentation = zkgroup::serialize(
+        &server_public_params()
+            .create_expiring_profile_key_credential_presentation(random(), *secret, ours),
+    );
+    if approval {
+        proto::group_change::Actions {
+            add_members_pending_admin_approval: vec![actions::AddMemberPendingAdminApprovalAction {
+                added: Some(proto::MemberPendingAdminApproval {
+                    presentation,
+                    ..Default::default()
+                }),
+            }],
+            ..Default::default()
+        }
+    } else {
+        proto::group_change::Actions {
+            add_members: vec![actions::AddMemberAction {
+                added: Some(proto::Member {
+                    presentation,
+                    role: member::Role::Default.into(),
+                    ..Default::default()
+                }),
+                join_from_invite_link: true,
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+/// Lets someone who asked through the link in, or turns them down, which
+/// keeps them from asking again. Mirrors
+/// `buildPromotePendingAdminApprovalMemberChange` and
+/// `buildDeletePendingAdminApprovalMemberChange`; cancelling our own
+/// request is the latter for us, without the ban.
+pub fn answer_request_change(
+    secret: &GroupSecretParams,
+    state: &GroupState,
+    requesting: Aci,
+    approve: bool,
+    us: Aci,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let user_id = user_id(secret, requesting.into());
+    if approve {
+        return proto::group_change::Actions {
+            promote_members_pending_admin_approval: vec![
+                actions::PromoteMemberPendingAdminApprovalAction {
+                    user_id,
+                    role: member::Role::Default.into(),
+                },
+            ],
+            ..Default::default()
+        };
+    }
+    let mut result = proto::group_change::Actions {
+        delete_members_pending_admin_approval: vec![
+            actions::DeleteMemberPendingAdminApprovalAction {
+                deleted_user_id: user_id,
+            },
+        ],
+        ..Default::default()
+    };
+    if requesting != us {
+        ban(secret, state, requesting.into(), &mut result);
+    }
     result
+}
+
+/// Turns the group link on or off, or makes joining through it need an
+/// admin's approval; a new password makes a new link. Mirrors
+/// `buildNewGroupLinkChange`, `buildAccessControlAddFromInviteLinkChange`
+/// and `buildInviteLinkPasswordChange`.
+pub fn link_change(
+    access: Option<Access>,
+    password: Option<[u8; 16]>,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    proto::group_change::Actions {
+        modify_add_from_invite_link_access: access.map(|access| {
+            actions::ModifyAddFromInviteLinkAccessControlAction {
+                add_from_invite_link_access: access.to_proto().into(),
+            }
+        }),
+        modify_invite_link_password: password.map(|password| {
+            actions::ModifyInviteLinkPasswordAction {
+                invite_link_password: password.to_vec(),
+            }
+        }),
+        ..Default::default()
+    }
+}
+
+/// A group's signal.group link. Mirrors `buildGroupLink`.
+pub fn invite_link(master_key: &[u8], password: &[u8]) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let link = proto::GroupInviteLink {
+        contents: Some(proto::group_invite_link::Contents::ContentsV1(
+            proto::group_invite_link::GroupInviteLinkContentsV1 {
+                group_master_key: master_key.to_vec(),
+                invite_link_password: password.to_vec(),
+            },
+        )),
+    };
+    format!("https://signal.group/#{}", URL_SAFE_NO_PAD.encode(link.encode_to_vec()))
 }
 
 /// Takes back invitations. Mirrors `buildDeletePendingMemberChange`.
@@ -1512,6 +1708,39 @@ mod tests {
         assert_eq!(promoted.modify_member_roles[0].role(), member::Role::Administrator);
         let revoked = revoke_invites_change(&secret, &[invited.into()]);
         assert_eq!(revoked.delete_members_pending_profile_key.len(), 1);
+    }
+
+    #[test]
+    fn group_links_round_trip_and_requests_are_answered() {
+        let link = invite_link(&[7; 32], &[9; 16]);
+        assert!(link.starts_with("https://signal.group/#"));
+        match crate::link_previews::signal_link(&link) {
+            Some(crate::link_previews::SignalLink::Group { master_key, password }) => {
+                assert_eq!((master_key, password), (vec![7; 32], vec![9; 16]));
+            }
+            _ => panic!("our link doesn't parse"),
+        }
+        let off = link_change(Some(Access::Nobody), None);
+        assert_eq!(
+            off.modify_add_from_invite_link_access.unwrap().add_from_invite_link_access(),
+            access_control::AccessRequired::Unsatisfiable
+        );
+        assert!(off.modify_invite_link_password.is_none());
+
+        let secret = secret_params(&[7u8; 32]).unwrap();
+        let (us, them) = (
+            Aci::from(uuid::Uuid::from_bytes([1; 16])),
+            Aci::from(uuid::Uuid::from_bytes([2; 16])),
+        );
+        let state = GroupState::default();
+        let approved = answer_request_change(&secret, &state, them, true, us);
+        assert_eq!(approved.promote_members_pending_admin_approval.len(), 1);
+        let denied = answer_request_change(&secret, &state, them, false, us);
+        assert_eq!(denied.add_members_banned.len(), 1);
+        // Taking back our own request bans no one.
+        let cancelled = answer_request_change(&secret, &state, us, false, us);
+        assert_eq!(cancelled.delete_members_pending_admin_approval.len(), 1);
+        assert!(cancelled.add_members_banned.is_empty());
     }
 
     #[test]

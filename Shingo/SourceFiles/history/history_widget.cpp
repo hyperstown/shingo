@@ -91,7 +91,11 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 
 [[nodiscard]] QString Status(const Data::Conversation &conversation) {
 	if (conversation.group) {
-		if (conversation.left) {
+		if (conversation.invited) {
+			return u"You were invited"_q;
+		} else if (conversation.requesting) {
+			return u"Request to join pending"_q;
+		} else if (conversation.left) {
 			return u"You are not a member"_q;
 		}
 		return (conversation.members == 1)
@@ -558,7 +562,7 @@ void Widget::setupComposer() {
 			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
 		}
 		const auto conversation = _session->conversation(_id);
-		if (conversation && conversation->left) {
+		if (conversation && conversation->left && _request->isHidden()) {
 			p.setFont(st::normalFont);
 			p.setPen(st::historyComposeAreaFgService);
 			p.drawText(
@@ -639,7 +643,14 @@ void Widget::setupComposer() {
 		});
 	};
 	_requestBlock->setClickedCallback([=] { reject(false); });
-	_requestDelete->setClickedCallback([=] { reject(true); });
+	_requestDelete->setClickedCallback([=] {
+		const auto conversation = _session->conversation(_id);
+		if (conversation && conversation->requesting) {
+			ConfirmCancelJoinRequest(_session, _id, _showBox);
+		} else {
+			reject(true);
+		}
+	});
 	_send->setClickedCallback([=] {
 		send();
 	});
@@ -1559,16 +1570,25 @@ bool Widget::canSend() const {
 
 void Widget::updateRequest() {
 	const auto conversation = _session->conversation(_id);
+	const auto requesting = conversation && conversation->requesting;
 	const auto request = conversation
-		&& !conversation->accepted
 		&& !conversation->blocked
-		&& !conversation->left;
+		&& (requesting
+			|| conversation->invited
+			|| (!conversation->accepted && !conversation->left));
 	_request->setVisible(request);
 	if (!request) {
 		return;
 	}
-	// Signal-Desktop's MessageRequestActions.
-	_requestText->setMarkedText(conversation->group
+	// While an admin decides, the request can only be taken back.
+	_requestBlock->setVisible(!requesting);
+	_requestAccept->setVisible(!requesting);
+	_requestDelete->setText(requesting ? u"Cancel Request"_q : u"Delete"_q);
+	// Signal-Desktop's MessageRequestActions and GroupV2PendingApprovalActions.
+	_requestText->setMarkedText(requesting
+		? TextWithEntities{ u"Your request to join has been sent to the "
+			"group admin. You'll be notified when they take action."_q }
+		: conversation->group
 		? TextWithEntities{ u"Join this group and share your name and photo "
 			"with its members? They won't know you've seen their messages "
 			"until you accept."_q }
@@ -1590,11 +1610,12 @@ void Widget::layoutRequest() {
 	const auto buttonsTop = padding.top()
 		+ _requestText->height()
 		+ padding.bottom();
-	const auto buttons = std::array{
-		_requestBlock,
-		_requestDelete,
-		_requestAccept,
-	};
+	auto buttons = std::vector<not_null<Ui::FlatButton*>>();
+	for (const auto button : { _requestBlock, _requestDelete, _requestAccept }) {
+		if (!button->isHidden()) {
+			buttons.push_back(button);
+		}
+	}
 	const auto count = int(buttons.size());
 	for (auto i = 0; i != count; ++i) {
 		const auto left = width() * i / count;

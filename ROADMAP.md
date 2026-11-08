@@ -28,9 +28,8 @@ people, in stages:
 
 ## Expected in daily use
 
-- Managing groups: invite links and join requests, accepting invites,
-  and the group's settings (its timer, who may edit it or add members,
-  admins-only messages).
+- A group's settings: its disappearing timer, who may edit it or add
+  members, and admins-only messages.
 - Mentioning people from the composer.
 - Polls, shared contacts and view-once media: they come as a message
   that says what arrived and points to the phone. Group admins'

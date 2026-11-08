@@ -177,6 +177,28 @@ void ConfirmLeaveGroup(
 	}));
 }
 
+void ConfirmCancelJoinRequest(
+		not_null<Data::Session*> session,
+		const QString &id,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
+	const auto service = session->service();
+	showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				u"Cancel your request to join this group?"_q,
+				st::boxLabel),
+			st::boxPadding);
+		box->addButton(rpl::single(u"Yes"_q), [=] {
+			service->leaveGroup(id);
+			box->closeBox();
+		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"No"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
 void ConfirmBlockGroup(
 		not_null<Data::Session*> session,
 		const QString &id,

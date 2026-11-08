@@ -12,6 +12,8 @@
 #include "data/data_session.h"
 #include "dialogs/dialogs_widget.h"
 #include "history/history_widget.h"
+#include "info/info_group_link_box.h"
+#include "ui/layers/generic_box.h"
 #include "media/media_player.h"
 #include "core/settings.h"
 #include "window/window_chat.h"
@@ -77,7 +79,9 @@ SessionWidget::SessionWidget(
 		closeChat(id);
 	}, lifetime());
 
-	service->groupCreated(
+	rpl::merge(
+		service->groupCreated(),
+		service->groupJoined()
 	) | rpl::on_next([=](const QString &id) {
 		showConversation(id);
 	}, lifetime());
@@ -131,9 +135,19 @@ SessionWidget::SessionWidget(
 			Fn<void(std::optional<QString> name)> done) {
 		_calls->readCallLinkName(url, std::move(done));
 	}));
-	// Signal's call links clicked in chats open here, not in the browser.
+	// Signal's call and group links clicked in chats open here, not in
+	// the browser.
 	UrlIntegration().setUrlHandler([=](const QString &url) {
-		if (!Calls::Instance::IsCallLinkUrl(url)) {
+		if (url.startsWith(u"https://signal.group/#"_q)) {
+			showBox(Box(
+				Info::JoinGroupBox,
+				_session.get(),
+				url,
+				crl::guard(this, [=](const QString &id) {
+					showConversation(id);
+				})));
+			return true;
+		} else if (!Calls::Instance::IsCallLinkUrl(url)) {
 			return false;
 		}
 		Calls::OpenCallLink(

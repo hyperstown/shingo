@@ -127,6 +127,8 @@ PRIVATE
     info/info_common_groups.h
     info/info_edit_group_box.cpp
     info/info_edit_group_box.h
+    info/info_group_link_box.cpp
+    info/info_group_link_box.h
     info/info_media.cpp
     info/info_media.h
     info/info_my_profile.cpp

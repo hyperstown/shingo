@@ -127,6 +127,7 @@ namespace {
 		.admin = role[u"admin"_q].toBool(),
 		.lastAdmin = role[u"last_admin"_q].toBool(),
 		.invited = role[u"invited"_q].toBool(),
+		.requesting = role[u"requesting"_q].toBool(),
 		.canEdit = role[u"can_edit"_q].toBool(),
 		.canAddMembers = role[u"can_add_members"_q].toBool(),
 	};
@@ -171,6 +172,10 @@ namespace {
 			.addedBy = person[u"added_by"_q].toString(),
 		});
 	}
+	auto requests = std::vector<QString>();
+	for (const auto &item : map[u"requests"_q].toArray()) {
+		requests.push_back(item.toString());
+	}
 	auto commonGroups = std::vector<QString>();
 	for (const auto &item : map[u"common_groups"_q].toArray()) {
 		commonGroups.push_back(item.toString());
@@ -184,6 +189,9 @@ namespace {
 		.description = map[u"description"_q].toString(),
 		.members = std::move(members),
 		.invited = std::move(invited),
+		.requests = std::move(requests),
+		.link = map[u"link"_q].toString(),
+		.linkApproval = map[u"link_approval"_q].toBool(),
 		.commonGroups = std::move(commonGroups),
 		.photos = int(map[u"photos"_q].toInteger()),
 		.videos = int(map[u"videos"_q].toInteger()),
@@ -605,6 +613,22 @@ void Service::handleEvent(const QCborMap &event) {
 		});
 	} else if (type == u"group_created"_q) {
 		_groupCreated.fire(event[u"conversation_id"_q].toString());
+	} else if (type == u"group_joined"_q) {
+		_groupJoined.fire(event[u"conversation_id"_q].toString());
+	} else if (type == u"group_link"_q) {
+		const auto group = event[u"group"_q].toMap();
+		_groupLinks.fire({
+			.url = event[u"url"_q].toString(),
+			.conversationId = group[u"conversation_id"_q].toString(),
+			.title = group[u"title"_q].toString(),
+			.description = group[u"description"_q].toString(),
+			.memberCount = int(group[u"member_count"_q].toInteger()),
+			.approval = group[u"approval"_q].toBool(),
+			.requested = group[u"requested"_q].toBool(),
+			.member = group[u"member"_q].toBool(),
+			.avatar = group[u"avatar"_q].toString(),
+			.error = event[u"error"_q].toString(),
+		});
 	} else if (type == u"calls"_q) {
 		auto calls = std::vector<Data::CallRecord>();
 		for (const auto &value : event[u"calls"_q].toArray()) {
@@ -995,6 +1019,46 @@ void Service::updateGroup(
 		map.insert(u"avatar"_q, *edit.avatar);
 	}
 	send(map);
+}
+
+void Service::answerJoinRequest(
+		const QString &conversationId,
+		const QString &member,
+		bool approve) {
+	send(QCborMap{
+		{ u"type"_q, u"answer_join_request"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"member"_q, member },
+		{ u"approve"_q, approve },
+	});
+}
+
+void Service::setGroupLink(
+		const QString &conversationId,
+		bool enabled,
+		bool approval,
+		bool reset) {
+	send(QCborMap{
+		{ u"type"_q, u"set_group_link"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"enabled"_q, enabled },
+		{ u"approval"_q, approval },
+		{ u"reset"_q, reset },
+	});
+}
+
+void Service::loadGroupLink(const QString &url) {
+	send(QCborMap{
+		{ u"type"_q, u"load_group_link"_q },
+		{ u"url"_q, url },
+	});
+}
+
+void Service::joinGroup(const QString &url) {
+	send(QCborMap{
+		{ u"type"_q, u"join_group"_q },
+		{ u"url"_q, url },
+	});
 }
 
 void Service::setAttachmentMedia(
@@ -1452,6 +1516,14 @@ rpl::producer<Data::ExportResult> Service::exportResults() const {
 
 rpl::producer<QString> Service::groupCreated() const {
 	return _groupCreated.events();
+}
+
+rpl::producer<QString> Service::groupJoined() const {
+	return _groupJoined.events();
+}
+
+rpl::producer<Data::GroupLink> Service::groupLinks() const {
+	return _groupLinks.events();
 }
 
 auto Service::callLinksLoaded() const

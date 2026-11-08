@@ -72,6 +72,23 @@ pub trait Waker: Send + Sync {
     fn wake(&self);
 }
 
+/// What a group link shows before joining, Signal-Desktop's join prompt.
+#[derive(Debug, Serialize)]
+pub struct GroupLinkInfo {
+    pub conversation_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub member_count: u32,
+    /// An admin has to let us in.
+    pub approval: bool,
+    /// We asked to join already.
+    pub requested: bool,
+    /// We're in it already.
+    pub member: bool,
+    /// The avatar's file under tmp/.
+    pub avatar: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRequestAnswer {
@@ -336,6 +353,29 @@ pub enum Command {
         conversation_id: String,
         member: String,
         admin: bool,
+    },
+    /// Lets someone who asked through the group link in, or not.
+    AnswerJoinRequest {
+        conversation_id: String,
+        member: String,
+        approve: bool,
+    },
+    /// Turns the group link on or off, with or without the admins'
+    /// approval; `reset` makes a new link.
+    SetGroupLink {
+        conversation_id: String,
+        enabled: bool,
+        approval: bool,
+        #[serde(default)]
+        reset: bool,
+    },
+    /// Answered with `GroupLink`.
+    LoadGroupLink {
+        url: String,
+    },
+    /// Joins through a group link, or asks to; answered with `GroupJoined`.
+    JoinGroup {
+        url: String,
     },
     /// Changes what's given of a group's name, description (empty removes
     /// it) and avatar: an image file the UI made under tmp/, or an empty
@@ -656,6 +696,15 @@ pub enum Event {
     ExportFailed { conversation_id: String, reason: String },
     /// A group we created, to open.
     GroupCreated { conversation_id: String },
+    /// What a group link leads to, or why it doesn't.
+    GroupLink {
+        url: String,
+        group: Option<GroupLinkInfo>,
+        /// "revoked", "banned", "ended" or "failed".
+        error: Option<String>,
+    },
+    /// We joined a group through its link, or asked to.
+    GroupJoined { conversation_id: String },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
@@ -2135,7 +2184,8 @@ impl Shared {
     /// someone else changed the group meanwhile; then it shows in the chat
     /// and goes to everyone in the group before and after it, and to
     /// `also`, as Signal's group update. Without `tell_members` only our
-    /// other devices get it.
+    /// other devices get it. From outside the group, `via_link` is the
+    /// group link's password, and the builder only gets the revision.
     async fn change_group(
         &self,
         conversation_id: &str,
@@ -2145,6 +2195,7 @@ impl Shared {
         ) -> Result<proto::group_change::Actions, groups::GroupError>,
         also: Vec<ServiceId>,
         tell_members: bool,
+        via_link: Option<&[u8]>,
     ) -> Result<(), groups::GroupError> {
         // Signal-Desktop's modifyGroupV2 tries this often.
         const ATTEMPTS: usize = 5;
@@ -2159,10 +2210,24 @@ impl Shared {
             .ok_or(groups::GroupError::Malformed("master key"))?;
         let mut attempt = 1;
         let (signed, before) = loop {
-            let state = groups::fetch(&chat, &self.store, &account, &secret).await?;
+            let state = match via_link {
+                None => groups::fetch(&chat, &self.store, &account, &secret).await?,
+                Some(password) => groups::GroupState {
+                    revision: groups::join_info(
+                        &chat,
+                        &self.store,
+                        &account,
+                        &group.master_key,
+                        password,
+                    )
+                    .await?
+                    .revision,
+                    ..Default::default()
+                },
+            };
             let mut actions = build(&secret, &state)?;
             actions.version = state.revision + 1;
-            match groups::modify(&chat, &self.store, &account, &secret, &actions, None).await {
+            match groups::modify(&chat, &self.store, &account, &secret, &actions, via_link).await {
                 Ok(signed) => break (signed, state),
                 Err(groups::GroupError::Conflict) if attempt < ATTEMPTS => attempt += 1,
                 Err(error) => return Err(error),
@@ -2242,6 +2307,9 @@ impl Shared {
         let Some(account) = self.account() else {
             return false;
         };
+        if let Ok(Some(password)) = self.store.join_request(conversation_id) {
+            return self.cancel_join_request(conversation_id, &password).await;
+        }
         let aci = Aci::parse_from_service_id_string(&account.aci);
         let pni = account
             .pni
@@ -2278,6 +2346,7 @@ impl Shared {
                 },
                 Vec::new(),
                 !by_number,
+                None,
             )
             .await;
         match result {
@@ -2363,6 +2432,7 @@ impl Shared {
                 },
                 Vec::new(),
                 true,
+                None,
             )
             .await
         }
@@ -2409,6 +2479,7 @@ impl Shared {
                 |secret, state| Ok(groups::add_members_change(secret, state, us, &added)),
                 also,
                 true,
+                None,
             )
             .await;
         self.finish_group_change(&conversation_id, result, "Couldn't add the members.");
@@ -2442,6 +2513,7 @@ impl Shared {
                 },
                 vec![service_id],
                 true,
+                None,
             )
             .await;
         self.finish_group_change(&conversation_id, result, "Couldn't remove them.");
@@ -2465,11 +2537,259 @@ impl Shared {
                 },
                 Vec::new(),
                 true,
+                None,
             )
             .await;
         let done = result.is_ok();
         self.finish_group_change(conversation_id, result, "Couldn't change their role.");
         done
+    }
+
+    /// Takes back our request to join, through the group link like
+    /// Signal-Desktop's `cancelJoinRequest`.
+    async fn cancel_join_request(&self, conversation_id: &str, password: &[u8]) -> bool {
+        let Some(us) = self
+            .account()
+            .and_then(|account| Aci::parse_from_service_id_string(&account.aci))
+        else {
+            return false;
+        };
+        let result = self
+            .change_group(
+                conversation_id,
+                |secret, state| Ok(groups::answer_request_change(secret, state, us, false, us)),
+                Vec::new(),
+                false,
+                Some(password),
+            )
+            .await;
+        if let Err(error) = &result {
+            log::error!("failed to cancel a request to join: {error}");
+            self.push_error("Couldn't cancel the request.");
+            return false;
+        }
+        if let Err(error) = self.store.clear_join_request(conversation_id) {
+            log::error!("database error: {error}");
+        }
+        self.push_conversation(conversation_id);
+        true
+    }
+
+    /// Accepts an invitation to a group like Signal-Desktop's
+    /// `applyMessageRequestResponse` with ACCEPT, as ourselves when it
+    /// was to our phone number.
+    async fn accept_group_invite(&self, conversation_id: &str) {
+        let Some(account) = self.account() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't join the group while offline.");
+            return;
+        };
+        let by_number = self
+            .store
+            .invited_by_number(conversation_id)
+            .unwrap_or_default();
+        let result = async {
+            let us = Aci::parse_from_service_id_string(&account.aci)
+                .ok_or(groups::GroupError::Malformed("ACI"))?;
+            let ours = groups::profile_key_credential(&chat, us, &account.profile_key).await?;
+            self.change_group(
+                conversation_id,
+                |secret, _| Ok(groups::accept_invite_change(secret, ours, by_number)),
+                Vec::new(),
+                true,
+                None,
+            )
+            .await
+        }
+        .await;
+        self.finish_group_change(conversation_id, result, "Couldn't join the group.");
+    }
+
+    /// Lets someone who asked through the group link in, or not, like
+    /// Signal-Desktop's `approvePendingApprovalRequest` and
+    /// `denyPendingApprovalRequest`.
+    async fn answer_join_request(self: Arc<Self>, conversation_id: String, member: String, approve: bool) {
+        let (Some(requesting), Some(us)) = (
+            Aci::parse_from_service_id_string(&member),
+            self.account()
+                .and_then(|account| Aci::parse_from_service_id_string(&account.aci)),
+        ) else {
+            return;
+        };
+        let result = self
+            .change_group(
+                &conversation_id,
+                |secret, state| {
+                    if state.requesting.iter().any(|request| request.aci == requesting) {
+                        Ok(groups::answer_request_change(secret, state, requesting, approve, us))
+                    } else {
+                        Err(groups::GroupError::NotMember)
+                    }
+                },
+                vec![requesting.into()],
+                true,
+                None,
+            )
+            .await;
+        self.finish_group_change(&conversation_id, result, "Couldn't answer the request.");
+    }
+
+    /// Turns the group link on or off, like Signal-Desktop's
+    /// `toggleGroupLink`, `setAccessControlAddFromInviteLinkSetting` and
+    /// `refreshGroupLink`: a link turned on for the first time, or reset,
+    /// gets a new password.
+    async fn set_group_link(
+        self: Arc<Self>,
+        conversation_id: String,
+        enabled: bool,
+        approval: bool,
+        reset: bool,
+    ) {
+        let result = self
+            .change_group(
+                &conversation_id,
+                |_, state| {
+                    let access = match (enabled, approval) {
+                        (false, _) => groups::Access::Nobody,
+                        (true, false) => groups::Access::Any,
+                        (true, true) => groups::Access::Admin,
+                    };
+                    let password = (enabled
+                        && (reset || state.invite_link_password.is_empty()))
+                    .then(rand::random::<[u8; 16]>);
+                    Ok(groups::link_change(
+                        Some(access).filter(|access| *access != state.link_access),
+                        password,
+                    ))
+                },
+                Vec::new(),
+                true,
+                None,
+            )
+            .await;
+        self.finish_group_change(&conversation_id, result, "Couldn't change the group link.");
+    }
+
+    /// What a group link leads to, for the join prompt; mirrors
+    /// Signal-Desktop's `joinViaLink` up to its prompt.
+    async fn load_group_link(self: Arc<Self>, url: String) {
+        let link = self.group_link(&url).await;
+        let (group, error) = match link {
+            Ok(info) => (Some(info), None),
+            Err(error) => (None, Some(error)),
+        };
+        self.queue.push(Event::GroupLink { url, group, error });
+    }
+
+    async fn group_link(&self, url: &str) -> Result<GroupLinkInfo, String> {
+        let failed = || "failed".to_owned();
+        let Some(SignalLink::Group {
+            master_key,
+            password,
+        }) = link_previews::signal_link(url)
+        else {
+            return Err(failed());
+        };
+        let secret = groups::secret_params(&master_key).ok_or_else(failed)?;
+        let conversation_id = groups::conversation_id(&secret);
+        let (Some(chat), Some(account)) = (self.chat.read().await.clone(), self.account()) else {
+            return Err(failed());
+        };
+        let info = groups::join_info(&chat, &self.store, &account, &master_key, &password)
+            .await
+            .map_err(|error| match error {
+                groups::GroupError::Banned => "banned".to_owned(),
+                groups::GroupError::Ended => "ended".to_owned(),
+                groups::GroupError::NotMember | groups::GroupError::NotFound => {
+                    "revoked".to_owned()
+                }
+                error => {
+                    log::warn!("can't read a group link: {error}");
+                    failed()
+                }
+            })?;
+        if info.link_access == groups::Access::Nobody {
+            return Err("revoked".to_owned());
+        }
+        let member = self
+            .store
+            .group(&conversation_id)
+            .ok()
+            .flatten()
+            .is_some_and(|group| group.is_member);
+        let avatar = info.avatar.and_then(|image| {
+            self.store
+                .write_temporary(&format!("group-link-{}.jpg", hex::encode(rand::random::<[u8; 8]>())), &image)
+                .inspect_err(|error| log::warn!("can't keep a group link's avatar: {error}"))
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        });
+        Ok(GroupLinkInfo {
+            conversation_id,
+            title: info.title,
+            description: info.description,
+            member_count: info.member_count,
+            approval: info.link_access == groups::Access::Admin,
+            requested: info.requested,
+            member,
+            avatar,
+        })
+    }
+
+    /// Joins a group through its link, or asks the admins to let us in,
+    /// like Signal-Desktop's `joinGroupV2ViaLink`. Either way the chat
+    /// shows, and we share our profile there.
+    async fn join_group(self: Arc<Self>, url: String) {
+        let Some(SignalLink::Group {
+            master_key,
+            password,
+        }) = link_previews::signal_link(&url)
+        else {
+            return;
+        };
+        let Some(secret) = groups::secret_params(&master_key) else {
+            return;
+        };
+        let conversation_id = groups::conversation_id(&secret);
+        let (Some(chat), Some(account)) = (self.chat.read().await.clone(), self.account()) else {
+            self.push_error("Can't join the group while offline.");
+            return;
+        };
+        let result = async {
+            let info =
+                groups::join_info(&chat, &self.store, &account, &master_key, &password).await?;
+            let approval = info.link_access == groups::Access::Admin;
+            let us = Aci::parse_from_service_id_string(&account.aci)
+                .ok_or(groups::GroupError::Malformed("ACI"))?;
+            let ours = groups::profile_key_credential(&chat, us, &account.profile_key).await?;
+            self.store.ensure_group(&conversation_id, &master_key, info.revision)?;
+            self.store.set_group_preview(&conversation_id, &info.title)?;
+            if approval {
+                self.store.set_join_request(&conversation_id, &password)?;
+            }
+            self.change_group(
+                &conversation_id,
+                |secret, _| Ok(groups::join_change(secret, ours, approval)),
+                Vec::new(),
+                !approval,
+                Some(&password),
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            log::error!("failed to join a group: {error}");
+            let _ = self.store.clear_join_request(&conversation_id);
+            self.push_error("Couldn't join the group. Try again later.");
+            return;
+        }
+        if let Err(error) = self.store.accept(&conversation_id) {
+            log::error!("database error: {error}");
+        }
+        self.push_conversation(&conversation_id);
+        self.queue.push(Event::GroupJoined { conversation_id });
     }
 
     /// Shows the group as it is now, or why changing it failed.
@@ -3254,6 +3574,17 @@ impl Shared {
         // Signal-Desktop's "Block and Leave" and "Delete and Leave".
         if !matches!(answer, MessageRequestAnswer::Accept) {
             self.leave_group_if_in(&conversation_id).await;
+        }
+        // Accepting an invitation joins the group.
+        if matches!(answer, MessageRequestAnswer::Accept)
+            && self
+                .store
+                .group(&conversation_id)
+                .ok()
+                .flatten()
+                .is_some_and(|group| group.invited)
+        {
+            self.accept_group_invite(&conversation_id).await;
         }
         let (stored, response) = match answer {
             MessageRequestAnswer::Accept => (self.store.accept(&conversation_id), Type::Accept),
@@ -4641,6 +4972,37 @@ impl Core {
                         .clone()
                         .remove_group_member(conversation_id, member),
                 );
+            }
+            Command::AnswerJoinRequest {
+                conversation_id,
+                member,
+                approve,
+            } => {
+                self.runtime.spawn(self.shared.clone().answer_join_request(
+                    conversation_id,
+                    member,
+                    approve,
+                ));
+            }
+            Command::SetGroupLink {
+                conversation_id,
+                enabled,
+                approval,
+                reset,
+            } => {
+                self.runtime.spawn(self.shared.clone().set_group_link(
+                    conversation_id,
+                    enabled,
+                    approval,
+                    reset,
+                ));
+            }
+            Command::LoadGroupLink { url } => {
+                self.runtime
+                    .spawn(self.shared.clone().load_group_link(url));
+            }
+            Command::JoinGroup { url } => {
+                self.runtime.spawn(self.shared.clone().join_group(url));
             }
             Command::SetGroupAdmin {
                 conversation_id,

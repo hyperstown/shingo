@@ -163,6 +163,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         store.set_conversation_e164(id, number)?;
     }
     seed_group(&store, us, now)?;
+    seed_invitation(&store, us, now)?;
     seed_calls(&store, us, now)?;
     seed_media(&store, us, now)?;
     seed_replies(&store, us, now)?;
@@ -646,6 +647,53 @@ fn gradient_ppm(from: [u8; 3], to: [u8; 3]) -> Vec<u8> {
     image
 }
 
+/// A group Bob invited us to, which asks to be joined.
+fn seed_invitation(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let master_key = [2u8; 32];
+    let secret = groups::secret_params(&master_key).expect("valid master key");
+    let id = groups::conversation_id(&secret);
+    store.ensure_group(&id, &master_key, 1)?;
+    store.set_group_added_by(&id, bob)?;
+    let aci = |id: &str| Aci::parse_from_service_id_string(id).expect("valid ACI");
+    store.apply_group_state(
+        &id,
+        &GroupState {
+            revision: 1,
+            title: "Book Club".into(),
+            members: vec![Member {
+                aci: aci(bob),
+                admin: true,
+                profile_key: [0; 32],
+            }],
+            invited: vec![groups::Invited {
+                service_id: aci(us).into(),
+                added_by: Some(aci(bob)),
+                timestamp: now - 5 * MINUTE,
+            }],
+            attributes_access: groups::Access::Member,
+            members_access: groups::Access::Member,
+            link_access: groups::Access::Nobody,
+            ..Default::default()
+        },
+    )?;
+    store.insert_group_change(
+        &id,
+        bob,
+        1,
+        now - 5 * MINUTE,
+        now - 5 * MINUTE,
+        &GroupChange {
+            actor: Some(bob.into()),
+            revision: 1,
+            updates: vec![GroupUpdate::Invited {
+                member: Some(us.into()),
+            }],
+        },
+    )?;
+    Ok(())
+}
+
 fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     let alice = "00000000-0000-4000-8000-0000000000a1";
     let bob = "00000000-0000-4000-8000-0000000000b2";
@@ -681,13 +729,18 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
                 added_by: Aci::parse_from_service_id_string(alice),
                 timestamp: now - 3 * HOUR,
             }],
-            requesting: Vec::new(),
+            // Ellen asked to join through the link, which needs an admin.
+            requesting: vec![groups::Requesting {
+                aci: Aci::parse_from_service_id_string("00000000-0000-4000-8000-0000000000f6")
+                    .expect("valid ACI"),
+                profile_key: [0; 32],
+                timestamp: now - HOUR,
+            }],
             banned: Vec::new(),
-            // What a group made in Signal starts with.
             attributes_access: groups::Access::Member,
             members_access: groups::Access::Member,
-            link_access: groups::Access::Nobody,
-            invite_link_password: Vec::new(),
+            link_access: groups::Access::Admin,
+            invite_link_password: vec![9; 16],
             announcements_only: false,
         },
     )?;

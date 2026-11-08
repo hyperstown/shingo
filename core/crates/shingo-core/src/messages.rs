@@ -124,6 +124,8 @@ pub struct GroupRole {
     pub last_admin: bool,
     /// Invited and not answered yet.
     pub invited: bool,
+    /// Asked to join through the group link, waiting for an admin.
+    pub requesting: bool,
     /// May change the name, avatar, description and timer.
     pub can_edit: bool,
     pub can_add_members: bool,
@@ -2133,16 +2135,20 @@ fn group_role(
         params![id, local_aci],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    let invited = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM group_pending
-            WHERE group_id = ?1 AND requesting = 0 AND member IN (?2, ?3))",
+    let (invited, requesting): (bool, bool) = connection.query_row(
+        "SELECT
+            EXISTS (SELECT 1 FROM group_pending
+                WHERE group_id = ?1 AND requesting = 0 AND member IN (?2, ?3)),
+            EXISTS (SELECT 1 FROM group_pending
+                WHERE group_id = ?1 AND requesting = 1 AND member = ?2)",
         params![id, local_aci, store.local_pni()],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(GroupRole {
         admin: member && admin,
         last_admin: member && admin && admins == 1 && others > 0,
         invited: !member && invited,
+        requesting: !member && requesting,
         can_edit: member
             && crate::groups::Access::from_column(attributes_access).allows(admin),
         can_add_members: member
@@ -2468,6 +2474,53 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// The group link's password we asked to join with, while we wait.
+    pub fn join_request(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT g.invite_link_password FROM groups g
+                 JOIN group_pending p ON p.group_id = g.id
+                 WHERE g.id = ?1 AND p.member = ?2 AND p.requesting = 1 AND NOT g.is_member",
+                params![id, self.local_aci()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// We asked to join through the group link with `password`.
+    pub fn set_join_request(&self, id: &str, password: &[u8]) -> Result<()> {
+        let connection = self.connection();
+        connection.execute(
+            "UPDATE groups SET invite_link_password = ?2, is_member = 0 WHERE id = ?1",
+            params![id, password],
+        )?;
+        connection.execute(
+            "INSERT OR REPLACE INTO group_pending (group_id, member, requesting, timestamp)
+             VALUES (?1, ?2, 1, ?3)",
+            params![id, self.local_aci(), now_millis() as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_join_request(&self, id: &str) -> Result<()> {
+        self.connection().execute(
+            "DELETE FROM group_pending WHERE group_id = ?1 AND member = ?2 AND requesting = 1",
+            params![id, self.local_aci()],
+        )?;
+        Ok(())
+    }
+
+    /// A group's name as its link shows it, before we can read the group.
+    pub fn set_group_preview(&self, id: &str, title: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET title = ?2 WHERE id = ?1 AND (title IS NULL OR title = '')",
+            params![id, title],
+        )?;
         Ok(())
     }
 

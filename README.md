@@ -29,7 +29,12 @@ Early. Implemented so far:
   making others admins, removing members and taking back invitations
   (right-click them in the members list); leaving it (Leave there or in
   the chat's menu, which also declines an invitation; the last admin
-  picks a new one first).
+  picks a new one first). Invitations ask to be accepted like a message
+  request. The group link (Group link in its info) turns on and off,
+  with or without the admins' approval, and can be copied or reset;
+  admins approve or deny who asked to join (right-click them). Clicking
+  a signal.group link shows the group and joins it, or asks to, which
+  can be taken back from the chat.
   Blocking a group, or blocking or deleting its message request, leaves
   it, like Signal's "Block and Leave"
 - Contacts and groups from Signal's storage service, with the names from
