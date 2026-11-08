@@ -672,6 +672,14 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             avatar: None,
             timer: 0,
             members: vec![member(us, false), member(alice, true), member(bob, false), member(carol, false)],
+            invited: Vec::new(),
+            requesting: Vec::new(),
+            banned: Vec::new(),
+            // What a group made in Signal starts with.
+            attributes_access: groups::Access::Member,
+            members_access: groups::Access::Member,
+            link_access: groups::Access::Nobody,
+            invite_link_password: Vec::new(),
             announcements_only: false,
         },
     )?;

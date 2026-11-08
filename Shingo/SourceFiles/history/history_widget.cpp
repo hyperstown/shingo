@@ -448,6 +448,14 @@ void Widget::showMenu() {
 	addAction(u"Clear history"_q, [=] {
 		confirmClearHistory();
 	}, &st::historyMenuIconClear);
+	if (conversation->group && (!conversation->left || conversation->invited)) {
+		addAction({
+			.text = u"Leave group"_q,
+			.handler = [=] { ConfirmLeaveGroup(session, id, showBox); },
+			.icon = &st::historyMenuIconLeave,
+			.isAttention = true,
+		});
+	}
 	addAction({
 		.text = u"Delete chat"_q,
 		.handler = [=] { confirmDeleteChat(); },

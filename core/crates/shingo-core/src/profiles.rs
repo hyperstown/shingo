@@ -250,15 +250,16 @@ pub struct ProfileUpdate {
 
 /// Where a new avatar goes on CDN 0: an S3 form, which the profile update
 /// answers with.
+/// Groups get one from the storage service.
 #[derive(Deserialize)]
-struct AvatarUploadForm {
-    acl: String,
-    algorithm: String,
-    credential: String,
-    date: String,
-    key: String,
-    policy: String,
-    signature: String,
+pub(crate) struct AvatarUploadForm {
+    pub acl: String,
+    pub algorithm: String,
+    pub credential: String,
+    pub date: String,
+    pub key: String,
+    pub policy: String,
+    pub signature: String,
 }
 
 #[derive(Serialize)]
@@ -386,7 +387,7 @@ fn avatar_form(form: &AvatarUploadForm, boundary: &str, encrypted: &[u8]) -> Vec
 }
 
 /// Signal-Desktop's uploadAvatar.
-async fn upload_avatar(form: &AvatarUploadForm, encrypted: &[u8]) -> Result<(), ProfileError> {
+pub(crate) async fn upload_avatar(form: &AvatarUploadForm, encrypted: &[u8]) -> Result<(), ProfileError> {
     let boundary = format!("----------------{:032x}", rand::random::<u128>());
     let body = avatar_form(form, &boundary, encrypted);
     let mut request = crate::https::Request::get(crate::https::CDN0_HOST, "/", 64 * 1024);

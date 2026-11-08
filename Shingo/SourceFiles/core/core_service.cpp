@@ -99,6 +99,7 @@ namespace {
 	for (const auto &id : map[u"untrusted"_q].toArray()) {
 		untrusted.push_back(id.toString());
 	}
+	const auto role = map[u"group"_q].toMap();
 	return {
 		.id = map[u"id"_q].toString(),
 		.group = (map[u"kind"_q].toString() == u"group"_q),
@@ -123,6 +124,10 @@ namespace {
 		.contact = map[u"contact"_q].toBool(),
 		.blocked = map[u"blocked"_q].toBool(),
 		.accepted = map[u"accepted"_q].toBool(),
+		.admin = role[u"admin"_q].toBool(),
+		.lastAdmin = role[u"last_admin"_q].toBool(),
+		.invited = role[u"invited"_q].toBool(),
+		.canEdit = role[u"can_edit"_q].toBool(),
 	};
 }
 
@@ -912,6 +917,32 @@ void Service::sendTyping(const QString &conversationId, bool started) {
 		{ u"conversation_id"_q, conversationId },
 		{ u"started"_q, started },
 	});
+}
+
+void Service::leaveGroup(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"leave_group"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::updateGroup(
+		const QString &conversationId,
+		const Data::GroupEdit &edit) {
+	auto map = QCborMap{
+		{ u"type"_q, u"update_group"_q },
+		{ u"conversation_id"_q, conversationId },
+	};
+	if (edit.title) {
+		map.insert(u"title"_q, *edit.title);
+	}
+	if (edit.description) {
+		map.insert(u"description"_q, *edit.description);
+	}
+	if (edit.avatar) {
+		map.insert(u"avatar"_q, *edit.avatar);
+	}
+	send(map);
 }
 
 void Service::setAttachmentMedia(

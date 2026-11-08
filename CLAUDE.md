@@ -106,7 +106,13 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   sealed.
 - Group messages fan out to each member as 1:1 messages (no sender keys
   yet); group state comes from the storage service host via
-  `groups::fetch`, which needs zkgroup auth credentials.
+  `groups::fetch`, which needs zkgroup auth credentials. Our changes go
+  through `Shared::change_group` (Signal-Desktop's `modifyGroupV2`):
+  fetch, build `GroupChange.Actions` from the `groups::*_change`
+  builders, PATCH it (again on 409), show the signed change as a notice,
+  fetch again, then send it to the members as a group update with the
+  change in its `GroupContextV2`. Who is invited or asks to join is in
+  `group_pending`, our role per group in `Conversation.group`.
 - Voice messages, audio and video play through Qt Multimedia's FFmpeg
   backend from the decrypted file in memory: one app-wide
   `Media::AudioPlayer` (`media/media_player.h`, on `Data::Session`) and

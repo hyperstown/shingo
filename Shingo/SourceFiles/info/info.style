@@ -71,6 +71,8 @@ infoActionMute: icon {{ "profile/mute-23x23", windowBoldFg }};
 infoActionUnmute: icon {{ "profile/unmute-23x23", windowBoldFg }};
 infoActionColor: icon {{ "profile/color-28x28", windowBoldFg }};
 infoActionNickname: icon {{ "profile/nickname-28x28", windowBoldFg }};
+infoActionLeave: icon {{ "profile/leave-23x23", windowBoldFg }};
+infoActionManage: icon {{ "profile/profile_manage", windowBoldFg }};
 
 infoSectionSkip: 8px;
 // Sections are round cards on the panel, where Telegram has dividers.

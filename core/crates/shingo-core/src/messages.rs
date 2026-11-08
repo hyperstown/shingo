@@ -111,6 +111,21 @@ pub struct Conversation {
     /// block or delete it instead of having a composer, and we send no
     /// read receipts or typing there.
     pub accepted: bool,
+    /// Our place in a group.
+    pub group: Option<GroupRole>,
+}
+
+/// What we are and may do in a group.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct GroupRole {
+    pub admin: bool,
+    /// The only admin while others are in it: leaving takes choosing a new
+    /// admin first, like Signal asks.
+    pub last_admin: bool,
+    /// Invited and not answered yet.
+    pub invited: bool,
+    /// May change the name, avatar, description and timer.
+    pub can_edit: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2071,6 +2086,11 @@ impl ConversationRow {
         if self.conversation.id == store.local_aci() {
             self.conversation.accepted = true;
         }
+        if self.conversation.kind == ConversationKind::Group {
+            self.conversation.group = group_role(store, connection, &self.conversation.id)
+                .inspect_err(|error| log::error!("database error: {error}"))
+                .ok();
+        }
         self.conversation.avatar = self
             .avatar
             .map(|file| store.file_path(&file).to_string_lossy().into_owned());
@@ -2088,6 +2108,43 @@ impl ConversationRow {
         }
         self.conversation
     }
+}
+
+fn group_role(
+    store: &Store,
+    connection: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<GroupRole> {
+    let local_aci = store.local_aci();
+    let (member, attributes_access) = connection
+        .query_row(
+            "SELECT is_member, attributes_access FROM groups WHERE id = ?1",
+            [id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let (admin, admins, others): (bool, i64, i64) = connection.query_row(
+        "SELECT
+            EXISTS (SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2 AND admin),
+            (SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND admin),
+            (SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND member != ?2)",
+        params![id, local_aci],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let invited = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM group_pending
+            WHERE group_id = ?1 AND requesting = 0 AND member IN (?2, ?3))",
+        params![id, local_aci, store.local_pni()],
+        |row| row.get(0),
+    )?;
+    Ok(GroupRole {
+        admin: member && admin,
+        last_admin: member && admin && admins == 1 && others > 0,
+        invited: !member && invited,
+        can_edit: member
+            && crate::groups::Access::from_column(attributes_access).allows(admin),
+    })
 }
 
 fn ranges_column(ranges: &[BodyRange]) -> Result<Option<String>> {
@@ -2163,6 +2220,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             marked_unread: row.get(24)?,
             blocked: row.get(25)?,
             accepted: row.get(26)?,
+            group: None,
             id,
         },
         avatar: row.get(5)?,
@@ -2269,6 +2327,8 @@ pub struct GroupRecord {
     /// -1 until the state was fetched.
     pub revision: i64,
     pub is_member: bool,
+    /// Someone invited us and we haven't answered.
+    pub invited: bool,
     pub members: Vec<String>,
 }
 
@@ -2300,13 +2360,18 @@ impl Store {
         let connection = self.connection();
         let record = connection
             .query_row(
-                "SELECT master_key, revision, is_member FROM groups WHERE id = ?1",
-                [id],
+                "SELECT master_key, revision, is_member,
+                    EXISTS (SELECT 1 FROM group_pending p
+                        WHERE p.group_id = g.id AND p.requesting = 0
+                            AND p.member IN (?2, ?3))
+                 FROM groups g WHERE id = ?1",
+                params![id, self.local_aci(), self.local_pni()],
                 |row| {
                     Ok(GroupRecord {
                         master_key: row.get(0)?,
                         revision: row.get(1)?,
                         is_member: row.get(2)?,
+                        invited: row.get(3)?,
                         members: Vec::new(),
                     })
                 },
@@ -2331,6 +2396,16 @@ impl Store {
             self.ensure_conversation(&member_id, ConversationKind::Direct)?;
             self.set_conversation_profile_key(&member_id, &member.profile_key)?;
         }
+        for invited in &state.invited {
+            if let libsignal_core::ServiceId::Aci(aci) = invited.service_id {
+                self.ensure_conversation(&aci.service_id_string(), ConversationKind::Direct)?;
+            }
+        }
+        for requesting in &state.requesting {
+            let member_id = requesting.aci.service_id_string();
+            self.ensure_conversation(&member_id, ConversationKind::Direct)?;
+            self.set_conversation_profile_key(&member_id, &requesting.profile_key)?;
+        }
         let local_aci = self.local_aci();
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
@@ -2340,7 +2415,9 @@ impl Store {
         )?;
         transaction.execute(
             "UPDATE groups SET revision = ?2, wanted_revision = MAX(wanted_revision, ?2),
-                is_member = ?3, description = ?4, timer = ?5, announcements_only = ?6
+                is_member = ?3, description = ?4, timer = ?5, announcements_only = ?6,
+                attributes_access = ?7, members_access = ?8, link_access = ?9,
+                invite_link_password = ?10
              WHERE id = ?1",
             params![
                 id,
@@ -2352,6 +2429,10 @@ impl Store {
                 state.description,
                 state.timer,
                 state.announcements_only,
+                state.attributes_access.column(),
+                state.members_access.column(),
+                state.link_access.column(),
+                Some(&state.invite_link_password).filter(|password| !password.is_empty()),
             ],
         )?;
         transaction.execute("DELETE FROM group_members WHERE group_id = ?1", [id])?;
@@ -2361,8 +2442,44 @@ impl Store {
                 params![id, member.aci.service_id_string(), member.admin],
             )?;
         }
+        transaction.execute("DELETE FROM group_pending WHERE group_id = ?1", [id])?;
+        for invited in &state.invited {
+            transaction.execute(
+                "INSERT OR REPLACE INTO group_pending
+                    (group_id, member, requesting, added_by, timestamp)
+                 VALUES (?1, ?2, 0, ?3, ?4)",
+                params![
+                    id,
+                    invited.service_id.service_id_string(),
+                    invited.added_by.map(|aci| aci.service_id_string()),
+                    invited.timestamp as i64,
+                ],
+            )?;
+        }
+        for requesting in &state.requesting {
+            transaction.execute(
+                "INSERT OR REPLACE INTO group_pending
+                    (group_id, member, requesting, added_by, timestamp)
+                 VALUES (?1, ?2, 1, NULL, ?3)",
+                params![id, requesting.aci.service_id_string(), requesting.timestamp as i64],
+            )?;
+        }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Whether we're invited to a group only by our phone number.
+    pub fn invited_by_number(&self, id: &str) -> Result<bool> {
+        Ok(self.connection().query_row(
+            "SELECT EXISTS (SELECT 1 FROM group_pending
+                WHERE group_id = ?1 AND requesting = 0 AND member = ?3)
+             AND NOT EXISTS (SELECT 1 FROM group_pending
+                WHERE group_id = ?1 AND requesting = 0 AND member = ?2)
+             AND NOT EXISTS (SELECT 1 FROM group_members
+                WHERE group_id = ?1 AND member = ?2)",
+            params![id, self.local_aci(), self.local_pni()],
+            |row| row.get(0),
+        )?)
     }
 
     /// The server says we aren't a member; stop asking until something new

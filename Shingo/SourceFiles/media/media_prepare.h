@@ -20,6 +20,11 @@ namespace Media {
 	const QString &path,
 	const QString &mime);
 
+// A profile or group picture like Signal-Desktop's processImageFile
+// makes it: the middle square of the image, at most 512 pixels a side, as
+// a JPEG under tmp/ for the core. Empty if it couldn't be saved.
+[[nodiscard]] QString PrepareAvatar(const QImage &original);
+
 // Where prepared files wait until the core has copied them.
 [[nodiscard]] QString TemporaryDir();
 void ClearTemporaryDir();

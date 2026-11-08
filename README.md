@@ -23,7 +23,11 @@ Early. Implemented so far:
 - Groups: names, avatars and members from Signal's group servers, and
   notices for group changes ("Alice added Bob"); creating groups with New
   Group in the side menu (people whose profile you can't see yet are
-  invited, like Signal does)
+  invited, like Signal does); changing a group's photo, name and
+  description (Edit in its info, when the group lets you), and leaving it
+  (Leave there or in the chat's menu, which also declines an invitation).
+  Blocking a group, or blocking or deleting its message request, leaves
+  it, like Signal's "Block and Leave"
 - Contacts and groups from Signal's storage service, with the names from
   your phone's address book (read only, Shingo never changes it)
 - Profile names and avatars of the people you talk to

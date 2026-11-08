@@ -55,6 +55,16 @@ struct Conversation {
 	// No message request: until it's accepted, the chat asks to accept,
 	// block or delete it instead of having a composer.
 	bool accepted = true;
+
+	// Our place in a group.
+	bool admin = false;
+	// The only admin while others are in it: leaving takes choosing a new
+	// admin first.
+	bool lastAdmin = false;
+	// Invited and not answered yet.
+	bool invited = false;
+	// May change the name, avatar, description and timer.
+	bool canEdit = false;
 };
 
 enum class AttachmentKind {
@@ -125,6 +135,15 @@ struct Attachment {
 			|| (state == AttachmentState::Downloading)
 			|| (state == AttachmentState::Uploading);
 	}
+};
+
+// Changes to a group's name, description and avatar; what's unset stays.
+struct GroupEdit {
+	std::optional<QString> title;
+	// Empty removes it.
+	std::optional<QString> description;
+	// An image file under tmp/, or empty to remove it.
+	std::optional<QString> avatar;
 };
 
 // What playing an attachment found out that its sender's app didn't say.

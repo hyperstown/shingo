@@ -28,10 +28,9 @@ people, in stages:
 
 ## Expected in daily use
 
-- Managing groups: adding and removing members, the name, avatar and
-  description, admins, invite links and join requests, accepting invites,
-  and leaving (a group's message request can be blocked or deleted, but
-  Shingo stays in the group).
+- Managing groups: adding and removing members, admins, invite links and
+  join requests, accepting invites, and the group's settings (its timer,
+  who may edit it or add members, admins-only messages).
 - Mentioning people from the composer.
 - Polls, shared contacts and view-once media: they come as a message
   that says what arrived and points to the phone. Group admins'

@@ -21,7 +21,6 @@
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
 
-#include <QtCore/QDir>
 #include <QtGui/QCursor>
 #include <QtWidgets/QFileDialog>
 
@@ -32,10 +31,6 @@ namespace {
 // Signal-Desktop's ts/components/ProfileEditor.dom.tsx.
 constexpr auto kNameLimit = 26;
 constexpr auto kAboutLimit = 140;
-
-// Signal-Desktop's processImageFile makes avatars at most this big.
-constexpr auto kAvatarMaxSide = 512;
-constexpr auto kAvatarQuality = 90;
 
 struct Texts {
 	QString given;
@@ -53,33 +48,6 @@ struct Texts {
 		.family = profile.familyName,
 		.about = profile.about,
 	};
-}
-
-// Like Signal-Desktop's processImageFile: the middle square of the image,
-// at most 512 pixels a side, as a JPEG under tmp/ for the core.
-[[nodiscard]] QString PrepareAvatar(const QImage &original) {
-	const auto side = std::min(original.width(), original.height());
-	auto square = original.copy(
-		(original.width() - side) / 2,
-		(original.height() - side) / 2,
-		side,
-		side);
-	if (side > kAvatarMaxSide) {
-		square = square.scaled(
-			kAvatarMaxSide,
-			kAvatarMaxSide,
-			Qt::IgnoreAspectRatio,
-			Qt::SmoothTransformation);
-	}
-	// Transparency turns white, as JPEG has none.
-	auto opaque = QImage(square.size(), QImage::Format_RGB32);
-	opaque.fill(Qt::white);
-	QPainter(&opaque).drawImage(0, 0, square);
-
-	QDir().mkpath(Media::TemporaryDir());
-	const auto path = Media::TemporaryDir()
-		+ u"avatar-%1.jpg"_q.arg(QString::number(crl::now()));
-	return opaque.save(path, "JPG", kAvatarQuality) ? path : QString();
 }
 
 } // namespace
@@ -164,7 +132,7 @@ void MyProfileBox(
 		const auto image = QImage(path);
 		const auto prepared = image.isNull()
 			? QString()
-			: PrepareAvatar(image);
+			: Media::PrepareAvatar(image);
 		if (prepared.isEmpty()) {
 			Ui::Toast::Show(box->window(), u"Couldn't open the image."_q);
 			return;

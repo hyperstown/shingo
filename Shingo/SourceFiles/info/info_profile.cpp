@@ -4,6 +4,8 @@
 #include "base/timer.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "history/history_chat_actions.h"
+#include "info/info_edit_group_box.h"
 #include "info/info_nickname_box.h"
 #include "info/info_peer_list.h"
 #include "info/info_safety_box.h"
@@ -255,14 +257,19 @@ int Cover::resizeGetHeight(int newWidth) {
 		return top + padding.bottom();
 	}
 	top += padding.top();
-	const auto count = int(_buttons.size());
+	const auto count = int(ranges::count_if(_buttons, [](const auto &button) {
+		return !button->isHidden();
+	}));
 	const auto between = st::infoActionButtonsSkip;
 	const auto width = (newWidth
 		- padding.left()
 		- padding.right()
-		- (count - 1) * between) / count;
+		- (count - 1) * between) / std::max(count, 1);
 	auto left = padding.left();
 	for (const auto &button : _buttons) {
+		if (button->isHidden()) {
+			continue;
+		}
 		button->setGeometry(left, top, width, st::infoActionButtonHeight);
 		left += width + between;
 	}
@@ -546,6 +553,38 @@ void ProfileWidget::setupCover(bool chatOpen) {
 		});
 		cover->addButton(nickname);
 	}
+
+	// Telegram's Manage and Leave, as Signal has Edit group and Leave group.
+	if (conversation && conversation->group) {
+		const auto manage = Ui::CreateChild<ActionButton>(
+			cover,
+			st::infoActionManage,
+			u"Edit"_q);
+		manage->setClickedCallback([=] {
+			_showBox(Box(EditGroupBox, _session, _id, _info.description));
+		});
+		cover->addButton(manage);
+		const auto leave = Ui::CreateChild<ActionButton>(
+			cover,
+			st::infoActionLeave,
+			u"Leave"_q);
+		leave->setClickedCallback([=] {
+			History::ConfirmLeaveGroup(_session, _id, _showBox);
+		});
+		cover->addButton(leave);
+		const auto refreshGroup = [=] {
+			const auto conversation = _session->conversation(_id);
+			manage->setVisible(conversation && conversation->canEdit);
+			leave->setVisible(conversation
+				&& (!conversation->left || conversation->invited));
+			cover->resizeToWidth(cover->width());
+		};
+		refreshGroup();
+		_session->conversationUpdated(
+		) | rpl::filter([=](const Data::Conversation &conversation) {
+			return (conversation.id == _id);
+		}) | rpl::on_next(refreshGroup, cover->lifetime());
+	}
 }
 
 void ProfileWidget::showMuteMenu() {
@@ -760,7 +799,10 @@ void ProfileWidget::addMembers() {
 // Signal's chat actions, where Telegram has "Block user".
 void ProfileWidget::addActions() {
 	const auto conversation = _session->conversation(_id);
-	if (!conversation || conversation->group || _session->isSelf(_id)) {
+	if (!conversation || _session->isSelf(_id)) {
+		return;
+	} else if (conversation->group) {
+		addGroupActions();
 		return;
 	}
 	const auto card = addCard();
@@ -793,6 +835,24 @@ void ProfileWidget::addActions() {
 		st::infoIconBlock,
 		[=] { confirmBlock(!blocked); });
 	add(u"Report spam"_q, st::infoIconReport, [=] { confirmReportSpam(); });
+	finishCard(card);
+}
+
+void ProfileWidget::addGroupActions() {
+	const auto conversation = _session->conversation(_id);
+	const auto card = addCard();
+	const auto blocked = conversation->blocked;
+	const auto button = card->add(CardButton(
+		card,
+		blocked ? u"Unblock group"_q : u"Block group"_q,
+		st::infoAttentionButton));
+	Ui::AddButtonIcon(button, st::infoIconBlock);
+	const auto session = _session;
+	const auto id = _id;
+	const auto showBox = _showBox;
+	button->setClickedCallback([=] {
+		History::ConfirmBlockGroup(session, id, !blocked, showBox);
+	});
 	finishCard(card);
 }
 

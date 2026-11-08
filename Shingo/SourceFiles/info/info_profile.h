@@ -44,6 +44,7 @@ private:
 	void addMedia();
 	void addMembers();
 	void addActions();
+	void addGroupActions();
 	[[nodiscard]] not_null<Ui::VerticalLayout*> addCard();
 	void finishCard(not_null<Ui::VerticalLayout*> card);
 	void confirmBlock(bool blocked);

@@ -49,6 +49,11 @@ const MAX_AVATAR_SIZE: usize = 10 * 1024 * 1024;
 pub enum GroupError {
     #[error("we are not a member of this group")]
     NotMember,
+    /// Someone changed the group first: fetch it and try again.
+    #[error("the group changed meanwhile")]
+    Conflict,
+    #[error("the group doesn't let us make this change")]
+    NotAllowed,
     #[error("group not found")]
     NotFound,
     #[error("server: {0}")]
@@ -127,6 +132,74 @@ pub struct Member {
     pub profile_key: [u8; 32],
 }
 
+/// Someone invited who hasn't accepted yet: by their ACI, or by their
+/// PNI when they were invited by phone number.
+pub struct Invited {
+    pub service_id: ServiceId,
+    pub added_by: Option<Aci>,
+    /// Milliseconds.
+    pub timestamp: u64,
+}
+
+/// Someone who asked to join through the group link.
+pub struct Requesting {
+    pub aci: Aci,
+    pub profile_key: [u8; 32],
+    pub timestamp: u64,
+}
+
+/// Who may do something in a group, Groups.proto's AccessRequired.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Unknown,
+    Any,
+    Member,
+    Admin,
+    Nobody,
+}
+
+impl Access {
+    fn from_proto(value: i32) -> Self {
+        match access_control::AccessRequired::try_from(value) {
+            Ok(access_control::AccessRequired::Any) => Self::Any,
+            Ok(access_control::AccessRequired::Member) => Self::Member,
+            Ok(access_control::AccessRequired::Administrator) => Self::Admin,
+            Ok(access_control::AccessRequired::Unsatisfiable) => Self::Nobody,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(crate) fn column(self) -> i64 {
+        match self {
+            Self::Unknown => 0,
+            Self::Any => 1,
+            Self::Member => 2,
+            Self::Admin => 3,
+            Self::Nobody => 4,
+        }
+    }
+
+    pub(crate) fn from_column(value: i64) -> Self {
+        match value {
+            1 => Self::Any,
+            2 => Self::Member,
+            3 => Self::Admin,
+            4 => Self::Nobody,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Whether a member, an admin if `admin`, has it.
+    pub fn allows(self, admin: bool) -> bool {
+        match self {
+            Self::Any | Self::Member => true,
+            Self::Admin => admin,
+            Self::Unknown | Self::Nobody => false,
+        }
+    }
+}
+
 /// A group as the server has it, decrypted.
 pub struct GroupState {
     pub revision: u32,
@@ -136,6 +209,17 @@ pub struct GroupState {
     pub avatar: Option<String>,
     pub timer: u32,
     pub members: Vec<Member>,
+    pub invited: Vec<Invited>,
+    pub requesting: Vec<Requesting>,
+    pub banned: Vec<ServiceId>,
+    /// Who may change the name, avatar, description and timer.
+    pub attributes_access: Access,
+    /// Who may add members.
+    pub members_access: Access,
+    /// Who may join through the group link: Any joins right away, Admin
+    /// asks the admins first, Nobody means the link is off.
+    pub link_access: Access,
+    pub invite_link_password: Vec<u8>,
     pub announcements_only: bool,
 }
 
@@ -169,6 +253,39 @@ fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState 
             })
         })
         .collect();
+    let invited = group
+        .members_pending_profile_key
+        .iter()
+        .filter_map(|pending| {
+            let member = pending.member.as_ref()?;
+            Some(Invited {
+                service_id: decrypt_service_id(secret, &member.user_id)?,
+                added_by: decrypt_aci(secret, &pending.added_by_user_id),
+                timestamp: pending.timestamp,
+            })
+        })
+        .collect();
+    let requesting = group
+        .members_pending_admin_approval
+        .iter()
+        .filter_map(|requesting| {
+            let aci = decrypt_aci(secret, &requesting.user_id)?;
+            let ciphertext: ProfileKeyCiphertext =
+                zkgroup::deserialize(&requesting.profile_key).ok()?;
+            let profile_key = secret.decrypt_profile_key(ciphertext, aci).ok()?;
+            Some(Requesting {
+                aci,
+                profile_key: profile_key.get_bytes(),
+                timestamp: requesting.timestamp,
+            })
+        })
+        .collect();
+    let banned = group
+        .members_banned
+        .iter()
+        .filter_map(|banned| decrypt_service_id(secret, &banned.user_id))
+        .collect();
+    let access = group.access_control.unwrap_or_default();
     GroupState {
         revision: group.version,
         title,
@@ -176,6 +293,13 @@ fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState 
         avatar: Some(group.avatar_url).filter(|url| !url.is_empty()),
         timer,
         members,
+        invited,
+        requesting,
+        banned,
+        attributes_access: Access::from_proto(access.attributes),
+        members_access: Access::from_proto(access.members),
+        link_access: Access::from_proto(access.add_from_invite_link),
+        invite_link_password: group.invite_link_password,
         announcements_only: group.announcements_only,
     }
 }
@@ -639,6 +763,168 @@ pub async fn create(
     Ok(master_key)
 }
 
+/// Uploads a change to a group and returns it signed by the server, as
+/// the members get it. Mirrors `uploadGroupChange` in Signal-Desktop's
+/// `ts/groups.preload.ts` and `modifyGroup` in its WebAPI; a link's
+/// password lets us join through it.
+pub async fn modify(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    secret: &GroupSecretParams,
+    actions: &proto::group_change::Actions,
+    invite_link_password: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let credential = auth_credential(chat, store, account).await?;
+    let path = match invite_link_password {
+        Some(password) => format!(
+            "/v2/groups/?inviteLinkPassword={}",
+            URL_SAFE_NO_PAD.encode(password)
+        ),
+        None => "/v2/groups/".to_owned(),
+    };
+    let mut request = https::Request::get(https::STORAGE_HOST, &path, MAX_GROUP_SIZE);
+    request.method = Method::PATCH;
+    request.body = actions.encode_to_vec().into();
+    request
+        .headers
+        .insert(http::header::AUTHORIZATION, group_auth(secret, &credential));
+    request.headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    request.headers.insert(
+        http::header::ACCEPT,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    let response = https::send(request).await?;
+    match response.status {
+        StatusCode::CONFLICT => return Err(GroupError::Conflict),
+        StatusCode::FORBIDDEN => return Err(GroupError::NotAllowed),
+        StatusCode::NOT_FOUND => return Err(GroupError::NotFound),
+        status if !status.is_success() => {
+            return Err(GroupError::Server(format!("group change: {status}")));
+        }
+        _ => {}
+    }
+    proto::GroupChangeResponse::decode(response.body.as_slice())
+        .ok()
+        .and_then(|response| response.group_change)
+        .map(|change| change.encode_to_vec())
+        .ok_or(GroupError::Malformed("group change response"))
+}
+
+/// Puts a new group avatar on CDN 0 and returns its key there, for the
+/// change that sets it. Mirrors `uploadAvatar` in Signal-Desktop's
+/// `ts/groups.preload.ts` and `uploadGroupAvatar` in its WebAPI.
+pub async fn upload_avatar(
+    chat: &AuthenticatedChatConnection,
+    store: &Store,
+    account: &Account,
+    secret: &GroupSecretParams,
+    image: &[u8],
+) -> Result<String> {
+    let credential = auth_credential(chat, store, account).await?;
+    let mut request =
+        https::Request::get(https::STORAGE_HOST, "/v1/groups/avatar/form", MAX_GROUP_SIZE);
+    request
+        .headers
+        .insert(http::header::AUTHORIZATION, group_auth(secret, &credential));
+    request.headers.insert(
+        http::header::ACCEPT,
+        HeaderValue::from_static("application/x-protobuf"),
+    );
+    let response = https::send(request).await?;
+    if !response.status.is_success() {
+        return Err(GroupError::Server(format!("avatar form: {}", response.status)));
+    }
+    let attributes = proto::AvatarUploadAttributes::decode(response.body.as_slice())
+        .map_err(|_| GroupError::Malformed("avatar form"))?;
+    let form = crate::profiles::AvatarUploadForm {
+        key: attributes.key,
+        credential: attributes.credential,
+        acl: attributes.acl,
+        algorithm: attributes.algorithm,
+        date: attributes.date,
+        policy: attributes.policy,
+        signature: attributes.signature,
+    };
+    let encrypted = encrypt_blob(secret, group_attribute_blob::Content::Avatar(image.to_vec()));
+    crate::profiles::upload_avatar(&form, &encrypted)
+        .await
+        .map_err(|error| GroupError::Server(error.to_string()))?;
+    Ok(form.key)
+}
+
+fn encrypt_blob(secret: &GroupSecretParams, content: group_attribute_blob::Content) -> Vec<u8> {
+    let plaintext = proto::GroupAttributeBlob {
+        content: Some(content),
+    }
+    .encode_to_vec();
+    secret.encrypt_blob_with_padding(random(), &plaintext, 0)
+}
+
+fn user_id(secret: &GroupSecretParams, service_id: ServiceId) -> Vec<u8> {
+    zkgroup::serialize(&secret.encrypt_service_id(service_id))
+}
+
+/// A change to the name, description or avatar: each given one changes,
+/// an empty description or avatar key removes it. Mirrors
+/// `buildUpdateAttributesChange`.
+pub fn attributes_change(
+    secret: &GroupSecretParams,
+    title: Option<&str>,
+    description: Option<&str>,
+    avatar: Option<&str>,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    proto::group_change::Actions {
+        modify_title: title.map(|title| actions::ModifyTitleAction {
+            title: encrypt_blob(secret, group_attribute_blob::Content::Title(title.to_owned())),
+        }),
+        modify_description: description.map(|description| actions::ModifyDescriptionAction {
+            description: encrypt_blob(
+                secret,
+                group_attribute_blob::Content::DescriptionText(description.to_owned()),
+            ),
+        }),
+        modify_avatar: avatar.map(|avatar| actions::ModifyAvatarAction {
+            avatar: avatar.to_owned(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Leaving: as a member, or declining an invitation. Mirrors
+/// `leaveGroupV2` in Signal-Desktop's ConversationModel.
+pub fn leave_change(
+    secret: &GroupSecretParams,
+    us: ServiceId,
+    invited: bool,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let user_id = user_id(secret, us);
+    if invited {
+        proto::group_change::Actions {
+            delete_members_pending_profile_key: vec![
+                actions::DeleteMemberPendingProfileKeyAction {
+                    deleted_user_id: user_id,
+                },
+            ],
+            ..Default::default()
+        }
+    } else {
+        proto::group_change::Actions {
+            delete_members: vec![actions::DeleteMemberAction {
+                deleted_user_id: user_id,
+            }],
+            ..Default::default()
+        }
+    }
+}
+
 /// Downloads and decrypts a group avatar, returning the image file's bytes.
 pub async fn download_avatar(secret: &GroupSecretParams, key: &str) -> Result<Vec<u8>> {
     let encrypted = https::download(https::CDN0_HOST, &format!("/{key}"), MAX_AVATAR_SIZE).await?;
@@ -979,6 +1265,78 @@ mod tests {
         let ciphertext = zkgroup::serialize(&secret.encrypt_service_id(aci.into()));
         assert_eq!(decrypt_aci(&secret, &ciphertext), Some(aci));
         assert!(conversation_id(&secret).starts_with("group:"));
+    }
+
+    #[test]
+    fn our_changes_decrypt_for_members() {
+        let secret = secret_params(&[7u8; 32]).unwrap();
+        let changes = attributes_change(&secret, Some("Crag"), Some(""), Some("avatar-key"));
+        let title = changes.modify_title.as_ref().unwrap();
+        assert_eq!(
+            decrypt_blob(&secret, &title.title),
+            Some(group_attribute_blob::Content::Title("Crag".into()))
+        );
+        let description = changes.modify_description.as_ref().unwrap();
+        assert_eq!(
+            decrypt_blob(&secret, &description.description),
+            Some(group_attribute_blob::Content::DescriptionText(String::new()))
+        );
+        assert_eq!(changes.modify_avatar.unwrap().avatar, "avatar-key");
+        let unchanged = attributes_change(&secret, None, None, None);
+        assert!(unchanged.modify_title.is_none() && unchanged.modify_avatar.is_none());
+
+        let aci = Aci::from(uuid::Uuid::from_bytes([1; 16]));
+        let left = leave_change(&secret, aci.into(), false);
+        assert_eq!(decrypt_aci(&secret, &left.delete_members[0].deleted_user_id), Some(aci));
+        let pni = Pni::from(uuid::Uuid::from_bytes([2; 16]));
+        let declined = leave_change(&secret, pni.into(), true);
+        assert!(declined.delete_members.is_empty());
+        assert_eq!(
+            decrypt_service_id(
+                &secret,
+                &declined.delete_members_pending_profile_key[0].deleted_user_id
+            ),
+            Some(ServiceId::from(pni))
+        );
+    }
+
+    #[test]
+    fn invited_requesting_and_access_decrypt() {
+        let secret = secret_params(&[7u8; 32]).unwrap();
+        let alice = Aci::from(uuid::Uuid::from_bytes([1; 16]));
+        let pni = Pni::from(uuid::Uuid::from_bytes([2; 16]));
+        let encrypt = |id: ServiceId| zkgroup::serialize(&secret.encrypt_service_id(id));
+        let group = proto::Group {
+            members_pending_profile_key: vec![proto::MemberPendingProfileKey {
+                member: Some(proto::Member {
+                    user_id: encrypt(pni.into()),
+                    ..Default::default()
+                }),
+                added_by_user_id: encrypt(alice.into()),
+                timestamp: 5,
+            }],
+            members_banned: vec![proto::MemberBanned {
+                user_id: encrypt(alice.into()),
+                timestamp: 0,
+            }],
+            access_control: Some(proto::AccessControl {
+                attributes: access_control::AccessRequired::Administrator.into(),
+                members: access_control::AccessRequired::Member.into(),
+                add_from_invite_link: access_control::AccessRequired::Unsatisfiable.into(),
+                member_label: 0,
+            }),
+            ..Default::default()
+        };
+        let state = decrypt_state(&secret, group);
+        assert_eq!(state.invited.len(), 1);
+        assert_eq!(state.invited[0].service_id, ServiceId::from(pni));
+        assert_eq!(state.invited[0].added_by, Some(alice));
+        assert_eq!(state.banned, [ServiceId::from(alice)]);
+        assert!(!state.attributes_access.allows(false));
+        assert!(state.attributes_access.allows(true));
+        assert!(state.members_access.allows(false));
+        assert_eq!(state.link_access, Access::Nobody);
+        assert_eq!(Access::from_column(Access::Admin.column()), Access::Admin);
     }
 
     #[test]

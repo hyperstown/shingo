@@ -315,6 +315,22 @@ pub enum Command {
         conversation_id: String,
         started: bool,
     },
+    /// Leaves a group, or declines being invited to it.
+    LeaveGroup {
+        conversation_id: String,
+    },
+    /// Changes what's given of a group's name, description (empty removes
+    /// it) and avatar: an image file the UI made under tmp/, or an empty
+    /// path to remove it.
+    UpdateGroup {
+        conversation_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        avatar: Option<String>,
+    },
     /// What the UI found out playing an attachment, kept so that it needn't
     /// again.
     SetAttachmentMedia {
@@ -810,6 +826,9 @@ impl Shared {
     /// sends while linking, if it does, then into the session.
     fn linked(self: &Arc<Self>, account: Account) {
         self.store.set_local_aci(&account.aci);
+        if let Some(pni) = &account.pni {
+            self.store.set_local_pni(pni);
+        }
         match transfer::Pending::load(&self.store) {
             Ok(Some(_)) => self.start_transfer(account),
             Ok(None) => self.enter(account),
@@ -1423,6 +1442,7 @@ impl Shared {
                 .iter()
                 .filter_map(|member| ServiceId::parse_from_service_id_string(member))
                 .collect(),
+            change: None,
         })
     }
 
@@ -2090,6 +2110,261 @@ impl Shared {
         {
             log::warn!("failed to send a viewed receipt: {error}");
         }
+    }
+
+    /// Changes a group like Signal-Desktop's `modifyGroupV2`: the change is
+    /// built against the group's newest state and uploaded, again when
+    /// someone else changed the group meanwhile; then it shows in the chat
+    /// and goes to everyone in the group before and after it, and to
+    /// `also`, as Signal's group update. Without `tell_members` only our
+    /// other devices get it.
+    async fn change_group(
+        &self,
+        conversation_id: &str,
+        build: impl Fn(
+            &zkgroup::groups::GroupSecretParams,
+            &groups::GroupState,
+        ) -> Result<proto::group_change::Actions, groups::GroupError>,
+        also: Vec<ServiceId>,
+        tell_members: bool,
+    ) -> Result<(), groups::GroupError> {
+        // Signal-Desktop's modifyGroupV2 tries this often.
+        const ATTEMPTS: usize = 5;
+        let offline = || groups::GroupError::Server("offline".into());
+        let account = self.account().ok_or_else(offline)?;
+        let chat = self.chat.read().await.clone().ok_or_else(offline)?;
+        let group = self
+            .store
+            .group(conversation_id)?
+            .ok_or(groups::GroupError::NotFound)?;
+        let secret = groups::secret_params(&group.master_key)
+            .ok_or(groups::GroupError::Malformed("master key"))?;
+        let mut attempt = 1;
+        let (signed, before) = loop {
+            let state = groups::fetch(&chat, &self.store, &account, &secret).await?;
+            let mut actions = build(&secret, &state)?;
+            actions.version = state.revision + 1;
+            match groups::modify(&chat, &self.store, &account, &secret, &actions, None).await {
+                Ok(signed) => break (signed, state),
+                Err(groups::GroupError::Conflict) if attempt < ATTEMPTS => attempt += 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let revision = before.revision + 1;
+
+        self.store
+            .ensure_group(conversation_id, &group.master_key, revision)?;
+        if let Some(change) = groups::decode_change(&secret, &signed) {
+            let now = now_millis();
+            if let Some(message) = self.store.insert_group_change(
+                conversation_id,
+                &account.aci,
+                account.device_id,
+                now,
+                now,
+                &change,
+            )? {
+                self.queue.push(Event::MessageAdded { message });
+            }
+        }
+        if let Err(error) = self
+            .refresh_group(&chat, &account, conversation_id, &group.master_key)
+            .await
+        {
+            log::warn!("failed to fetch a group we changed: {error}");
+        }
+
+        let mut recipients: Vec<ServiceId> = before
+            .members
+            .iter()
+            .map(|member| ServiceId::from(member.aci))
+            .chain(before.invited.iter().map(|invited| invited.service_id))
+            .chain(also)
+            .collect();
+        if let Some(after) = self.store.group(conversation_id)? {
+            recipients.extend(
+                after
+                    .members
+                    .iter()
+                    .filter_map(|member| ServiceId::parse_from_service_id_string(member)),
+            );
+        }
+        recipients.sort();
+        recipients.dedup();
+        if !tell_members {
+            recipients.clear();
+        }
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return Ok(());
+        };
+        let destination = Destination::Group {
+            master_key: group.master_key,
+            revision,
+            members: recipients,
+            change: Some(signed),
+        };
+        let _queue = self.send_queue.lock().await;
+        if let Err(error) = outgoing
+            .send(
+                &chat,
+                &destination,
+                now_millis(),
+                Outbound::Data(proto::DataMessage::default()),
+            )
+            .await
+        {
+            log::warn!("failed to tell the group about our change: {error}");
+        }
+        Ok(())
+    }
+
+    /// Leaves a group, or declines being invited to it, like Signal-Desktop's
+    /// `leaveGroupV2`. Returns whether we're out.
+    async fn leave_group(&self, conversation_id: &str) -> bool {
+        let Some(account) = self.account() else {
+            return false;
+        };
+        let aci = Aci::parse_from_service_id_string(&account.aci);
+        let pni = account
+            .pni
+            .as_deref()
+            .and_then(libsignal_core::Pni::parse_from_service_id_string);
+        // Declining an invitation to our phone number tells only our
+        // devices, or the group would learn whose number it is, like
+        // Signal-Desktop's syncMessageOnly.
+        let by_number = self
+            .store
+            .invited_by_number(conversation_id)
+            .unwrap_or_default();
+        let result = self
+            .change_group(
+                conversation_id,
+                |secret, state| {
+                    let member = state
+                        .members
+                        .iter()
+                        .any(|member| Some(member.aci) == aci);
+                    let invited = state.invited.iter().find(|invited| {
+                        Some(invited.service_id) == aci.map(ServiceId::from)
+                            || Some(invited.service_id) == pni.map(ServiceId::from)
+                    });
+                    match (member, invited, aci) {
+                        (true, _, Some(aci)) => {
+                            Ok(groups::leave_change(secret, aci.into(), false))
+                        }
+                        (false, Some(invited), _) => {
+                            Ok(groups::leave_change(secret, invited.service_id, true))
+                        }
+                        _ => Err(groups::GroupError::NotMember),
+                    }
+                },
+                Vec::new(),
+                !by_number,
+            )
+            .await;
+        match result {
+            Ok(()) | Err(groups::GroupError::NotMember | groups::GroupError::NotFound) => {
+                if let Err(error) = self.store.set_group_left(conversation_id) {
+                    log::error!("database error: {error}");
+                }
+                self.push_conversation(conversation_id);
+                self.push_info(conversation_id);
+                true
+            }
+            Err(error) => {
+                log::error!("failed to leave a group: {error}");
+                self.push_error("Couldn't leave the group.");
+                false
+            }
+        }
+    }
+
+    /// Changes a group's name, description or avatar, like Signal-Desktop's
+    /// `updateGroupAttributes`.
+    async fn update_group(
+        self: Arc<Self>,
+        conversation_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        avatar: Option<String>,
+    ) {
+        let image = match avatar.as_deref() {
+            Some("") => Some(None),
+            Some(path) => {
+                let read = std::fs::read(path);
+                let _ = std::fs::remove_file(path);
+                match read {
+                    Ok(image) => Some(Some(image)),
+                    Err(error) => {
+                        log::error!("can't read the new group avatar: {error}");
+                        self.push_error("Couldn't read the image.");
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
+        let title = title
+            .map(|title| title.trim().to_owned())
+            .filter(|title| !title.is_empty());
+        let description = description.map(|description| description.trim().to_owned());
+        let Some(account) = self.account() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't change the group while offline.");
+            return;
+        };
+        let result = async {
+            // The avatar's key on the CDN doesn't change with the group.
+            let avatar = match image {
+                Some(Some(image)) => {
+                    let group = self
+                        .store
+                        .group(&conversation_id)?
+                        .ok_or(groups::GroupError::NotFound)?;
+                    let secret = groups::secret_params(&group.master_key)
+                        .ok_or(groups::GroupError::Malformed("master key"))?;
+                    Some(
+                        groups::upload_avatar(&chat, &self.store, &account, &secret, &image)
+                            .await?,
+                    )
+                }
+                Some(None) => Some(String::new()),
+                None => None,
+            };
+            self.change_group(
+                &conversation_id,
+                |secret, _| {
+                    Ok(groups::attributes_change(
+                        secret,
+                        title.as_deref(),
+                        description.as_deref(),
+                        avatar.as_deref(),
+                    ))
+                },
+                Vec::new(),
+                true,
+            )
+            .await
+        }
+        .await;
+        match result {
+            Ok(()) => self.push_info(&conversation_id),
+            Err(groups::GroupError::NotAllowed) => {
+                self.push_error("Only admins can change this group.");
+            }
+            Err(error) => {
+                log::error!("failed to change a group: {error}");
+                self.push_error("Couldn't change the group.");
+            }
+        }
+    }
+
+    fn push_info(&self, conversation_id: &str) {
+        self.push_result(self.store.conversation_info(conversation_id), |info| {
+            Event::Info { info }
+        });
     }
 
     fn push_error(&self, message: impl Into<String>) {
@@ -2816,6 +3091,23 @@ impl Shared {
         let response = if blocked { Type::Block } else { Type::Accept };
         self.sync_message_request_response(&conversation_id, response)
             .await;
+        // Blocking a group leaves it, Signal's "Block and Leave".
+        if blocked {
+            self.leave_group_if_in(&conversation_id).await;
+        }
+    }
+
+    /// Leaves a group we're in or invited to; nothing for anything else.
+    async fn leave_group_if_in(&self, conversation_id: &str) {
+        let inside = self
+            .store
+            .group(conversation_id)
+            .ok()
+            .flatten()
+            .is_some_and(|group| group.is_member || group.invited);
+        if inside {
+            self.leave_group(conversation_id).await;
+        }
     }
 
     /// Answers a message request like Signal-Desktop's
@@ -2828,6 +3120,11 @@ impl Shared {
         answer: MessageRequestAnswer,
     ) {
         use proto::sync_message::message_request_response::Type;
+        // Blocking or deleting a group's request leaves it first, like
+        // Signal-Desktop's "Block and Leave" and "Delete and Leave".
+        if !matches!(answer, MessageRequestAnswer::Accept) {
+            self.leave_group_if_in(&conversation_id).await;
+        }
         let (stored, response) = match answer {
             MessageRequestAnswer::Accept => (self.store.accept(&conversation_id), Type::Accept),
             MessageRequestAnswer::Block => {
@@ -4178,6 +4475,25 @@ impl Core {
                         Err(error) => log::error!("database error: {error}"),
                     }
                 });
+            }
+            Command::LeaveGroup { conversation_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn(async move {
+                    shared.leave_group(&conversation_id).await;
+                });
+            }
+            Command::UpdateGroup {
+                conversation_id,
+                title,
+                description,
+                avatar,
+            } => {
+                self.runtime.spawn(self.shared.clone().update_group(
+                    conversation_id,
+                    title,
+                    description,
+                    avatar,
+                ));
             }
             Command::MarkViewed { message_id } => {
                 self.runtime

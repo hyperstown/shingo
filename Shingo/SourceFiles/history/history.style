@@ -75,6 +75,7 @@ historyMenuIconVideoCall: icon {{ "menu/video_chat", menuIconColor }};
 historyMenuIconExport: icon {{ "menu/export", menuIconColor }};
 historyMenuIconClear: icon {{ "menu/clear", menuIconColor }};
 historyMenuIconDeleteChat: icon {{ "menu/delete", menuIconAttentionColor }};
+historyMenuIconLeave: icon {{ "menu/leave", menuIconAttentionColor }};
 
 msgTextStyle: TextStyle(defaultTextStyle) {
 	font: font(fsize);

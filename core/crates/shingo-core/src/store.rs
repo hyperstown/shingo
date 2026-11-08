@@ -313,6 +313,21 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE attachments ADD COLUMN thumbnail TEXT;
     ALTER TABLE messages ADD COLUMN viewed INTEGER NOT NULL DEFAULT 0;
     UPDATE messages SET viewed = 1;",
+    // 29: who may change a group (groups::Access), its link, and who is
+    // invited or asks to join; groups we're in are fetched again for them.
+    "ALTER TABLE groups ADD COLUMN attributes_access INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN members_access INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN link_access INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN invite_link_password BLOB;
+    CREATE TABLE group_pending (
+        group_id TEXT NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+        member TEXT NOT NULL,
+        requesting INTEGER NOT NULL,
+        added_by TEXT,
+        timestamp INTEGER NOT NULL,
+        PRIMARY KEY (group_id, member)
+    );
+    UPDATE groups SET revision = -1 WHERE is_member = 1;",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -326,6 +341,8 @@ pub struct Store {
     /// What attachments and avatars are encrypted with.
     files: FilesKey,
     local_aci: Mutex<String>,
+    /// Our PNI's service id string, empty until we know it.
+    local_pni: Mutex<String>,
 }
 
 /// The first bytes of a database that isn't encrypted.
@@ -401,6 +418,7 @@ impl Store {
             dir: path.parent().map(Path::to_owned).unwrap_or_default(),
             files: FilesKey::derive(key),
             local_aci: Mutex::new(String::new()),
+            local_pni: Mutex::new(String::new()),
         };
         store.migrate()?;
         Ok(store)
@@ -415,6 +433,7 @@ impl Store {
             dir,
             files: FilesKey::derive(&rand::random()),
             local_aci: Mutex::new(String::new()),
+            local_pni: Mutex::new(String::new()),
         };
         store.migrate()?;
         Ok(store)
@@ -427,6 +446,14 @@ impl Store {
 
     pub fn local_aci(&self) -> String {
         self.local_aci.lock().expect("not poisoned").clone()
+    }
+
+    pub fn set_local_pni(&self, pni: &str) {
+        *self.local_pni.lock().expect("not poisoned") = pni.to_owned();
+    }
+
+    pub fn local_pni(&self) -> String {
+        self.local_pni.lock().expect("not poisoned").clone()
     }
 
     /// The absolute path of a file the database refers to by `name`.

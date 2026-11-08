@@ -192,6 +192,8 @@ pub enum Destination {
         master_key: Vec<u8>,
         revision: u32,
         members: Vec<ServiceId>,
+        /// The signed change a group update brings to the members.
+        change: Option<Vec<u8>>,
     },
 }
 
@@ -302,11 +304,12 @@ impl Outgoing {
                 master_key,
                 revision,
                 members,
+                change,
             } => {
                 data.group_v2 = Some(proto::GroupContextV2 {
                     master_key: Some(master_key.clone()),
                     revision: Some(*revision),
-                    group_change: None,
+                    group_change: change.clone(),
                 });
                 members
                     .iter()

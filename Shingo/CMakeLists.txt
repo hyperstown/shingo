@@ -125,6 +125,8 @@ PRIVATE
     history/history_widget.h
     info/info_common_groups.cpp
     info/info_common_groups.h
+    info/info_edit_group_box.cpp
+    info/info_edit_group_box.h
     info/info_media.cpp
     info/info_media.h
     info/info_my_profile.cpp

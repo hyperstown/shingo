@@ -1,0 +1,194 @@
+// This file is part of Shingo, a native Signal client.
+#include "info/info_edit_group_box.h"
+
+#include "core/core_service.h"
+#include "data/data_session.h"
+#include "media/media_prepare.h"
+#include "ui/layers/generic_box.h"
+#include "ui/toast/toast.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/painter.h"
+#include "ui/qt_object_factory.h"
+#include "ui/userpic.h"
+#include "styles/palette.h"
+#include "styles/style_info.h"
+#include "styles/style_layers.h"
+#include "styles/style_widgets.h"
+
+#include <QtGui/QCursor>
+#include <QtWidgets/QFileDialog>
+
+namespace Info {
+namespace {
+
+// Signal's limits, from Signal-Desktop's
+// EditConversationAttributesModal.dom.tsx.
+constexpr auto kTitleLimit = 32;
+constexpr auto kDescriptionLimit = 480;
+
+} // namespace
+
+void EditGroupBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Data::Session*> session,
+		const QString &id,
+		const QString &description) {
+	const auto conversation = session->conversation(id);
+	if (!conversation) {
+		return;
+	}
+	box->setTitle(rpl::single(u"Edit group"_q));
+	box->setWidth(st::boxWideWidth);
+
+	struct State {
+		QImage userpic;
+		// The new picture under tmp/, or empty to remove it.
+		std::optional<QString> avatar;
+		base::unique_qptr<Ui::PopupMenu> menu;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	const auto title = conversation->title;
+	const auto size = st::infoCoverPhotoSize;
+	state->userpic = session->userpic(id, size);
+	const auto hadAvatar = !conversation->avatar.isEmpty();
+
+	// The picture with Telegram's camera to change it, like My Profile.
+	const auto cover = box->addRow(
+		object_ptr<Ui::RpWidget>(box),
+		style::margins());
+	cover->resize(st::boxWideWidth, size + 2 * st::infoMyProfileCoverTop);
+	const auto badge = st::infoMyProfilePhotoBadgeSize;
+	const auto border = st::infoMyProfilePhotoBadgeBorder;
+	const auto photo = Ui::CreateChild<Ui::AbstractButton>(cover);
+	photo->resize(size + badge / 2, size);
+	photo->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(photo);
+		Ui::PaintUserpic(
+			p,
+			QRect(0, 0, size, size),
+			state->userpic,
+			id,
+			title);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto circle = QRect(
+			size - badge / 2 - border,
+			size - badge,
+			badge,
+			badge);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::boxBg);
+		p.drawEllipse(circle.marginsAdded({ border, border, border, border }));
+		p.setBrush(st::activeButtonBg);
+		p.drawEllipse(circle);
+		st::infoMyProfilePhotoBadgeIcon.paintInCenter(p, circle);
+	}, photo->lifetime());
+	cover->widthValue(
+	) | rpl::on_next([=](int width) {
+		photo->moveToLeft((width - size) / 2, st::infoMyProfileCoverTop);
+	}, cover->lifetime());
+
+	const auto choose = [=] {
+		const auto path = QFileDialog::getOpenFileName(
+			box->window(),
+			u"Choose a Photo"_q,
+			QString(),
+			u"Images (*.jpg *.jpeg *.png *.webp *.bmp *.gif)"_q);
+		if (path.isEmpty()) {
+			return;
+		}
+		const auto image = QImage(path);
+		const auto prepared = image.isNull()
+			? QString()
+			: Media::PrepareAvatar(image);
+		if (prepared.isEmpty()) {
+			Ui::Toast::Show(box->window(), u"Couldn't open the image."_q);
+			return;
+		}
+		state->avatar = prepared;
+		state->userpic = Ui::PrepareUserpic(QImage(prepared), size);
+		photo->update();
+	};
+	photo->setClickedCallback([=] {
+		const auto has = state->avatar
+			? !state->avatar->isEmpty()
+			: hadAvatar;
+		if (!has) {
+			choose();
+			return;
+		}
+		state->menu = base::make_unique_q<Ui::PopupMenu>(
+			photo,
+			st::popupMenuWithIcons);
+		state->menu->addAction(
+			u"Choose Photo"_q,
+			choose,
+			&st::infoMyProfileMenuChoose);
+		state->menu->addAction(u"Remove Photo"_q, [=] {
+			state->avatar = QString();
+			state->userpic = QImage();
+			photo->update();
+		}, &st::infoMyProfileMenuRemove);
+		state->menu->popup(QCursor::pos());
+	});
+
+	const auto name = box->addRow(
+		object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			rpl::single(u"Group name (required)"_q),
+			title),
+		st::infoEditProfileFieldPadding);
+	name->setMaxLength(kTitleLimit);
+	const auto about = box->addRow(
+		object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			Ui::InputField::Mode::MultiLine,
+			rpl::single(u"Group description"_q),
+			description),
+		st::infoEditProfileFieldPadding);
+	about->setMaxLength(kDescriptionLimit);
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			u"Group descriptions will be visible to members of this group "
+				"and people who have been invited."_q,
+			st::boxDividerLabel),
+		st::infoMyProfileHintPadding);
+
+	const auto service = session->service();
+	const auto save = [=] {
+		const auto newTitle = name->getLastText().trimmed();
+		if (newTitle.isEmpty()) {
+			name->showError();
+			return;
+		}
+		const auto newDescription = about->getLastText().trimmed();
+		auto edit = Data::GroupEdit{ .avatar = state->avatar };
+		if (newTitle != title) {
+			edit.title = newTitle;
+		}
+		if (newDescription != description.trimmed()) {
+			edit.description = newDescription;
+		}
+		if (edit.title || edit.description || edit.avatar) {
+			service->updateGroup(id, edit);
+		}
+		box->closeBox();
+	};
+	name->submits(
+	) | rpl::on_next(save, name->lifetime());
+	box->setFocusCallback([=] {
+		name->setFocusFast();
+	});
+	box->addButton(rpl::single(u"Save"_q), save);
+	box->addButton(rpl::single(u"Cancel"_q), [=] {
+		box->closeBox();
+	});
+}
+
+} // namespace Info

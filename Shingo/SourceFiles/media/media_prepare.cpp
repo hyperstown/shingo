@@ -9,6 +9,7 @@
 #include <QtCore/QMimeDatabase>
 #include <QtCore/QUuid>
 #include <QtGui/QImageReader>
+#include <QtGui/QPainter>
 
 namespace Media {
 namespace {
@@ -19,6 +20,10 @@ constexpr auto kTargetSize = 1024 * 1024;
 constexpr auto kJpegQuality = 70;
 constexpr auto kDimensions = std::array{ 1600, 1024, 768 };
 constexpr auto kMinDimensions = 512;
+
+// Signal-Desktop's processImageFile makes avatars at most this big.
+constexpr auto kAvatarMaxSide = 512;
+constexpr auto kAvatarQuality = 90;
 
 [[nodiscard]] QString TemporaryPath(const QString &extension) {
 	QDir().mkpath(TemporaryDir());
@@ -117,6 +122,28 @@ std::optional<Data::OutgoingFile> PrepareLinkPreviewImage(
 		}
 	}
 	return PreparePhoto(path, mime);
+}
+
+QString PrepareAvatar(const QImage &original) {
+	const auto side = std::min(original.width(), original.height());
+	auto square = original.copy(
+		(original.width() - side) / 2,
+		(original.height() - side) / 2,
+		side,
+		side);
+	if (side > kAvatarMaxSide) {
+		square = square.scaled(
+			kAvatarMaxSide,
+			kAvatarMaxSide,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation);
+	}
+	// Transparency turns white, as JPEG has none.
+	auto opaque = QImage(square.size(), QImage::Format_RGB32);
+	opaque.fill(Qt::white);
+	QPainter(&opaque).drawImage(0, 0, square);
+	const auto path = TemporaryPath(u"jpg"_q);
+	return opaque.save(path, "JPG", kAvatarQuality) ? path : QString();
 }
 
 QString TemporaryDir() {

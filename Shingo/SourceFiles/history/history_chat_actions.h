@@ -28,8 +28,22 @@ void ConfirmDeleteChat(
 	Fn<void(object_ptr<Ui::BoxContent>)> showBox,
 	Fn<void()> deleted);
 
-// Asks, then blocks a message request, or deletes it if `deleting`;
-// `done` runs then.
+// Asks, then leaves a group or declines its invitation. The last admin
+// is told to choose another first.
+void ConfirmLeaveGroup(
+	not_null<Data::Session*> session,
+	const QString &id,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox);
+
+// Asks, then blocks a group and leaves it, or unblocks it.
+void ConfirmBlockGroup(
+	not_null<Data::Session*> session,
+	const QString &id,
+	bool blocked,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox);
+
+// Asks, then blocks a message request, or deletes it if `deleting`; a
+// group's is left. `done` runs then.
 void ConfirmRejectRequest(
 	not_null<Data::Session*> session,
 	const QString &id,
