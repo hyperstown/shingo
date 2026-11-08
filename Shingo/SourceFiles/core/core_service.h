@@ -184,8 +184,23 @@ public:
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
 	void sendTyping(const QString &conversationId, bool started);
-	// Leaves a group, or declines being invited to it.
-	void leaveGroup(const QString &conversationId);
+	// Leaves a group, or declines being invited to it. The last admin
+	// makes `newAdmin` one first.
+	void leaveGroup(
+		const QString &conversationId,
+		const QString &newAdmin = QString());
+	// Adds people, or invites the ones the group can't add yet.
+	void addGroupMembers(
+		const QString &conversationId,
+		const std::vector<QString> &members);
+	// Removes a member, or takes back an invitation.
+	void removeGroupMember(
+		const QString &conversationId,
+		const QString &member);
+	void setGroupAdmin(
+		const QString &conversationId,
+		const QString &member,
+		bool admin);
 	void updateGroup(
 		const QString &conversationId,
 		const Data::GroupEdit &edit);

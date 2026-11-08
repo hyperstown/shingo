@@ -24,8 +24,12 @@ Early. Implemented so far:
   notices for group changes ("Alice added Bob"); creating groups with New
   Group in the side menu (people whose profile you can't see yet are
   invited, like Signal does); changing a group's photo, name and
-  description (Edit in its info, when the group lets you), and leaving it
-  (Leave there or in the chat's menu, which also declines an invitation).
+  description (Edit in its info, when the group lets you), adding members
+  (people whose profile you can't see yet are invited), and for admins
+  making others admins, removing members and taking back invitations
+  (right-click them in the members list); leaving it (Leave there or in
+  the chat's menu, which also declines an invitation; the last admin
+  picks a new one first).
   Blocking a group, or blocking or deleting its message request, leaves
   it, like Signal's "Block and Leave"
 - Contacts and groups from Signal's storage service, with the names from

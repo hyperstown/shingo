@@ -671,8 +671,16 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             description: Some("Weekend trips to the crag and gear swaps.".into()),
             avatar: None,
             timer: 0,
-            members: vec![member(us, false), member(alice, true), member(bob, false), member(carol, false)],
-            invited: Vec::new(),
+            // We're an admin too, to manage it.
+            members: vec![member(us, true), member(alice, true), member(bob, false), member(carol, false)],
+            // Dana, invited by Alice before she shared her profile.
+            invited: vec![groups::Invited {
+                service_id: Aci::parse_from_service_id_string("00000000-0000-4000-8000-0000000000d4")
+                    .expect("valid ACI")
+                    .into(),
+                added_by: Aci::parse_from_service_id_string(alice),
+                timestamp: now - 3 * HOUR,
+            }],
             requesting: Vec::new(),
             banned: Vec::new(),
             // What a group made in Signal starts with.

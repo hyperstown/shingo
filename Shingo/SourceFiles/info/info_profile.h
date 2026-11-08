@@ -43,6 +43,8 @@ private:
 	void addDetails();
 	void addMedia();
 	void addMembers();
+	void showMemberMenu(const QString &member, QPoint position);
+	void showInvitedMenu(const QString &invited, QPoint position);
 	void addActions();
 	void addGroupActions();
 	[[nodiscard]] not_null<Ui::VerticalLayout*> addCard();

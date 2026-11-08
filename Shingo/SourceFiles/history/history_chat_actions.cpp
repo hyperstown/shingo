@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "history/history_chat_actions.h"
 
+#include "contacts/contacts_list.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "ui/layers/generic_box.h"
@@ -90,6 +91,61 @@ void ConfirmDeleteChat(
 	}));
 }
 
+namespace {
+
+// The last admin picks who's admin after them, then leaves.
+void ChooseNewAdminBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Data::Session*> session,
+		const QString &id) {
+	box->setTitle(rpl::single(u"Choose new admin"_q));
+	box->setWidth(st::boxWideWidth);
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			u"Before you leave, you must choose at least one new admin "
+				"for this group."_q,
+			st::boxLabel),
+		st::boxPadding);
+	const auto service = session->service();
+	service->infoLoaded(
+	) | rpl::filter([=](const Data::ConversationInfo &info) {
+		return (info.conversationId == id);
+	}) | rpl::take(1) | rpl::on_next([=](const Data::ConversationInfo &info) {
+		auto rows = std::vector<Contacts::PeerRow>();
+		for (const auto &member : info.members) {
+			if (!session->isSelf(member.id)) {
+				rows.push_back({
+					.id = member.id,
+					.name = session->name(member.id),
+				});
+			}
+		}
+		ranges::sort(rows, [](const auto &a, const auto &b) {
+			return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+		});
+		const auto list = box->addRow(
+			object_ptr<Contacts::PeerList>(
+				box,
+				session,
+				std::move(rows),
+				Contacts::PeerList::Mode::Single,
+				u"No members"_q),
+			style::margins());
+		list->chosen(
+		) | rpl::on_next([=](const QString &admin) {
+			service->leaveGroup(id, admin);
+			box->closeBox();
+		}, list->lifetime());
+	}, box->lifetime());
+	service->loadInfo(id);
+	box->addButton(rpl::single(u"Cancel"_q), [=] {
+		box->closeBox();
+	});
+}
+
+} // namespace
+
 // Signal-Desktop's ConversationDetailsActions confirmations.
 void ConfirmLeaveGroup(
 		not_null<Data::Session*> session,
@@ -100,20 +156,11 @@ void ConfirmLeaveGroup(
 		return;
 	}
 	const auto service = session->service();
-	const auto lastAdmin = conversation->lastAdmin;
+	if (conversation->lastAdmin) {
+		showBox(Box(ChooseNewAdminBox, session, id));
+		return;
+	}
 	showBox(Box([=](not_null<Ui::GenericBox*> box) {
-		if (lastAdmin) {
-			box->setTitle(rpl::single(u"Leave group"_q));
-			box->addRow(object_ptr<Ui::FlatLabel>(
-				box,
-				u"Before you leave, you must choose at least one new "
-					"admin for this group."_q,
-				st::boxLabel));
-			box->addButton(rpl::single(u"OK"_q), [=] {
-				box->closeBox();
-			});
-			return;
-		}
 		box->setTitle(rpl::single(u"Do you really want to leave?"_q));
 		box->addRow(object_ptr<Ui::FlatLabel>(
 			box,

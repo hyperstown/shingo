@@ -5,6 +5,7 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "history/history_chat_actions.h"
+#include "contacts/new_group_box.h"
 #include "info/info_edit_group_box.h"
 #include "info/info_nickname_box.h"
 #include "info/info_peer_list.h"
@@ -22,6 +23,8 @@
 #include "ui/widgets/labels.h"
 #include "ui/mute_menu.h"
 #include "ui/pill_button.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/painter.h"
@@ -373,20 +376,23 @@ QImage LabeledRow::prepareRippleMask() const {
 }
 
 // The members of a group, each opening their profile.
+// "4 MEMBERS" with Telegram's members icon, or "1 INVITED" without.
 [[nodiscard]] object_ptr<Ui::RpWidget> MembersHeader(
 		not_null<QWidget*> parent,
-		int count) {
+		const QString &text,
+		bool icon) {
 	auto result = object_ptr<Ui::RpWidget>(parent);
 	const auto raw = result.data();
 	raw->resize(raw->width(), st::infoMembersHeaderHeight);
-	const auto text = Count(count, u"MEMBER"_q, u"MEMBERS"_q);
 	raw->paintRequest(
 	) | rpl::on_next([=] {
 		auto p = Painter(raw);
-		st::infoMembersIcon.paint(
-			p,
-			st::infoMembersIconPosition,
-			raw->width());
+		if (icon) {
+			st::infoMembersIcon.paint(
+				p,
+				st::infoMembersIconPosition,
+				raw->width());
+		}
 		p.setFont(st::semiboldFont);
 		p.setPen(st::windowBoldFg);
 		p.drawTextLeft(
@@ -396,6 +402,27 @@ QImage LabeledRow::prepareRippleMask() const {
 			text);
 	}, raw->lifetime());
 	return result;
+}
+
+// A question with one button to go on and Cancel.
+void Confirm(
+		const Fn<void(object_ptr<Ui::BoxContent>)> &showBox,
+		const QString &text,
+		const QString &button,
+		bool attention,
+		Fn<void()> confirmed) {
+	showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(box, text, st::boxLabel),
+			st::boxPadding);
+		box->addButton(rpl::single(button), [=] {
+			confirmed();
+			box->closeBox();
+		}, attention ? st::attentionBoxButton : st::defaultBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
 }
 
 } // namespace
@@ -786,14 +813,145 @@ void ProfileWidget::addMembers() {
 			Qt::CaseInsensitive) < 0;
 	});
 	const auto card = addCard();
-	card->add(MembersHeader(card, int(members.size())));
+	card->add(MembersHeader(
+		card,
+		Count(int(members.size()), u"MEMBER"_q, u"MEMBERS"_q),
+		true));
+	if (conversation->canAddMembers) {
+		const auto add = card->add(CardButton(
+			card,
+			u"Add members"_q,
+			st::infoAddMembersButton));
+		Ui::AddButtonIcon(add, st::infoIconAddMembers);
+		add->setClickedCallback([=] {
+			auto inside = std::vector<QString>();
+			for (const auto &member : _info.members) {
+				inside.push_back(member.id);
+			}
+			for (const auto &invited : _info.invited) {
+				inside.push_back(invited.id);
+			}
+			_showBox(Box(
+				Contacts::AddMembersBox,
+				_session,
+				_id,
+				std::move(inside)));
+		});
+	}
 	const auto list = card->add(object_ptr<PeerList>(
 		card,
 		_session,
 		std::move(members)));
 	list->clicks(
 	) | rpl::start_to_stream(_memberRequests, list->lifetime());
+	list->menuRequests(
+	) | rpl::on_next([=](const PeerList::MenuRequest &request) {
+		showMemberMenu(request.id, request.globalPosition);
+	}, list->lifetime());
+
+	// Signal-Desktop's invites under "Requests & Invites".
+	if (!_info.invited.empty()) {
+		card->add(MembersHeader(
+			card,
+			u"%1 INVITED"_q.arg(_info.invited.size()),
+			false));
+		auto rows = std::vector<Data::GroupMember>();
+		for (const auto &invited : _info.invited) {
+			rows.push_back({ .id = invited.id });
+		}
+		const auto invited = card->add(object_ptr<PeerList>(
+			card,
+			_session,
+			std::move(rows)));
+		const auto session = _session;
+		const auto all = _info.invited;
+		invited->setStatus([=](const QString &id) {
+			const auto i = ranges::find(all, id, &Data::GroupInvited::id);
+			if (i == end(all) || i->addedBy.isEmpty()) {
+				return u"Invited"_q;
+			}
+			return session->isSelf(i->addedBy)
+				? u"Invited by you"_q
+				: u"Invited by %1"_q.arg(session->name(i->addedBy));
+		});
+		invited->clicks(
+		) | rpl::start_to_stream(_memberRequests, invited->lifetime());
+		invited->menuRequests(
+		) | rpl::on_next([=](const PeerList::MenuRequest &request) {
+			showInvitedMenu(request.id, request.globalPosition);
+		}, invited->lifetime());
+	}
 	finishCard(card);
+}
+
+// Signal-Desktop's ContactModal for admins: roles and removing.
+void ProfileWidget::showMemberMenu(const QString &member, QPoint position) {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation || !conversation->admin) {
+		return;
+	}
+	const auto i = ranges::find(_info.members, member, &Data::GroupMember::id);
+	if (i == end(_info.members)) {
+		return;
+	}
+	const auto admin = i->admin;
+	const auto name = _session->name(member);
+	const auto service = _session->service();
+	const auto id = _id;
+	const auto showBox = _showBox;
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu.get());
+	addAction(admin ? u"Remove as admin"_q : u"Make admin"_q, [=] {
+		Confirm(
+			showBox,
+			(admin
+				? u"Remove %1 as group admin?"_q.arg(name)
+				: u"%1 will be able to edit this group and its members."_q
+					.arg(name)),
+			admin ? u"Remove as admin"_q : u"Make admin"_q,
+			false,
+			[=] { service->setGroupAdmin(id, member, !admin); });
+	}, &st::infoMenuIconAdmin);
+	addAction({
+		.text = u"Remove from group"_q,
+		.handler = [=] {
+			Confirm(
+				showBox,
+				u"Remove \"%1\" from the group?"_q.arg(name),
+				u"Remove from group"_q,
+				true,
+				[=] { service->removeGroupMember(id, member); });
+		},
+		.icon = &st::infoMenuIconRemove,
+		.isAttention = true,
+	});
+	_menu->popup(position);
+}
+
+void ProfileWidget::showInvitedMenu(const QString &invited, QPoint position) {
+	const auto conversation = _session->conversation(_id);
+	if (!conversation || !conversation->admin) {
+		return;
+	}
+	const auto name = _session->name(invited);
+	const auto service = _session->service();
+	const auto id = _id;
+	const auto showBox = _showBox;
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	Ui::Menu::CreateAddActionCallback(_menu.get())({
+		.text = u"Revoke group invite"_q,
+		.handler = [=] {
+			Confirm(
+				showBox,
+				u"Revoke group invite for \"%1\"?"_q.arg(name),
+				u"Revoke"_q,
+				true,
+				[=] { service->removeGroupMember(id, invited); });
+		},
+		.icon = &st::infoMenuIconRemove,
+		.isAttention = true,
+	});
+	_menu->popup(position);
 }
 
 // Signal's chat actions, where Telegram has "Block user".

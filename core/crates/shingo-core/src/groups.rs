@@ -141,6 +141,12 @@ pub struct Invited {
     pub timestamp: u64,
 }
 
+/// Someone removed from the group, who can't join through its link.
+pub struct Banned {
+    pub service_id: ServiceId,
+    pub timestamp: u64,
+}
+
 /// Someone who asked to join through the group link.
 pub struct Requesting {
     pub aci: Aci,
@@ -211,7 +217,7 @@ pub struct GroupState {
     pub members: Vec<Member>,
     pub invited: Vec<Invited>,
     pub requesting: Vec<Requesting>,
-    pub banned: Vec<ServiceId>,
+    pub banned: Vec<Banned>,
     /// Who may change the name, avatar, description and timer.
     pub attributes_access: Access,
     /// Who may add members.
@@ -283,7 +289,12 @@ fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState 
     let banned = group
         .members_banned
         .iter()
-        .filter_map(|banned| decrypt_service_id(secret, &banned.user_id))
+        .filter_map(|banned| {
+            Some(Banned {
+                service_id: decrypt_service_id(secret, &banned.user_id)?,
+                timestamp: banned.timestamp,
+            })
+        })
         .collect();
     let access = group.access_control.unwrap_or_default();
     GroupState {
@@ -925,6 +936,151 @@ pub fn leave_change(
     }
 }
 
+/// Adds people: as members with the server's word for their profile key,
+/// or invited without it; ones banned before are let back in. Who is in
+/// the group already is left out. Mirrors `buildAddMembersChange`.
+pub fn add_members_change(
+    secret: &GroupSecretParams,
+    state: &GroupState,
+    us: Aci,
+    added: &[(ServiceId, Option<ExpiringProfileKeyCredential>)],
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default();
+    let mut result = proto::group_change::Actions::default();
+    for (service_id, credential) in added {
+        let inside = state
+            .members
+            .iter()
+            .any(|member| ServiceId::from(member.aci) == *service_id)
+            || state
+                .invited
+                .iter()
+                .any(|invited| invited.service_id == *service_id);
+        if inside {
+            continue;
+        }
+        let member = proto::Member {
+            user_id: user_id(secret, *service_id),
+            role: member::Role::Default.into(),
+            joined_at_version: state.revision + 1,
+            ..Default::default()
+        };
+        match credential {
+            Some(credential) => {
+                let presentation = server_public_params()
+                    .create_expiring_profile_key_credential_presentation(
+                        random(),
+                        *secret,
+                        *credential,
+                    );
+                result.add_members.push(actions::AddMemberAction {
+                    added: Some(proto::Member {
+                        presentation: zkgroup::serialize(&presentation),
+                        ..member
+                    }),
+                    join_from_invite_link: false,
+                });
+            }
+            None => result
+                .add_members_pending_profile_key
+                .push(actions::AddMemberPendingProfileKeyAction {
+                    added: Some(proto::MemberPendingProfileKey {
+                        member: Some(member),
+                        added_by_user_id: user_id(secret, us.into()),
+                        timestamp: now,
+                    }),
+                }),
+        }
+        if state.banned.iter().any(|banned| banned.service_id == *service_id) {
+            result.delete_members_banned.push(actions::DeleteMemberBannedAction {
+                deleted_user_id: user_id(secret, *service_id),
+            });
+        }
+    }
+    result
+}
+
+/// Removes a member, who then can't come back through the group link;
+/// the oldest bans go when there are too many. Mirrors
+/// `buildDeleteMemberChange` and `_maybeBuildAddBannedMemberActions`.
+pub fn remove_member_change(
+    secret: &GroupSecretParams,
+    state: &GroupState,
+    member: Aci,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    // Signal-Desktop's getGroupSizeHardLimit without a remote value.
+    const MAX_BANNED: usize = 1001 - 1;
+    let mut result = proto::group_change::Actions {
+        delete_members: vec![actions::DeleteMemberAction {
+            deleted_user_id: user_id(secret, member.into()),
+        }],
+        ..Default::default()
+    };
+    let banned = ServiceId::from(member);
+    if state.banned.iter().any(|ban| ban.service_id == banned) {
+        return result;
+    }
+    let mut oldest: Vec<&Banned> = state.banned.iter().collect();
+    oldest.sort_by_key(|ban| std::cmp::Reverse(ban.timestamp));
+    result.delete_members_banned = oldest
+        .iter()
+        .skip(MAX_BANNED)
+        .map(|ban| actions::DeleteMemberBannedAction {
+            deleted_user_id: user_id(secret, ban.service_id),
+        })
+        .collect();
+    result.add_members_banned = vec![actions::AddMemberBannedAction {
+        added: Some(proto::MemberBanned {
+            user_id: user_id(secret, banned),
+            timestamp: 0,
+        }),
+    }];
+    result
+}
+
+/// Takes back invitations. Mirrors `buildDeletePendingMemberChange`.
+pub fn revoke_invites_change(
+    secret: &GroupSecretParams,
+    invited: &[ServiceId],
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    proto::group_change::Actions {
+        delete_members_pending_profile_key: invited
+            .iter()
+            .map(|service_id| actions::DeleteMemberPendingProfileKeyAction {
+                deleted_user_id: user_id(secret, *service_id),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Makes a member an admin or not. Mirrors `buildModifyMemberRoleChange`.
+pub fn role_change(
+    secret: &GroupSecretParams,
+    member: Aci,
+    admin: bool,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let role = if admin {
+        member::Role::Administrator
+    } else {
+        member::Role::Default
+    };
+    proto::group_change::Actions {
+        modify_member_roles: vec![actions::ModifyMemberRoleAction {
+            user_id: user_id(secret, member.into()),
+            role: role.into(),
+        }],
+        ..Default::default()
+    }
+}
+
 /// Downloads and decrypts a group avatar, returning the image file's bytes.
 pub async fn download_avatar(secret: &GroupSecretParams, key: &str) -> Result<Vec<u8>> {
     let encrypted = https::download(https::CDN0_HOST, &format!("/{key}"), MAX_AVATAR_SIZE).await?;
@@ -1301,6 +1457,64 @@ mod tests {
     }
 
     #[test]
+    fn member_changes_skip_who_is_in_and_ban_who_leaves() {
+        let secret = secret_params(&[7u8; 32]).unwrap();
+        let aci = |byte| Aci::from(uuid::Uuid::from_bytes([byte; 16]));
+        let (us, member, invited, banned, new) = (aci(1), aci(2), aci(3), aci(4), aci(5));
+        let state = GroupState {
+            revision: 4,
+            title: String::new(),
+            description: None,
+            avatar: None,
+            timer: 0,
+            members: [us, member]
+                .map(|aci| Member { aci, admin: false, profile_key: [0; 32] })
+                .into(),
+            invited: vec![Invited {
+                service_id: invited.into(),
+                added_by: Some(us),
+                timestamp: 0,
+            }],
+            requesting: Vec::new(),
+            banned: vec![Banned { service_id: banned.into(), timestamp: 1 }],
+            attributes_access: Access::Member,
+            members_access: Access::Member,
+            link_access: Access::Nobody,
+            invite_link_password: Vec::new(),
+            announcements_only: false,
+        };
+        let added = [member, invited, banned, new].map(|aci| (ServiceId::from(aci), None));
+        let change = add_members_change(&secret, &state, us, &added);
+        // Without credentials they're invited, the banned one let back in.
+        assert!(change.add_members.is_empty());
+        let invites: Vec<_> = change
+            .add_members_pending_profile_key
+            .iter()
+            .map(|action| {
+                let pending = action.added.as_ref().unwrap();
+                assert_eq!(decrypt_aci(&secret, &pending.added_by_user_id), Some(us));
+                decrypt_aci(&secret, &pending.member.as_ref().unwrap().user_id).unwrap()
+            })
+            .collect();
+        assert_eq!(invites, [banned, new]);
+        assert_eq!(
+            decrypt_aci(&secret, &change.delete_members_banned[0].deleted_user_id),
+            Some(banned)
+        );
+
+        let removed = remove_member_change(&secret, &state, member);
+        assert_eq!(decrypt_aci(&secret, &removed.delete_members[0].deleted_user_id), Some(member));
+        let ban = removed.add_members_banned[0].added.as_ref().unwrap();
+        assert_eq!(decrypt_aci(&secret, &ban.user_id), Some(member));
+        assert!(remove_member_change(&secret, &state, banned).add_members_banned.is_empty());
+
+        let promoted = role_change(&secret, member, true);
+        assert_eq!(promoted.modify_member_roles[0].role(), member::Role::Administrator);
+        let revoked = revoke_invites_change(&secret, &[invited.into()]);
+        assert_eq!(revoked.delete_members_pending_profile_key.len(), 1);
+    }
+
+    #[test]
     fn invited_requesting_and_access_decrypt() {
         let secret = secret_params(&[7u8; 32]).unwrap();
         let alice = Aci::from(uuid::Uuid::from_bytes([1; 16]));
@@ -1331,7 +1545,8 @@ mod tests {
         assert_eq!(state.invited.len(), 1);
         assert_eq!(state.invited[0].service_id, ServiceId::from(pni));
         assert_eq!(state.invited[0].added_by, Some(alice));
-        assert_eq!(state.banned, [ServiceId::from(alice)]);
+        assert_eq!(state.banned.len(), 1);
+        assert_eq!(state.banned[0].service_id, ServiceId::from(alice));
         assert!(!state.attributes_access.allows(false));
         assert!(state.attributes_access.allows(true));
         assert!(state.members_access.allows(false));

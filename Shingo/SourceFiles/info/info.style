@@ -133,6 +133,13 @@ infoMemberNamePosition: point(79px, 9px);
 infoMemberStatusPosition: point(79px, 29px);
 infoMemberRight: 20px;
 infoMembersBottomSkip: 8px;
+infoAddMembersButton: SettingsButton(infoMediaButton) {
+	textFg: windowActiveTextFg;
+	textFgOver: windowActiveTextFg;
+}
+infoIconAddMembers: icon {{ "info/info_add_member", windowActiveTextFg }};
+infoMenuIconAdmin: icon {{ "menu/admin", menuIconColor }};
+infoMenuIconRemove: icon {{ "menu/remove", menuIconAttentionColor }};
 
 infoMediaGridSkip: 2px;
 infoMediaGridMinSize: 100px;

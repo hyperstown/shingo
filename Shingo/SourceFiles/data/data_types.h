@@ -65,6 +65,7 @@ struct Conversation {
 	bool invited = false;
 	// May change the name, avatar, description and timer.
 	bool canEdit = false;
+	bool canAddMembers = false;
 };
 
 enum class AttachmentKind {
@@ -323,6 +324,15 @@ struct GroupMember {
 	friend bool operator==(const GroupMember &, const GroupMember &) = default;
 };
 
+// Someone invited to a group who hasn't joined yet.
+struct GroupInvited {
+	// Their ACI, or their PNI when invited by phone number.
+	QString id;
+	QString addedBy;
+
+	friend bool operator==(const GroupInvited &, const GroupInvited &) = default;
+};
+
 // What the chat info panel shows besides the conversation itself.
 struct ConversationInfo {
 	QString conversationId;
@@ -333,6 +343,7 @@ struct ConversationInfo {
 	QString note;
 	QString description;
 	std::vector<GroupMember> members;
+	std::vector<GroupInvited> invited;
 	// The groups we're in with this person, the most active first.
 	std::vector<QString> commonGroups;
 	int photos = 0;

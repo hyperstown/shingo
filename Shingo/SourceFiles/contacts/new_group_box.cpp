@@ -107,4 +107,52 @@ void NewGroupBox(
 	});
 }
 
+void AddMembersBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Data::Session*> session,
+		const QString &groupId,
+		std::vector<QString> inside) {
+	box->setWidth(st::boxWideWidth);
+	box->setMaxHeight(st::boxMaxListHeight);
+
+	auto rows = ContactRows(session);
+	rows.erase(ranges::remove_if(rows, [&](const PeerRow &row) {
+		return ranges::contains(inside, row.id);
+	}), end(rows));
+	const auto field = AddSearchField(box);
+	const auto list = box->addRow(
+		object_ptr<PeerList>(
+			box,
+			session,
+			std::move(rows),
+			PeerList::Mode::Multiple,
+			u"No contacts to add"_q),
+		style::margins());
+	box->setTitle(list->checkedCountValue(
+	) | rpl::map([](int count) {
+		return count
+			? u"Add members (%1)"_q.arg(count)
+			: u"Add members"_q;
+	}));
+	field->changes(
+	) | rpl::on_next([=] {
+		list->setQuery(field->getLastText());
+	}, field->lifetime());
+	field->submits(
+	) | rpl::on_next([=] {
+		list->chooseFirst();
+		field->clear();
+	}, field->lifetime());
+
+	box->addButton(rpl::single(u"Add"_q), [=] {
+		if (!list->checked().empty()) {
+			session->service()->addGroupMembers(groupId, list->checked());
+		}
+		box->closeBox();
+	});
+	box->addButton(rpl::single(u"Cancel"_q), [=] {
+		box->closeBox();
+	});
+}
+
 } // namespace Contacts

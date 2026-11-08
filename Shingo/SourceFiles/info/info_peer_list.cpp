@@ -26,8 +26,17 @@ PeerList::PeerList(
 	}, lifetime());
 }
 
+void PeerList::setStatus(Fn<QString(const QString &id)> status) {
+	_status = std::move(status);
+	update();
+}
+
 rpl::producer<QString> PeerList::clicks() const {
 	return _clicks.events();
+}
+
+auto PeerList::menuRequests() const -> rpl::producer<MenuRequest> {
+	return _menuRequests.events();
 }
 
 int PeerList::resizeGetHeight(int newWidth) {
@@ -36,7 +45,9 @@ int PeerList::resizeGetHeight(int newWidth) {
 
 QString PeerList::status(const QString &id, const QString &name) const {
 	const auto conversation = _session->conversation(id);
-	if (!conversation) {
+	if (_status) {
+		return _status(id);
+	} else if (!conversation) {
 		return QString();
 	} else if (conversation->group) {
 		return (conversation->members == 1)
@@ -143,6 +154,13 @@ void PeerList::mouseReleaseEvent(QMouseEvent *e) {
 		&& pressed == indexAt(e->pos())
 		&& !_session->isSelf(_rows[pressed].id)) {
 		_clicks.fire_copy(_rows[pressed].id);
+	}
+}
+
+void PeerList::contextMenuEvent(QContextMenuEvent *e) {
+	const auto index = indexAt(e->pos());
+	if (index >= 0 && !_session->isSelf(_rows[index].id)) {
+		_menuRequests.fire({ _rows[index].id, e->globalPos() });
 	}
 }
 

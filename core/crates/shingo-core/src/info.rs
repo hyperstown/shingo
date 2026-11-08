@@ -21,6 +21,8 @@ pub struct ConversationInfo {
     pub note: Option<String>,
     pub description: Option<String>,
     pub members: Vec<Member>,
+    /// People invited to the group who haven't joined yet.
+    pub invited: Vec<Invited>,
     /// The groups we're in with this person, the most active first.
     pub common_groups: Vec<String>,
     pub photos: u32,
@@ -33,6 +35,13 @@ pub struct ConversationInfo {
 pub struct Member {
     pub id: String,
     pub admin: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Invited {
+    /// Their ACI, or their PNI when invited by phone number.
+    pub id: String,
+    pub added_by: Option<String>,
 }
 
 /// One list of shared media, like Telegram's.
@@ -124,6 +133,19 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut statement = connection.prepare(
+            "SELECT member, added_by FROM group_pending
+             WHERE group_id = ?1 AND requesting = 0 ORDER BY timestamp",
+        )?;
+        let invited = statement
+            .query_map([id], |row| {
+                Ok(Invited {
+                    id: row.get(0)?,
+                    added_by: row.get(1)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut statement = connection.prepare(
             "SELECT g.id FROM groups g
              JOIN group_members m ON m.group_id = g.id AND m.member = ?1
              JOIN conversations c ON c.id = g.id
@@ -142,6 +164,7 @@ impl Store {
             note,
             description,
             members,
+            invited,
             common_groups,
             photos: 0,
             videos: 0,

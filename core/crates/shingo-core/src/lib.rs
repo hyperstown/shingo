@@ -315,9 +315,27 @@ pub enum Command {
         conversation_id: String,
         started: bool,
     },
-    /// Leaves a group, or declines being invited to it.
+    /// Leaves a group, or declines being invited to it. The last admin
+    /// makes `new_admin` one first.
     LeaveGroup {
         conversation_id: String,
+        #[serde(default)]
+        new_admin: Option<String>,
+    },
+    /// Adds people to a group, or invites the ones it can't add yet.
+    AddGroupMembers {
+        conversation_id: String,
+        members: Vec<String>,
+    },
+    /// Removes a member, or takes back an invitation.
+    RemoveGroupMember {
+        conversation_id: String,
+        member: String,
+    },
+    SetGroupAdmin {
+        conversation_id: String,
+        member: String,
+        admin: bool,
     },
     /// Changes what's given of a group's name, description (empty removes
     /// it) and avatar: an image file the UI made under tmp/, or an empty
@@ -2349,14 +2367,126 @@ impl Shared {
             .await
         }
         .await;
+        self.finish_group_change(&conversation_id, result, "Couldn't change the group.");
+    }
+
+    /// Adds people to a group like Signal-Desktop's `addMembersToGroup`:
+    /// the ones whose profile key we have as members, the rest invited.
+    /// They get the group update too, which brings them the group.
+    async fn add_group_members(self: Arc<Self>, conversation_id: String, members: Vec<String>) {
+        let Some(chat) = self.chat.read().await.clone() else {
+            self.push_error("Can't change the group while offline.");
+            return;
+        };
+        let mut added = Vec::new();
+        for id in &members {
+            let Some(service_id) = ServiceId::parse_from_service_id_string(id) else {
+                continue;
+            };
+            let credential = match (service_id, self.store.profile_key(id)) {
+                (ServiceId::Aci(aci), Ok(Some(key))) => {
+                    groups::profile_key_credential(&chat, aci, &key)
+                        .await
+                        .inspect_err(|error| {
+                            log::warn!("inviting someone without a credential: {error}");
+                        })
+                        .ok()
+                }
+                _ => None,
+            };
+            added.push((service_id, credential));
+        }
+        let Some(us) = self
+            .account()
+            .and_then(|account| Aci::parse_from_service_id_string(&account.aci))
+        else {
+            return;
+        };
+        let also = added.iter().map(|(service_id, _)| *service_id).collect();
+        let result = self
+            .change_group(
+                &conversation_id,
+                |secret, state| Ok(groups::add_members_change(secret, state, us, &added)),
+                also,
+                true,
+            )
+            .await;
+        self.finish_group_change(&conversation_id, result, "Couldn't add the members.");
+    }
+
+    /// Removes a member like Signal-Desktop's `removeFromGroupV2`, or
+    /// takes back an invitation like its `revokePendingMembersFromGroupV2`.
+    async fn remove_group_member(self: Arc<Self>, conversation_id: String, member: String) {
+        let Some(service_id) = ServiceId::parse_from_service_id_string(&member) else {
+            return;
+        };
+        let result = self
+            .change_group(
+                &conversation_id,
+                |secret, state| {
+                    let member = state
+                        .members
+                        .iter()
+                        .find(|member| ServiceId::from(member.aci) == service_id);
+                    if let Some(member) = member {
+                        Ok(groups::remove_member_change(secret, state, member.aci))
+                    } else if state
+                        .invited
+                        .iter()
+                        .any(|invited| invited.service_id == service_id)
+                    {
+                        Ok(groups::revoke_invites_change(secret, &[service_id]))
+                    } else {
+                        Err(groups::GroupError::NotMember)
+                    }
+                },
+                vec![service_id],
+                true,
+            )
+            .await;
+        self.finish_group_change(&conversation_id, result, "Couldn't remove them.");
+    }
+
+    /// Makes a member an admin or not, like Signal-Desktop's
+    /// `toggleAdmin`. Returns whether it worked.
+    async fn set_group_admin(&self, conversation_id: &str, member: &str, admin: bool) -> bool {
+        let Some(aci) = Aci::parse_from_service_id_string(member) else {
+            return false;
+        };
+        let result = self
+            .change_group(
+                conversation_id,
+                |secret, state| {
+                    if state.members.iter().any(|member| member.aci == aci) {
+                        Ok(groups::role_change(secret, aci, admin))
+                    } else {
+                        Err(groups::GroupError::NotMember)
+                    }
+                },
+                Vec::new(),
+                true,
+            )
+            .await;
+        let done = result.is_ok();
+        self.finish_group_change(conversation_id, result, "Couldn't change their role.");
+        done
+    }
+
+    /// Shows the group as it is now, or why changing it failed.
+    fn finish_group_change(
+        &self,
+        conversation_id: &str,
+        result: Result<(), groups::GroupError>,
+        failed: &str,
+    ) {
         match result {
-            Ok(()) => self.push_info(&conversation_id),
+            Ok(()) => self.push_info(conversation_id),
             Err(groups::GroupError::NotAllowed) => {
-                self.push_error("Only admins can change this group.");
+                self.push_error("Only admins can do this in this group.");
             }
             Err(error) => {
                 log::error!("failed to change a group: {error}");
-                self.push_error("Couldn't change the group.");
+                self.push_error(failed);
             }
         }
     }
@@ -4476,10 +4606,50 @@ impl Core {
                     }
                 });
             }
-            Command::LeaveGroup { conversation_id } => {
+            Command::LeaveGroup {
+                conversation_id,
+                new_admin,
+            } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn(async move {
+                    if let Some(new_admin) = new_admin
+                        && !shared
+                            .set_group_admin(&conversation_id, &new_admin, true)
+                            .await
+                    {
+                        return;
+                    }
                     shared.leave_group(&conversation_id).await;
+                });
+            }
+            Command::AddGroupMembers {
+                conversation_id,
+                members,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .add_group_members(conversation_id, members),
+                );
+            }
+            Command::RemoveGroupMember {
+                conversation_id,
+                member,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .remove_group_member(conversation_id, member),
+                );
+            }
+            Command::SetGroupAdmin {
+                conversation_id,
+                member,
+                admin,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn(async move {
+                    shared.set_group_admin(&conversation_id, &member, admin).await;
                 });
             }
             Command::UpdateGroup {

@@ -128,6 +128,7 @@ namespace {
 		.lastAdmin = role[u"last_admin"_q].toBool(),
 		.invited = role[u"invited"_q].toBool(),
 		.canEdit = role[u"can_edit"_q].toBool(),
+		.canAddMembers = role[u"can_add_members"_q].toBool(),
 	};
 }
 
@@ -162,6 +163,14 @@ namespace {
 			.admin = member[u"admin"_q].toBool(),
 		});
 	}
+	auto invited = std::vector<Data::GroupInvited>();
+	for (const auto &item : map[u"invited"_q].toArray()) {
+		const auto person = item.toMap();
+		invited.push_back({
+			.id = person[u"id"_q].toString(),
+			.addedBy = person[u"added_by"_q].toString(),
+		});
+	}
 	auto commonGroups = std::vector<QString>();
 	for (const auto &item : map[u"common_groups"_q].toArray()) {
 		commonGroups.push_back(item.toString());
@@ -174,6 +183,7 @@ namespace {
 		.note = map[u"note"_q].toString(),
 		.description = map[u"description"_q].toString(),
 		.members = std::move(members),
+		.invited = std::move(invited),
 		.commonGroups = std::move(commonGroups),
 		.photos = int(map[u"photos"_q].toInteger()),
 		.videos = int(map[u"videos"_q].toInteger()),
@@ -919,10 +929,52 @@ void Service::sendTyping(const QString &conversationId, bool started) {
 	});
 }
 
-void Service::leaveGroup(const QString &conversationId) {
-	send(QCborMap{
+void Service::leaveGroup(
+		const QString &conversationId,
+		const QString &newAdmin) {
+	auto map = QCborMap{
 		{ u"type"_q, u"leave_group"_q },
 		{ u"conversation_id"_q, conversationId },
+	};
+	if (!newAdmin.isEmpty()) {
+		map.insert(u"new_admin"_q, newAdmin);
+	}
+	send(map);
+}
+
+void Service::addGroupMembers(
+		const QString &conversationId,
+		const std::vector<QString> &members) {
+	auto list = QCborArray();
+	for (const auto &member : members) {
+		list.append(member);
+	}
+	send(QCborMap{
+		{ u"type"_q, u"add_group_members"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"members"_q, list },
+	});
+}
+
+void Service::removeGroupMember(
+		const QString &conversationId,
+		const QString &member) {
+	send(QCborMap{
+		{ u"type"_q, u"remove_group_member"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"member"_q, member },
+	});
+}
+
+void Service::setGroupAdmin(
+		const QString &conversationId,
+		const QString &member,
+		bool admin) {
+	send(QCborMap{
+		{ u"type"_q, u"set_group_admin"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"member"_q, member },
+		{ u"admin"_q, admin },
 	});
 }
 
