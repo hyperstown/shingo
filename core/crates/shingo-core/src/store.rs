@@ -13,6 +13,8 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::local_files::{FileError, FileReader, FilesKey};
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -310,6 +312,8 @@ pub struct Store {
     protocol: Mutex<()>,
     /// Where files referenced from the database live.
     dir: PathBuf,
+    /// What attachments and avatars are encrypted with.
+    files: FilesKey,
     local_aci: Mutex<String>,
 }
 
@@ -384,6 +388,7 @@ impl Store {
             connection: Mutex::new(connection),
             protocol: Mutex::new(()),
             dir: path.parent().map(Path::to_owned).unwrap_or_default(),
+            files: FilesKey::derive(key),
             local_aci: Mutex::new(String::new()),
         };
         store.migrate()?;
@@ -397,6 +402,7 @@ impl Store {
             connection: Mutex::new(Connection::open_in_memory()?),
             protocol: Mutex::new(()),
             dir,
+            files: FilesKey::derive(&rand::random()),
             local_aci: Mutex::new(String::new()),
         };
         store.migrate()?;
@@ -417,12 +423,64 @@ impl Store {
         self.dir.join(name)
     }
 
-    /// Writes a file under `subdir` and returns its name for the database.
+    /// Writes a file under `subdir`, encrypted, and returns its name for
+    /// the database.
     pub(crate) fn write_file(&self, subdir: &str, name: &str, contents: &[u8]) -> Result<String> {
         let dir = self.dir.join(subdir);
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(name), contents)?;
+        std::fs::write(dir.join(name), self.files.encrypt(contents))?;
         Ok(format!("{subdir}/{name}"))
+    }
+
+    /// Writes a file for the UI to read itself under tmp/, which it clears
+    /// at startup, and returns its absolute path.
+    pub(crate) fn write_temporary(&self, name: &str, contents: &[u8]) -> Result<PathBuf> {
+        let dir = self.dir.join("tmp");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(name);
+        std::fs::write(&path, contents)?;
+        Ok(path)
+    }
+
+    /// A file the database refers to by `name`, decrypted.
+    pub fn read_file(&self, name: &str) -> std::result::Result<Vec<u8>, FileError> {
+        self.files.read(&self.file_path(name))
+    }
+
+    /// Reads files of ours by their absolute paths, as the UI knows them:
+    /// attachments, avatars, and what the core put under tmp/.
+    pub fn file_reader(&self) -> FileReader {
+        FileReader::new(
+            [ATTACHMENTS_DIR, AVATARS_DIR, "tmp"]
+                .iter()
+                .map(|subdir| self.dir.join(subdir))
+                .collect(),
+            self.files.clone(),
+        )
+    }
+
+    /// Encrypts the attachments and avatars kept before Shingo encrypted
+    /// them; returns how many.
+    pub fn encrypt_old_files(&self) -> usize {
+        let mut count = 0;
+        for subdir in [ATTACHMENTS_DIR, AVATARS_DIR] {
+            let Ok(entries) = std::fs::read_dir(self.dir.join(subdir)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|extension| extension == "encrypting") {
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                match self.files.encrypt_in_place(&path) {
+                    Ok(true) => count += 1,
+                    Ok(false) => {}
+                    Err(error) => log::warn!("failed to encrypt {}: {error}", path.display()),
+                }
+            }
+        }
+        count
     }
 
     pub(crate) fn remove_file(&self, name: &str) {
@@ -562,7 +620,7 @@ impl Store {
             .ok()
             .flatten()
             .flatten();
-        std::fs::read(self.file_path(&file?)).ok()
+        self.read_file(&file?).ok()
     }
 
     /// Replaces the avatar of an existing conversation with `image`,

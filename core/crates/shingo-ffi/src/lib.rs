@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
+use shingo_core::local_files::FileReader;
 use shingo_core::{Command, Core, Event, Waker};
 
 /// libsignal logs its websocket keepalive pings as warnings; only its
@@ -75,7 +76,10 @@ pub unsafe extern "C" fn shingo_core_new(
         context: wake_context,
     });
     match Core::start(data_dir.into(), waker) {
-        Ok(core) => Box::into_raw(Box::new(ShingoCore { core })),
+        Ok(core) => {
+            *FILES.lock().expect("not poisoned") = Some(core.file_reader());
+            Box::into_raw(Box::new(ShingoCore { core }))
+        }
         Err(error) => {
             log::error!("failed to start core: {error}");
             *START_ERROR.lock().expect("not poisoned") = error.to_string();
@@ -112,6 +116,28 @@ pub unsafe extern "C" fn shingo_core_send(core: *mut ShingoCore, data: *const u8
         Ok(command) => core.core.send(command),
         Err(error) => log::error!("bad command from UI: {error}"),
     }
+}
+
+/// What reads our files for the UI, kept from the core's start for as
+/// long as the process runs, so readers on other threads can't outlive it.
+static FILES: std::sync::Mutex<Option<FileReader>> = std::sync::Mutex::new(None);
+
+/// A file of ours whose path the core gave, decrypted; empty when it
+/// can't be read. Free it with `shingo_buffer_free`. Any thread.
+///
+/// # Safety
+/// `path` must point to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shingo_read_file(path: *const u8, len: usize) -> ShingoBuffer {
+    let path = unsafe { std::slice::from_raw_parts(path, len) };
+    let reader = FILES.lock().expect("not poisoned").clone();
+    let data = reader.zip(std::str::from_utf8(path).ok()).and_then(|(reader, path)| {
+        reader
+            .read(std::path::Path::new(path))
+            .inspect_err(|error| log::warn!("can't read {path}: {error}"))
+            .ok()
+    });
+    into_buffer(data.unwrap_or_default())
 }
 
 /// Returns all queued events as one CBOR array, free it with

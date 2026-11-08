@@ -26,5 +26,7 @@ void shingo_core_free(ShingoCore *core);
 void shingo_core_send(ShingoCore *core, const uint8_t *data, size_t len);
 ShingoBuffer shingo_core_take_events(ShingoCore *core);
 void shingo_buffer_free(ShingoBuffer buffer);
+// A file of ours whose path the core gave, decrypted; any thread.
+ShingoBuffer shingo_read_file(const uint8_t *path, size_t len);
 
 } // extern "C"

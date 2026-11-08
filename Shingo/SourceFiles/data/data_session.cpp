@@ -2,6 +2,7 @@
 #include "data/data_session.h"
 
 #include "core/core_service.h"
+#include "media/media_files.h"
 #include "ui/userpic.h"
 
 namespace Data {
@@ -86,7 +87,8 @@ QImage Session::userpic(const QString &id, int size) const {
 	if (photo.path != conversation->avatar) {
 		photo = Photo{
 			.path = conversation->avatar,
-			.original = QImage(conversation->avatar),
+			.original = QImage::fromData(
+				Media::ReadFile(conversation->avatar)),
 		};
 	}
 	if (photo.original.isNull()) {

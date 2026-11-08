@@ -17,6 +17,7 @@
 #include "history/history_list.h"
 #include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
+#include "media/media_files.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
 #include "window/window_chat_theme.h"
@@ -46,6 +47,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QMimeData>
 #include <QtCore/QUuid>
+#include <QtCore/QBuffer>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
@@ -110,7 +112,9 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 		st::historyQuoteThumbRadius);
 	const auto ratio = style::DevicePixelRatio();
 	const auto pixels = QSize(side, side) * ratio;
-	auto reader = QImageReader(path);
+	auto data = Media::ReadFile(path);
+	auto buffer = QBuffer(&data);
+	auto reader = QImageReader(&buffer);
 	reader.setAutoTransform(true);
 	const auto image = reader.read();
 	if (image.isNull()) {

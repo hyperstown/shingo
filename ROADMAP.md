@@ -5,9 +5,6 @@ are done.
 
 ## Blockers
 
-- **Encryption at rest.** The database and attachments are stored in the
-  clear; Signal Desktop encrypts its database with a key kept in the
-  system keychain.
 - **Message requests.** Chats from people who aren't contacts go straight
   into the list, without Accept / Block / Delete, and get read receipts
   right away. Signal holds back read receipts, typing indicators and our

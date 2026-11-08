@@ -22,6 +22,7 @@ mod https;
 mod info;
 mod keys;
 mod link_previews;
+pub mod local_files;
 mod long_text;
 mod messages;
 mod net;
@@ -1497,11 +1498,8 @@ impl Shared {
             if let Some(image) = image {
                 let extension = attachments::extension(&image.content_type, None);
                 let name = format!("link-{}{extension}", hex::encode(rand::random::<[u8; 8]>()));
-                match self.store.write_file("tmp", &name, &image.data) {
-                    Ok(stored) => {
-                        preview.image =
-                            Some(self.store.file_path(&stored).to_string_lossy().into_owned());
-                    }
+                match self.store.write_temporary(&name, &image.data) {
+                    Ok(path) => preview.image = Some(path.to_string_lossy().into_owned()),
                     Err(error) => log::warn!("can't keep a link preview's picture: {error}"),
                 }
             }
@@ -1568,7 +1566,7 @@ impl Shared {
                 waveform: None,
             });
         };
-        let data = std::fs::read(self.store.file_path(file)).map_err(|error| error.to_string())?;
+        let data = self.store.read_file(file).map_err(|error| error.to_string())?;
         let name = format!(
             "{}{}",
             hex::encode(rand::random::<[u8; 16]>()),
@@ -2343,12 +2341,20 @@ impl Shared {
                     });
                 }
             };
+            let reader = shared.store.file_reader();
+            let read = |path: &std::path::Path| {
+                reader.read(path).map_err(|error| match error {
+                    local_files::FileError::Io(error) => error,
+                    error => std::io::Error::other(error),
+                })
+            };
             export::write(
                 &directory,
                 &chat,
                 &messages,
                 &options,
                 &name,
+                &read,
                 &mut report,
                 &|| cancelled.load(Ordering::Relaxed),
             )
@@ -3599,6 +3605,15 @@ impl Core {
         let store = Arc::new(Store::open(&database, &key)?);
         store.reset_interrupted_work()?;
         let account = Account::load(&store)?;
+        // Files kept before Shingo encrypted them; they read as they are
+        // until then.
+        let encrypting = store.clone();
+        runtime.spawn_blocking(move || {
+            let count = encrypting.encrypt_old_files();
+            if count > 0 {
+                log::info!("encrypted {count} files");
+            }
+        });
 
         let network = {
             let _entered = runtime.enter();
@@ -4136,6 +4151,11 @@ impl Core {
                 });
             }
         }
+    }
+
+    /// Reads the files of ours the UI has the paths of, decrypted.
+    pub fn file_reader(&self) -> local_files::FileReader {
+        self.shared.store.file_reader()
     }
 
     pub fn take_events(&self) -> Vec<Event> {

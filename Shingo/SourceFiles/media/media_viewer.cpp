@@ -2,10 +2,12 @@
 #include "media/media_viewer.h"
 
 #include "base/event_filter.h"
+#include "media/media_files.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -55,7 +57,9 @@ void Viewer::updateGeometry() {
 void Viewer::load() {
 	const auto path = _attachment.path;
 	crl::async([=, weak = base::make_weak(this)] {
-		auto reader = QImageReader(path);
+		auto data = Media::ReadFile(path);
+		auto buffer = QBuffer(&data);
+		auto reader = QImageReader(&buffer);
 		reader.setAutoTransform(true);
 		auto image = reader.read();
 		crl::on_main(weak, [=, image = std::move(image)]() mutable {
@@ -76,8 +80,7 @@ void Viewer::save() {
 		QDir(QStandardPaths::writableLocation(
 			QStandardPaths::PicturesLocation)).filePath(name));
 	if (!target.isEmpty()) {
-		QFile::remove(target);
-		QFile::copy(_attachment.path, target);
+		Media::SaveFile(_attachment.path, target);
 	}
 }
 

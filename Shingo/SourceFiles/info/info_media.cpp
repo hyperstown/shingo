@@ -3,10 +3,12 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "media/media_files.h"
 #include "ui/blurhash.h"
 #include "ui/format.h"
 #include "ui/painter.h"
 
+#include <QtCore/QBuffer>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QImageReader>
 #include "styles/palette.h"
@@ -48,7 +50,9 @@ constexpr auto kBlurHashSize = 32;
 }
 
 [[nodiscard]] QImage ReadSquare(const QString &path, int size) {
-	auto reader = QImageReader(path);
+	auto data = Media::ReadFile(path);
+	auto buffer = QBuffer(&data);
+	auto reader = QImageReader(&buffer);
 	reader.setAutoTransform(true);
 	const auto original = reader.size();
 	if (original.isValid()) {
@@ -338,7 +342,7 @@ void MediaWidget::activate(const Data::Attachment &attachment) {
 		if (attachment.shownInline()) {
 			_openRequests.fire_copy(attachment);
 		} else if (!attachment.path.isEmpty()) {
-			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
+			Media::OpenFile(attachment.path, attachment.fileName);
 		}
 		break;
 	case State::Pending:

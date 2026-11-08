@@ -196,8 +196,9 @@ build downloads Signal's prebuilt WebRTC (checked against its checksum)
 into `build/webrtc`.
 
 Run it on the host with `build/Debug/shingo`. Data lives in
-`~/.local/share/Shingo`, the database encrypted with a key kept in the
-system keychain (KWallet, GNOME Keyring or another Secret Service). Like Telegram Desktop, Shingo writes a
+`~/.local/share/Shingo`, the database and files encrypted with a key
+kept in the system keychain (KWallet, GNOME Keyring or another Secret
+Service). Like Telegram Desktop, Shingo writes a
 `shingo.desktop` entry and icon to `~/.local/share` when there is none,
 pointing at wherever it runs from; the taskbar needs the entry for the
 unread count. An installed entry is left alone.

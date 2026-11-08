@@ -6,6 +6,7 @@
 #include "data/data_text.h"
 #include "history/history_reactions.h"
 #include "history/history_seen_action.h"
+#include "media/media_files.h"
 #include "ui/blurhash.h"
 #include "ui/emoji_config.h"
 #include "ui/format.h"
@@ -17,6 +18,7 @@
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/popup_menu.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QDate>
 #include <QtCore/QFileInfo>
 #include <QtCore/QStandardPaths>
@@ -1066,7 +1068,9 @@ void ListWidget::requestImage(const Data::Attachment &attachment) {
 	const auto path = attachment.path;
 	const auto limit = st::maxMediaSize * style::DevicePixelRatio();
 	crl::async([=, weak = base::make_weak(this)] {
-		auto reader = QImageReader(path);
+		auto data = ::Media::ReadFile(path);
+		auto buffer = QBuffer(&data);
+		auto reader = QImageReader(&buffer);
 		reader.setAutoTransform(true);
 		const auto original = reader.size();
 		if (original.width() > 2 * limit && original.height() > 2 * limit) {
@@ -1104,7 +1108,9 @@ void ListWidget::requestThumbnail(const QString &path) {
 		st::historyQuoteThumbRadius,
 		st::historyQuoteThumbRadius);
 	crl::async([=, weak = base::make_weak(this)] {
-		auto reader = QImageReader(path);
+		auto data = ::Media::ReadFile(path);
+		auto buffer = QBuffer(&data);
+		auto reader = QImageReader(&buffer);
 		reader.setAutoTransform(true);
 		const auto original = reader.size();
 		if (original.isValid()) {
@@ -1247,7 +1253,7 @@ void ListWidget::activate(const Data::Attachment &attachment) {
 		if (attachment.shownInline()) {
 			_mediaOpenRequests.fire_copy(attachment);
 		} else if (!attachment.path.isEmpty()) {
-			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
+			::Media::OpenFile(attachment.path, attachment.fileName);
 		}
 		break;
 	case State::Pending:
@@ -1274,8 +1280,7 @@ void ListWidget::saveAs(const Data::Attachment &attachment) {
 		QDir(QStandardPaths::writableLocation(
 			QStandardPaths::DownloadLocation)).filePath(name));
 	if (!target.isEmpty()) {
-		QFile::remove(target);
-		QFile::copy(attachment.path, target);
+		::Media::SaveFile(attachment.path, target);
 	}
 }
 
@@ -1382,15 +1387,12 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		&& !found->data.path.isEmpty()) {
 		const auto attachment = found->data;
 		_menu->addAction(u"Open"_q, [=] {
-			QDesktopServices::openUrl(QUrl::fromLocalFile(attachment.path));
+			::Media::OpenFile(attachment.path, attachment.fileName);
 		}, attachment.shownInline() ? &st::historyMenuIconPhoto : &st::historyMenuIconFile);
+		// No Show in Folder: our copy is encrypted.
 		_menu->addAction(u"Save As\u2026"_q, [=] {
 			saveAs(attachment);
 		}, &st::historyMenuIconSaveAs);
-		_menu->addAction(u"Show in Folder"_q, [=] {
-			QDesktopServices::openUrl(QUrl::fromLocalFile(
-				QFileInfo(attachment.path).absolutePath()));
-		}, &st::historyMenuIconShowInFolder);
 	}
 	const auto forwardable = !message.deleted
 		&& !message.unsupported

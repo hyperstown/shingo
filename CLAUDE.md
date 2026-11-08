@@ -109,8 +109,11 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (`unsupported.rs`), so nothing arrives without a trace.
 - Avatars and attachments are files under the data directory
   (`avatars/`, `attachments/`), referenced from the database by relative
-  path. The UI writes files to send into `tmp/`, which is cleared at
-  startup.
+  path and encrypted under a key derived from the database key
+  (`local_files.rs`); the UI reads them only through `Media::ReadFile`
+  and opens them through decrypted copies (`media/media_files.h`). The
+  UI writes files to send into `tmp/`, which is cleared at startup and
+  isn't encrypted.
 - `Ui::ScrollArea::scrollHeight()` is the content height, not the
   viewport, so `Ui::SetStickyBottomScroll` doesn't work with it; the
   history widget keeps itself at the bottom.

@@ -231,7 +231,6 @@ historyMenuIconForward: icon {{ "menu/forward", menuIconColor }};
 historyMenuIconPhoto: icon {{ "menu/image", menuIconColor }};
 historyMenuIconFile: icon {{ "menu/file", menuIconColor }};
 historyMenuIconSaveAs: icon {{ "menu/download", menuIconColor }};
-historyMenuIconShowInFolder: icon {{ "menu/show_in_folder", menuIconColor }};
 historyMenuIconCopy: icon {{ "menu/copy", menuIconColor }};
 historyMenuIconEdit: icon {{ "menu/edit", menuIconColor }};
 historyMenuIconDelete: icon {{ "menu/delete", menuIconColor }};

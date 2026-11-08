@@ -169,17 +169,19 @@ pub enum Progress {
 
 /// Writes the export into a new folder in `base`. `name` gives people's
 /// names, ours included. A cancelled export leaves nothing behind.
+#[allow(clippy::too_many_arguments)]
 pub fn write(
     base: &Path,
     chat: &Chat,
     messages: &[Message],
     options: &Options,
     name: &dyn Fn(&str) -> String,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Exported, ExportError> {
     let folder = new_folder(base)?;
-    let result = write_into(&folder, chat, messages, options, name, progress, cancelled);
+    let result = write_into(&folder, chat, messages, options, name, read, progress, cancelled);
     if result.is_err()
         && let Err(error) = fs::remove_dir_all(&folder)
     {
@@ -188,16 +190,18 @@ pub fn write(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_into(
     folder: &Path,
     chat: &Chat,
     messages: &[Message],
     options: &Options,
     name: &dyn Fn(&str) -> String,
+    read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Exported, ExportError> {
-    let mut files = Files::new(folder);
+    let mut files = Files::new(folder, read);
     let attachments: Vec<_> = messages
         .iter()
         .flat_map(|message| message.attachments.iter().map(move |a| (a, message.sent_at)))
@@ -270,8 +274,10 @@ fn local(millis: u64) -> DateTime<Local> {
 }
 
 /// The files of the export, copied into its folders by kind.
-struct Files {
+struct Files<'a> {
     folder: PathBuf,
+    /// Our copy of a file, decrypted.
+    read: &'a dyn Fn(&Path) -> io::Result<Vec<u8>>,
     exported: HashMap<i64, Result<String, Skip>>,
     taken: HashSet<String>,
     counters: HashMap<&'static str, u32>,
@@ -279,10 +285,11 @@ struct Files {
     size: u64,
 }
 
-impl Files {
-    fn new(folder: &Path) -> Self {
+impl<'a> Files<'a> {
+    fn new(folder: &Path, read: &'a dyn Fn(&Path) -> io::Result<Vec<u8>>) -> Self {
         Self {
             folder: folder.to_path_buf(),
+            read,
             exported: HashMap::new(),
             taken: HashSet::new(),
             counters: HashMap::new(),
@@ -346,7 +353,9 @@ impl Files {
         };
         let relative = self.unique(folder, &name);
         fs::create_dir_all(self.folder.join(folder))?;
-        let size = fs::copy(source, self.folder.join(&relative))?;
+        let data = (self.read)(source)?;
+        fs::write(self.folder.join(&relative), &data)?;
+        let size = data.len() as u64;
         self.taken.insert(relative.clone());
         self.count += 1;
         self.size += size;
@@ -613,7 +622,7 @@ fn preview_size(width: u32, height: u32, max: u32) -> Option<(u32, u32)> {
 }
 
 struct Html<'a> {
-    files: &'a Files,
+    files: &'a Files<'a>,
     name: &'a dyn Fn(&str) -> String,
     pages: HashMap<i64, usize>,
 }
@@ -1324,7 +1333,7 @@ mod tests {
             title: "Alice <3".into(),
             kind: ChatKind::Direct,
         };
-        let exported = write(&base, &chat, &messages, &options, &name, &mut |_| {}, &|| false)
+        let exported = write(&base, &chat, &messages, &options, &name, &|path| fs::read(path), &mut |_| {}, &|| false)
             .unwrap();
         let folder = &exported.folder;
         assert!(folder.file_name().unwrap().to_string_lossy().starts_with("ChatExport_"));
@@ -1353,7 +1362,7 @@ mod tests {
         assert_eq!(first["reactions"][0]["count"], 1);
         assert_eq!(json["messages"][last]["reply_to_message_id"], 1);
 
-        let cancelled = write(&base, &chat, &messages, &options, &name, &mut |_| {}, &|| true);
+        let cancelled = write(&base, &chat, &messages, &options, &name, &|path| fs::read(path), &mut |_| {}, &|| true);
         assert!(matches!(cancelled, Err(ExportError::Cancelled)));
         let left = fs::read_dir(&base).unwrap().count();
         assert_eq!(left, 2, "a cancelled export leaves nothing behind");
