@@ -36,8 +36,10 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// 3: verified safety numbers. 4: archived chats. 5: who is a contact.
 /// 6: our username and who sees our phone number. 7: preferred reactions.
 /// 8: pinned chats and chats marked unread. 9: nicknames and notes.
+/// 10: call links. 11: groups accepted or blocked on the phone, and
+/// the typing indicator setting.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 10;
+const RECORDS_VERSION: u32 = 11;
 /// The chats the phone last said are pinned, as conversation ids.
 const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
@@ -392,6 +394,8 @@ fn apply_group(store: &Store, group: &proto::GroupV2Record) -> Result<bool> {
     };
     let id = crate::groups::conversation_id(&secret);
     store.ensure_group(&id, &group.master_key, 0)?;
+    // Accepted on the phone, or blocked there.
+    store.set_contact_state(&id, group.whitelisted, group.blocked, false)?;
     store.set_muted_until(&id, group.muted_until_timestamp)?;
     store.apply_phone_archived(&id, group.archived)?;
     store.apply_phone_marked_unread(&id, group.marked_unread)?;

@@ -92,6 +92,10 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   `PRAGMA key = "x'<key in hex>'";`.
 - The storage service is read only for us: never write records or the
   manifest, it would change the user's account on every device.
+- Message requests: whether a chat is accepted is `accepted_sql` in
+  `messages.rs` (Signal-Desktop's `isConversationAccepted`; calls use
+  `trusted_sql`). Until then the chat shows Block / Delete / Accept
+  instead of a composer, and we send no read receipts or typing there.
 - Messages to others go sealed (`sealed_sender.rs`): over an
   unauthenticated connection `Outgoing` keeps, with our sender
   certificate and the recipient's access key from their profile key.

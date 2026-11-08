@@ -62,13 +62,21 @@ use crate::connection::ConnectionState;
 use crate::link_previews::{NewLinkPreview, SignalLink};
 use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
 use crate::net::Network;
-use crate::outgoing::{Destination, Outbound, Outgoing, SendError};
+use crate::outgoing::{Destination, Outbound, Outgoing, SendError, Thread};
 use crate::protocol_store::ProtocolStore;
 use crate::receiver::Receiver;
 use crate::store::{IdentityKind, Store};
 
 pub trait Waker: Send + Sync {
     fn wake(&self);
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRequestAnswer {
+    Accept,
+    Block,
+    Delete,
 }
 
 #[derive(Debug, Deserialize)]
@@ -294,6 +302,11 @@ pub enum Command {
     SetTimer {
         conversation_id: String,
         seconds: u32,
+    },
+    /// How we answer a message request.
+    AnswerMessageRequest {
+        conversation_id: String,
+        answer: MessageRequestAnswer,
     },
     /// We started or stopped typing in a chat; the UI keeps the timing of
     /// Signal-Desktop's bumpTyping.
@@ -1831,6 +1844,11 @@ impl Shared {
             self.push_error("Message body is too long.");
             return;
         }
+        // Writing somewhere shares our profile there, like Signal-Desktop's
+        // mandatory profile sharing.
+        if let Err(error) = self.store.share_profile(&conversation_id) {
+            log::error!("database error: {error}");
+        }
         let _queue = self.send_queue.lock().await;
         let quote = match quote.map(|id| self.store.quote_of(id)).transpose() {
             Ok(quote) => quote.flatten(),
@@ -1975,7 +1993,7 @@ impl Shared {
     /// Tells the authors (if our account sends read receipts) and our other
     /// devices that we read these messages. Mirrors Signal-Desktop's
     /// `sendReadReceiptsFor` and read syncs.
-    async fn send_read_receipts(&self, read: Vec<(String, u64)>) {
+    async fn send_read_receipts(&self, read: Vec<(String, u64)>, receipts: bool) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             return;
         };
@@ -1985,6 +2003,9 @@ impl Shared {
         let _queue = self.send_queue.lock().await;
         if let Err(error) = outgoing.send_read_sync(&chat, &read).await {
             log::warn!("failed to sync read messages to our devices: {error}");
+        }
+        if !receipts {
+            return;
         }
         let enabled = self
             .account()
@@ -2733,6 +2754,53 @@ impl Shared {
             .await;
     }
 
+    /// Answers a message request like Signal-Desktop's
+    /// applyMessageRequestResponse: accepting shares our profile there
+    /// and sends a person our profile key, blocking blocks, and deleting
+    /// removes the chat; our other devices learn the answer.
+    async fn answer_message_request(
+        self: Arc<Self>,
+        conversation_id: String,
+        answer: MessageRequestAnswer,
+    ) {
+        use proto::sync_message::message_request_response::Type;
+        let (stored, response) = match answer {
+            MessageRequestAnswer::Accept => (self.store.accept(&conversation_id), Type::Accept),
+            MessageRequestAnswer::Block => {
+                (self.store.set_blocked(&conversation_id, true), Type::Block)
+            }
+            MessageRequestAnswer::Delete => (
+                self.store
+                    .delete_conversation_messages(&conversation_id, None, false),
+                Type::Delete,
+            ),
+        };
+        if let Err(error) = stored {
+            log::error!("database error: {error}");
+            self.push_error("Couldn't answer the message request.");
+            return;
+        }
+        self.push_conversation(&conversation_id);
+        if matches!(answer, MessageRequestAnswer::Delete) {
+            self.queue.push(Event::ConversationCleared {
+                conversation_id: conversation_id.clone(),
+            });
+        }
+        self.sync_message_request_response(&conversation_id, response)
+            .await;
+        let outgoing = self.outgoing.lock().expect("not poisoned").clone();
+        if matches!(answer, MessageRequestAnswer::Accept)
+            && let Some(person) = ServiceId::parse_from_service_id_string(&conversation_id)
+            && let Some(outgoing) = outgoing
+            && let Some(chat) = self.chat.read().await.clone()
+        {
+            let _queue = self.send_queue.lock().await;
+            if let Err(error) = outgoing.send_profile_key(&chat, person).await {
+                log::warn!("failed to send our profile key: {error}");
+            }
+        }
+    }
+
     /// Reports someone's newest messages as spam, and blocks them if
     /// `block`. Mirrors Signal-Desktop's `reportSpam`, `blockAndReportSpam`
     /// and `reportSpamJobQueue`.
@@ -3173,8 +3241,15 @@ impl Shared {
         conversation_id: &str,
         response: proto::sync_message::message_request_response::Type,
     ) {
-        let Some(thread) = ServiceId::parse_from_service_id_string(conversation_id) else {
-            return;
+        let thread = match conversation_id
+            .strip_prefix("group:")
+            .and_then(encoding::decode_base64)
+        {
+            Some(group_id) => Thread::Group(group_id),
+            None => match ServiceId::parse_from_service_id_string(conversation_id) {
+                Some(person) => Thread::Person(person),
+                None => return,
+            },
         };
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             return;
@@ -3347,7 +3422,9 @@ impl Shared {
         let note_to_self = self
             .account()
             .is_none_or(|account| account.aci == conversation_id);
-        if note_to_self || !account::typing_indicators(&self.store) {
+        // Not where a message request waits, which they'd learn we saw.
+        let accepted = self.store.is_accepted(&conversation_id).unwrap_or_default();
+        if note_to_self || !accepted || !account::typing_indicators(&self.store) {
             return;
         }
         let Some(chat) = self.chat.read().await.clone() else {
@@ -4008,6 +4085,16 @@ impl Core {
                 self.runtime
                     .spawn(self.shared.clone().set_timer(conversation_id, seconds));
             }
+            Command::AnswerMessageRequest {
+                conversation_id,
+                answer,
+            } => {
+                self.runtime.spawn(
+                    self.shared
+                        .clone()
+                        .answer_message_request(conversation_id, answer),
+                );
+            }
             Command::SendTyping {
                 conversation_id,
                 started,
@@ -4146,7 +4233,12 @@ impl Core {
                     shared.push_conversation(&conversation_id);
                     shared.wanted.expiry.notify_one();
                     if !read.is_empty() {
-                        shared.send_read_receipts(read).await;
+                        // A message request's senders don't learn we read
+                        // it until it's accepted, like Signal-Desktop's
+                        // markConversationRead.
+                        let accepted =
+                            shared.store.is_accepted(&conversation_id).unwrap_or_default();
+                        shared.send_read_receipts(read, accepted).await;
                     }
                 });
             }

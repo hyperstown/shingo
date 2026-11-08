@@ -134,6 +134,8 @@ private:
 	[[nodiscard]] int composerHeight() const;
 	[[nodiscard]] Data::FormattedText composedText() const;
 	void updateStatus();
+	void updateRequest();
+	void layoutRequest();
 	// Says so when the text is longer than Signal takes.
 	[[nodiscard]] bool tooLong(const Data::FormattedText &text);
 
@@ -170,6 +172,12 @@ private:
 	not_null<ChatHelpers::EmojiButton*> _emoji;
 	not_null<SendButton*> _send;
 	not_null<Ui::FlatButton*> _unblock;
+	// A message request asks this instead of the composer.
+	not_null<Ui::RpWidget*> _request;
+	not_null<Ui::FlatLabel*> _requestText;
+	not_null<Ui::FlatButton*> _requestBlock;
+	not_null<Ui::FlatButton*> _requestDelete;
+	not_null<Ui::FlatButton*> _requestAccept;
 	not_null<Ui::RpWidget*> _editBar;
 	not_null<Ui::IconButton*> _editCancel;
 	// Over the edit or reply bar when there's both.

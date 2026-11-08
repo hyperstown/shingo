@@ -52,6 +52,9 @@ struct Conversation {
 	bool contact = false;
 	// Their messages are dropped, and we can't write to them.
 	bool blocked = false;
+	// No message request: until it's accepted, the chat asks to accept,
+	// block or delete it instead of having a composer.
+	bool accepted = true;
 };
 
 enum class AttachmentKind {

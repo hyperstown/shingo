@@ -28,4 +28,13 @@ void ConfirmDeleteChat(
 	Fn<void(object_ptr<Ui::BoxContent>)> showBox,
 	Fn<void()> deleted);
 
+// Asks, then blocks a message request, or deletes it if `deleting`;
+// `done` runs then.
+void ConfirmRejectRequest(
+	not_null<Data::Session*> session,
+	const QString &id,
+	bool deleting,
+	Fn<void(object_ptr<Ui::BoxContent>)> showBox,
+	Fn<void()> done);
+
 } // namespace History

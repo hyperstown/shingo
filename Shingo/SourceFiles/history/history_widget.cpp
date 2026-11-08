@@ -224,6 +224,23 @@ Widget::Widget(
 	_composer.get(),
 	u"Unblock"_q,
 	st::historyUnblock))
+, _request(Ui::CreateChild<Ui::RpWidget>(_composer.get()))
+, _requestText(Ui::CreateChild<Ui::FlatLabel>(
+	_request.get(),
+	QString(),
+	st::historyRequestText))
+, _requestBlock(Ui::CreateChild<Ui::FlatButton>(
+	_request.get(),
+	u"Block"_q,
+	st::historyUnblock))
+, _requestDelete(Ui::CreateChild<Ui::FlatButton>(
+	_request.get(),
+	u"Delete"_q,
+	st::historyUnblock))
+, _requestAccept(Ui::CreateChild<Ui::FlatButton>(
+	_request.get(),
+	u"Accept"_q,
+	st::historyRequestAccept))
 , _editBar(Ui::CreateChild<Ui::RpWidget>(this))
 , _editCancel(Ui::CreateChild<Ui::IconButton>(
 	_editBar.get(),
@@ -531,7 +548,8 @@ void Widget::setupComposer() {
 		if (!_editing && !_replyTo) {
 			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
 		}
-		if (!canSend()) {
+		const auto conversation = _session->conversation(_id);
+		if (conversation && conversation->left) {
 			p.setFont(st::normalFont);
 			p.setPen(st::historyComposeAreaFgService);
 			p.drawText(
@@ -597,6 +615,22 @@ void Widget::setupComposer() {
 	_unblock->setClickedCallback([=] {
 		_session->service()->setBlocked(_id, false);
 	});
+	_requestAccept->setClickedCallback([=] {
+		_session->service()->answerMessageRequest(
+			_id,
+			Core::MessageRequestAnswer::Accept);
+	});
+	const auto reject = [=](bool deleting) {
+		const auto id = _id;
+		const auto weak = QPointer<Widget>(this);
+		ConfirmRejectRequest(_session, id, deleting, _showBox, [=] {
+			if (weak && weak->_id == id) {
+				weak->_closeRequests.fire({});
+			}
+		});
+	};
+	_requestBlock->setClickedCallback([=] { reject(false); });
+	_requestDelete->setClickedCallback([=] { reject(true); });
 	_send->setClickedCallback([=] {
 		send();
 	});
@@ -1460,9 +1494,11 @@ void Widget::updateTitle() {
 	const auto sending = canSend();
 	const auto timer = conversation ? conversation->expireTimer : 0;
 	_unblock->setVisible(conversation && conversation->blocked);
+	updateRequest();
 	_callButton->setVisible(conversation
 		&& !conversation->blocked
 		&& !conversation->left
+		&& conversation->accepted
 		&& !_session->isSelf(_id));
 	const auto group = conversation && conversation->group;
 	_callButton->setIconOverride(
@@ -1505,7 +1541,61 @@ bool Widget::confirmSafety(Fn<void()> send) {
 
 bool Widget::canSend() const {
 	const auto conversation = _session->conversation(_id);
-	return !conversation || (!conversation->left && !conversation->blocked);
+	return !conversation
+		|| (!conversation->left
+			&& !conversation->blocked
+			&& conversation->accepted);
+}
+
+void Widget::updateRequest() {
+	const auto conversation = _session->conversation(_id);
+	const auto request = conversation
+		&& !conversation->accepted
+		&& !conversation->blocked
+		&& !conversation->left;
+	_request->setVisible(request);
+	if (!request) {
+		return;
+	}
+	// Signal-Desktop's MessageRequestActions.
+	_requestText->setMarkedText(conversation->group
+		? TextWithEntities{ u"Join this group and share your name and photo "
+			"with its members? They won't know you've seen their messages "
+			"until you accept."_q }
+		: TextWithEntities{ u"Let "_q }.append(
+			Ui::Text::Bold(conversation->title)
+		).append(u" message you and share your name and photo with them? "
+			"They won't know you've seen their messages until you "
+			"accept."_q));
+}
+
+void Widget::layoutRequest() {
+	if (_request->isHidden()) {
+		return;
+	}
+	const auto &padding = st::historyRequestPadding;
+	_requestText->resizeToWidth(
+		std::max(width() - padding.left() - padding.right(), 1));
+	_requestText->moveToLeft(padding.left(), padding.top());
+	const auto buttonsTop = padding.top()
+		+ _requestText->height()
+		+ padding.bottom();
+	const auto buttons = std::array{
+		_requestBlock,
+		_requestDelete,
+		_requestAccept,
+	};
+	const auto count = int(buttons.size());
+	for (auto i = 0; i != count; ++i) {
+		const auto left = width() * i / count;
+		const auto right = width() * (i + 1) / count;
+		buttons[i]->setGeometry(
+			left,
+			buttonsTop,
+			right - left,
+			st::historyUnblock.height);
+	}
+	_request->resize(width(), buttonsTop + st::historyUnblock.height);
 }
 
 void Widget::markRead() {
@@ -1568,6 +1658,9 @@ void Widget::send() {
 }
 
 int Widget::composerHeight() const {
+	if (!_request->isHidden()) {
+		return st::lineWidth + _request->height();
+	}
 	const auto &margins = st::historyComposeFieldMargins;
 	return std::max(
 		margins.top() + _field->height() + margins.bottom(),
@@ -1624,9 +1717,11 @@ void Widget::updateGeometry() {
 			- emoji
 			- _send->width(),
 		1));
+	layoutRequest();
 	const auto composer = composerHeight();
 	_composer->setGeometry(0, height() - composer, width(), composer);
 	_unblock->setGeometry(0, st::lineWidth, width(), composer - st::lineWidth);
+	_request->moveToLeft(0, st::lineWidth);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());

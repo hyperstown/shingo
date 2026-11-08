@@ -74,6 +74,12 @@ struct FetchedLinkPreview {
 	QString imageType;
 };
 
+enum class MessageRequestAnswer {
+	Accept,
+	Block,
+	Delete,
+};
+
 // Owns the Rust core. Commands are sent as CBOR maps; events come back on
 // the main thread and are fanned out into typed rpl streams.
 class Service final : public base::has_weak_ptr {
@@ -160,6 +166,11 @@ public:
 	void setPinned(const QString &conversationId, bool pinned);
 	void setMarkedUnread(const QString &conversationId, bool unread);
 	// Blocking and unblocking go to our other devices too, like reports.
+	// Accepting shares our profile there and sends read receipts from
+	// then on; our other devices learn the answer.
+	void answerMessageRequest(
+		const QString &conversationId,
+		MessageRequestAnswer answer);
 	void setBlocked(const QString &conversationId, bool blocked);
 	// Reports someone's latest messages as spam, blocking them if `block`.
 	void reportSpam(const QString &conversationId, bool block);

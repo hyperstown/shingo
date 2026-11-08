@@ -372,6 +372,18 @@ historyUnblock: FlatButton {
 		color: historyComposeButtonBgRipple;
 	}
 }
+// Signal's message request, in place of the composer: what accepting
+// means, then Block, Delete and Accept side by side.
+historyRequestText: FlatLabel(defaultFlatLabel) {
+	minWidth: 100px;
+	align: align(top);
+	textFg: windowSubTextFg;
+}
+historyRequestPadding: margins(24px, 12px, 24px, 2px);
+historyRequestAccept: FlatButton(historyUnblock) {
+	color: lightButtonFg;
+	overColor: lightButtonFgOver;
+}
 
 historySend: IconButton(defaultIconButton) {
 	width: 44px;

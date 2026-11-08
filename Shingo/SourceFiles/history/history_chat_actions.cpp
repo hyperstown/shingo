@@ -90,5 +90,52 @@ void ConfirmDeleteChat(
 	}));
 }
 
+void ConfirmRejectRequest(
+		not_null<Data::Session*> session,
+		const QString &id,
+		bool deleting,
+		Fn<void(object_ptr<Ui::BoxContent>)> showBox,
+		Fn<void()> done) {
+	const auto conversation = session->conversation(id);
+	if (!conversation) {
+		return;
+	}
+	// Signal-Desktop's MessageRequestActionsConfirmation.
+	const auto group = conversation->group;
+	const auto title = deleting
+		? (group
+			? u"Delete %1?"_q.arg(conversation->title)
+			: u"Delete chat?"_q)
+		: u"Block %1?"_q.arg(conversation->title);
+	const auto text = deleting
+		? u"This chat will be deleted from all of your devices."_q
+		: group
+		? u"You will no longer receive messages or updates from this "
+			"group."_q
+		: u"Blocked people won't be able to call you or send you "
+			"messages."_q;
+	const auto service = session->service();
+	showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(title));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(text),
+			st::boxLabel));
+		box->addButton(rpl::single(deleting ? u"Delete"_q : u"Block"_q), [=] {
+			service->answerMessageRequest(
+				id,
+				(deleting
+					? Core::MessageRequestAnswer::Delete
+					: Core::MessageRequestAnswer::Block));
+			box->closeBox();
+			if (done) {
+				done();
+			}
+		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
 
 } // namespace History

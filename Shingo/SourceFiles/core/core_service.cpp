@@ -119,6 +119,7 @@ namespace {
 		.markedUnread = map[u"marked_unread"_q].toBool(),
 		.contact = map[u"contact"_q].toBool(),
 		.blocked = map[u"blocked"_q].toBool(),
+		.accepted = map[u"accepted"_q].toBool(),
 	};
 }
 
@@ -1205,6 +1206,23 @@ void Service::setPinned(const QString &conversationId, bool pinned) {
 		{ u"type"_q, u"set_pinned"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"pinned"_q, pinned },
+	});
+}
+
+void Service::answerMessageRequest(
+		const QString &conversationId,
+		MessageRequestAnswer answer) {
+	send(QCborMap{
+		{ u"type"_q, u"answer_message_request"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"answer"_q, [&] {
+			switch (answer) {
+			case MessageRequestAnswer::Accept: return u"accept"_q;
+			case MessageRequestAnswer::Block: return u"block"_q;
+			case MessageRequestAnswer::Delete: return u"delete"_q;
+			}
+			Unexpected("Message request answer.");
+		}() },
 	});
 }
 

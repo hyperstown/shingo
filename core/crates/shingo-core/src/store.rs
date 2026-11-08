@@ -302,6 +302,9 @@ const MIGRATIONS: &[&str] = &[
     // 26: whether someone takes sealed messages, from their profile
     // (sealed_sender::SealedSender).
     "ALTER TABLE conversations ADD COLUMN sealed_sender INTEGER NOT NULL DEFAULT 0;",
+    // 27: who brought us into a group we first heard of from them, for
+    // message requests.
+    "ALTER TABLE groups ADD COLUMN added_by TEXT;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

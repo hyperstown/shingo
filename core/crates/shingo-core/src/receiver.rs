@@ -477,7 +477,11 @@ impl Receiver {
                     return Ok(Vec::new());
                 };
                 let (conversation_id, _) = self
-                    .conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+                    .conversation_for(
+                message.group_v2.as_ref(),
+                || Ok(sender.service_id.clone()),
+                Some(&sender.service_id),
+            )?;
                 if self.is_blocked(&sender.service_id, &conversation_id)? {
                     return Ok(Vec::new());
                 }
@@ -692,7 +696,7 @@ impl Receiver {
             signal,
             sender_identity_key: identity.serialize()[1..].to_vec(),
             receiver_identity_key: self.identity_key.clone(),
-            accepted: self.store.is_accepted(&sender.service_id)?,
+            accepted: self.store.is_trusted(&sender.service_id)?,
         }])
     }
 
@@ -801,10 +805,13 @@ impl Receiver {
     /// The conversation a message belongs to. Groups are remembered with
     /// the revision the message was sent at, so the group state is fetched
     /// when we're behind.
+    /// The chat a message is in. A group first heard of from `author` is
+    /// one they brought us into.
     fn conversation_for(
         &self,
         group: Option<&proto::GroupContextV2>,
         direct: impl FnOnce() -> Result<String>,
+        author: Option<&str>,
     ) -> Result<(String, Option<GroupContext>)> {
         let Some(group) = group else {
             let id = direct()?;
@@ -815,7 +822,11 @@ impl Receiver {
         let secret =
             groups::secret_params(master_key).ok_or(ReceiveError::Malformed("group context"))?;
         let id = groups::conversation_id(&secret);
+        let known = self.store.has_group(&id)?;
         self.store.ensure_group(&id, master_key, group.revision())?;
+        if !known && let Some(author) = author {
+            self.store.set_group_added_by(&id, author)?;
+        }
         self.wanted.groups.notify_one();
         let change = group
             .group_change
@@ -841,7 +852,11 @@ impl Receiver {
                 .set_conversation_profile_key(&sender.service_id, profile_key)?;
         }
         let (conversation_id, group) =
-            self.conversation_for(message.group_v2.as_ref(), || Ok(sender.service_id.clone()))?;
+            self.conversation_for(
+                message.group_v2.as_ref(),
+                || Ok(sender.service_id.clone()),
+                Some(&sender.service_id),
+            )?;
         if self.is_blocked(&sender.service_id, &conversation_id)? {
             return Ok(Vec::new());
         }
@@ -942,7 +957,7 @@ impl Receiver {
             && let Some(message) = edit.data_message.as_ref()
         {
             let (conversation_id, _) =
-                self.conversation_for(message.group_v2.as_ref(), destination)?;
+                self.conversation_for(message.group_v2.as_ref(), destination, None)?;
             return self.apply_edit(
                 &conversation_id,
                 &sender.service_id,
@@ -955,7 +970,7 @@ impl Receiver {
             return Ok(Vec::new());
         };
         let (conversation_id, group) =
-            self.conversation_for(message.group_v2.as_ref(), destination)?;
+            self.conversation_for(message.group_v2.as_ref(), destination, None)?;
         if let Some(delete) = &message.delete {
             return self.apply_remote_delete(
                 &conversation_id,
@@ -1063,9 +1078,11 @@ impl Receiver {
                 thread.service_id_string()
             }
         };
-        let blocked = match response.r#type() {
-            Type::Accept => false,
-            Type::Block | Type::BlockAndSpam | Type::BlockAndDelete => true,
+        let (blocked, delete) = match response.r#type() {
+            Type::Accept => (Some(false), false),
+            Type::Block | Type::BlockAndSpam => (Some(true), false),
+            Type::BlockAndDelete => (Some(true), true),
+            Type::Delete => (None, true),
             _ => return Ok(Vec::new()),
         };
         let kind = if group_id.is_some() {
@@ -1074,7 +1091,13 @@ impl Receiver {
             ConversationKind::Direct
         };
         self.store.ensure_conversation(&id, kind)?;
-        self.store.set_blocked(&id, blocked)?;
+        if let Some(blocked) = blocked {
+            self.store.set_blocked(&id, blocked)?;
+        }
+        if delete {
+            self.store.delete_conversation_messages(&id, None, false)?;
+            return self.cleared_conversation_events(id);
+        }
         Ok(self
             .store
             .conversation(&id)?
@@ -1928,6 +1951,46 @@ mod tests {
         assert_eq!(messages[0].body, "");
         let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!(conversation.preview, "This message was deleted.");
+    }
+
+    #[test]
+    fn strangers_and_their_groups_are_message_requests() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let alice_id = alice.aci.service_id_string();
+        let accepted = |id: &str| receiver.store.conversation(id).unwrap().unwrap().accepted;
+
+        // Nothing written yet is no request, but doesn't make calls ring.
+        receiver.store.ensure_conversation(&alice_id, ConversationKind::Direct).unwrap();
+        assert!(accepted(&alice_id));
+        assert!(!receiver.store.is_trusted(&alice_id).unwrap());
+
+        deliver(&receiver, &our_address, &mut alice, &text("hi, it's Alice", now), now);
+        assert!(!accepted(&alice_id));
+        receiver.store.accept(&alice_id).unwrap();
+        assert!(accepted(&alice_id) && receiver.store.is_trusted(&alice_id).unwrap());
+
+        // A group Alice brings us into while she's a stranger.
+        receiver.store.set_contact_state(&alice_id, false, false, false).unwrap();
+        let in_group = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some("welcome".into()),
+                timestamp: Some(now + 10),
+                group_v2: Some(proto::GroupContextV2 {
+                    master_key: Some(vec![3; 32]),
+                    revision: Some(0),
+                    group_change: None,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &in_group, now + 10);
+        let group_id = groups::conversation_id(&groups::secret_params(&[3; 32]).unwrap());
+        assert!(!accepted(&group_id));
+        // Once she's a contact, what she brought us into is accepted too.
+        receiver.store.set_contact_state(&alice_id, true, false, false).unwrap();
+        assert!(accepted(&group_id));
     }
 
     #[test]

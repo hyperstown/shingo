@@ -180,6 +180,12 @@ pub enum Outbound {
     },
 }
 
+/// Whose chat a sync message is about: a person's, or a group's by its id.
+pub enum Thread {
+    Person(ServiceId),
+    Group(Vec<u8>),
+}
+
 pub enum Destination {
     Direct(ServiceId),
     Group {
@@ -802,15 +808,24 @@ impl Outgoing {
     pub async fn send_message_request_response(
         &self,
         chat: &AuthenticatedChatConnection,
-        thread: ServiceId,
+        thread: Thread,
         response: proto::sync_message::message_request_response::Type,
     ) -> Result<()> {
+        let (thread_aci, thread_aci_binary, group_id) = match thread {
+            Thread::Person(person) => (
+                Some(person.service_id_string()),
+                Some(person.service_id_binary()),
+                None,
+            ),
+            Thread::Group(group_id) => (None, None, Some(group_id)),
+        };
         let content = proto::Content {
             content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
                 content: Some(proto::sync_message::Content::MessageRequestResponse(
                     proto::sync_message::MessageRequestResponse {
-                        thread_aci: Some(thread.service_id_string()),
-                        thread_aci_binary: Some(thread.service_id_binary()),
+                        thread_aci,
+                        thread_aci_binary,
+                        group_id,
                         r#type: Some(response.into()),
                         ..Default::default()
                     },

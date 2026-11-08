@@ -5,10 +5,8 @@ are done.
 
 ## Blockers
 
-- **Message requests.** Chats from people who aren't contacts go straight
-  into the list, without Accept / Block / Delete, and get read receipts
-  right away. Signal holds back read receipts, typing indicators and our
-  profile until the request is accepted.
+None left: what follows is getting releases out, then what daily use
+asks for.
 
 ## Publishing
 
@@ -32,7 +30,9 @@ people, in stages:
 
 - Playing voice messages and videos in the app (they open in another app).
 - Managing groups: adding and removing members, the name, avatar and
-  description, admins, invite links and join requests, accepting invites.
+  description, admins, invite links and join requests, accepting invites,
+  and leaving (a group's message request can be blocked or deleted, but
+  Shingo stays in the group).
 - Mentioning people from the composer.
 - Polls, shared contacts and view-once media: they come as a message
   that says what arrived and points to the phone. Group admins'

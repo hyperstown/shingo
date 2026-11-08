@@ -107,6 +107,10 @@ pub struct Conversation {
     pub contact: bool,
     /// Blocked here or on the phone: their messages are dropped.
     pub blocked: bool,
+    /// No message request: until it's accepted, the chat asks to accept,
+    /// block or delete it instead of having a composer, and we send no
+    /// read receipts or typing there.
+    pub accepted: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -429,6 +433,33 @@ macro_rules! title_sql {
 }
 const TITLE: &str = title_sql!();
 
+/// Whether the conversation `c` is no message request, as SQL: we share
+/// our profile there, have them in our contacts, wrote there, a contact
+/// brought us into the group, or (`accepted_sql`) they wrote nothing yet.
+/// Mirrors Signal-Desktop's `isConversationAccepted`, whose
+/// `ignoreEmptyConvo` calls use; our own chat is accepted too, which
+/// needs our ACI.
+macro_rules! trusted_sql {
+    () => {
+        "(c.profile_sharing
+            OR (c.kind = 0 AND c.contact_name IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM messages s
+                WHERE s.conversation_id = c.id AND s.outgoing AND s.kind = 0)
+            OR EXISTS (SELECT 1 FROM groups ag JOIN conversations a ON a.id = ag.added_by
+                WHERE ag.id = c.id AND (a.profile_sharing OR a.contact_name IS NOT NULL)))"
+    };
+}
+macro_rules! accepted_sql {
+    () => {
+        concat!(
+            "(",
+            trusted_sql!(),
+            " OR (c.kind = 0 AND NOT EXISTS (SELECT 1 FROM messages r
+                WHERE r.conversation_id = c.id AND NOT r.outgoing AND r.kind = 0)))"
+        )
+    };
+}
+
 fn display_name(connection: &rusqlite::Connection, id: &str) -> String {
     connection
         .query_row(
@@ -628,17 +659,52 @@ impl Store {
         Ok(())
     }
 
-    /// Whether we talk with someone rather than them being a stranger:
-    /// we share our profile with them, have them in our contacts or wrote
-    /// to them. Calls from strangers don't ring.
+    /// Whether a chat is no message request (`accepted_sql`).
     pub fn is_accepted(&self, id: &str) -> Result<bool> {
+        self.check(id, concat!("SELECT ", accepted_sql!(), " FROM conversations c WHERE c.id = ?1"))
+    }
+
+    /// Whether someone's calls ring: their chat is accepted, not only empty.
+    pub fn is_trusted(&self, id: &str) -> Result<bool> {
+        self.check(id, concat!("SELECT ", trusted_sql!(), " FROM conversations c WHERE c.id = ?1"))
+    }
+
+    fn check(&self, id: &str, query: &str) -> Result<bool> {
+        if id == self.local_aci() {
+            return Ok(true);
+        }
+        Ok(self
+            .connection()
+            .query_row(query, [id], |row| row.get(0))
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// We accepted a message request: we share our profile there and it's
+    /// unblocked, like Signal-Desktop's applyMessageRequestResponse.
+    pub fn accept(&self, id: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET profile_sharing = 1, blocked = 0, hidden = 0 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    pub fn has_group(&self, id: &str) -> Result<bool> {
         Ok(self.connection().query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations
-                WHERE id = ?1 AND (profile_sharing OR contact_name IS NOT NULL))
-             OR EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND outgoing)",
+            "SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?1)",
             [id],
             |row| row.get(0),
         )?)
+    }
+
+    /// Who brought us into a group we first heard of from them.
+    pub fn set_group_added_by(&self, id: &str, added_by: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE groups SET added_by = ?2 WHERE id = ?1 AND added_by IS NULL",
+            params![id, added_by],
+        )?;
+        Ok(())
     }
 
     pub fn set_server_guid(&self, message_id: i64, guid: &str) -> Result<()> {
@@ -1858,7 +1924,9 @@ const CONVERSATION_QUERY: &str = concat!(
             AND NOT c.blocked AND NOT c.hidden,
         COALESCE(c.pinned, 0),
         c.marked_unread,
-        c.blocked
+        c.blocked, ",
+    accepted_sql!(),
+    "
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -1877,6 +1945,9 @@ struct ConversationRow {
 
 impl ConversationRow {
     fn finish(mut self, store: &Store, connection: &rusqlite::Connection) -> Conversation {
+        if self.conversation.id == store.local_aci() {
+            self.conversation.accepted = true;
+        }
         self.conversation.avatar = self
             .avatar
             .map(|file| store.file_path(&file).to_string_lossy().into_owned());
@@ -1967,6 +2038,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             pinned: row.get(23)?,
             marked_unread: row.get(24)?,
             blocked: row.get(25)?,
+            accepted: row.get(26)?,
             id,
         },
         avatar: row.get(5)?,
