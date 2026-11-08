@@ -82,6 +82,8 @@ public:
 	~Service();
 
 	[[nodiscard]] bool valid() const;
+	// Why the core didn't start, when it didn't.
+	[[nodiscard]] QString startError() const;
 
 	[[nodiscard]] State state() const;
 	[[nodiscard]] rpl::producer<State> stateValue() const;
@@ -305,6 +307,7 @@ private:
 	void send(const QCborMap &command);
 
 	ShingoCore *_core = nullptr;
+	QString _startError;
 	rpl::variable<State> _state = State::Starting;
 	AccountInfo _account;
 	rpl::event_stream<> _accountChanges;

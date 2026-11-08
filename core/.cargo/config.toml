@@ -1,0 +1,7 @@
+# SQLCipher takes its crypto from the core (crates/shingo-core/src/sqlcipher.rs):
+# OpenSSL must never be linked next to libsignal's BoringSSL. libsqlite3-sys
+# still asks for a libcrypto; it finds an empty one in sqlcipher/.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=shingo_sqlcipher_setup"
+OPENSSL_LIB_DIR = { value = "sqlcipher", relative = true }
+OPENSSL_INCLUDE_DIR = { value = "sqlcipher", relative = true }

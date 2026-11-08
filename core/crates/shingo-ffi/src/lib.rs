@@ -78,9 +78,19 @@ pub unsafe extern "C" fn shingo_core_new(
         Ok(core) => Box::into_raw(Box::new(ShingoCore { core })),
         Err(error) => {
             log::error!("failed to start core: {error}");
+            *START_ERROR.lock().expect("not poisoned") = error.to_string();
             std::ptr::null_mut()
         }
     }
+}
+
+static START_ERROR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Why `shingo_core_new` failed, as UTF-8; free it with
+/// `shingo_buffer_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn shingo_core_start_error() -> ShingoBuffer {
+    into_buffer(START_ERROR.lock().expect("not poisoned").clone().into_bytes())
 }
 
 /// # Safety

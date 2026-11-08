@@ -81,6 +81,15 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (`core/crates/shingo-core/src/lib.rs` ↔ `core/core_service.cpp`). Keep
   both sides in sync when changing either.
 - Schema changes go in a new entry of `MIGRATIONS` in `store.rs`.
+- The database is SQLCipher, whose crypto comes from the core's own
+  provider (`sqlcipher.rs`, selected by `LIBSQLITE3_FLAGS` in
+  `core/.cargo/config.toml`, which also hands libsqlite3-sys an empty
+  libcrypto): it must never link OpenSSL. Its key is in the Secret
+  Service (`database_key.rs`), the entry named by `key.json` next to the
+  database; with `SHINGO_OFFLINE` and in seeded data `key.json` holds
+  the key itself. A plain database from before is encrypted in place
+  at startup. To look inside one: `sqlcipher shingo.db` and
+  `PRAGMA key = "x'<key in hex>'";`.
 - The storage service is read only for us: never write records or the
   manifest, it would change the user's account on every device.
 - Messages to others go sealed (`sealed_sender.rs`): over an

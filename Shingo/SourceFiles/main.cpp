@@ -25,6 +25,7 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtWidgets/QMessageBox>
 #include <qpa/qplatformscreen.h>
 
 namespace {
@@ -333,6 +334,15 @@ int main(int argc, char *argv[]) {
 	auto service = Core::Service(Core::WorkingDir());
 	if (!service.valid()) {
 		qCritical() << "Could not start the Signal core in" << Core::WorkingDir();
+		// Before any window of ours: the keychain may be locked, for one.
+		auto error = service.startError();
+		if (!error.isEmpty()) {
+			error[0] = error[0].toUpper();
+		}
+		QMessageBox::critical(
+			nullptr,
+			u"Shingo"_q,
+			u"Shingo couldn't open your data.\n\n%1."_q.arg(error));
 		return 1;
 	}
 

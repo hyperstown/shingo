@@ -51,10 +51,12 @@ mp3lame-sys = "0.1.11"
 prost = "0.14"
 prost-build = "0.14"
 rand = "0.9.4"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher"] }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1.0.45"
+secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
+sha1 = "0.11"
 sha2 = "0.11"
 subtle = "2.6"
 thiserror = "2.0.18"

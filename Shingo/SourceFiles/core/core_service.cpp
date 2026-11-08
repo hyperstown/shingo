@@ -390,6 +390,13 @@ Service::Service(const QString &dataPath) {
 		path.size(),
 		&Service::Wake,
 		this);
+	if (!_core) {
+		const auto error = shingo_core_start_error();
+		_startError = QString::fromUtf8(
+			reinterpret_cast<const char*>(error.data),
+			error.len);
+		shingo_buffer_free(error);
+	}
 }
 
 Service::~Service() {
@@ -399,6 +406,10 @@ Service::~Service() {
 
 bool Service::valid() const {
 	return _core != nullptr;
+}
+
+QString Service::startError() const {
+	return _startError;
 }
 
 void Service::Wake(void *context) {

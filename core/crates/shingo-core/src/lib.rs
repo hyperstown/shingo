@@ -13,6 +13,7 @@ mod contacts;
 #[cfg(feature = "dev")]
 pub mod dev;
 mod crypto;
+mod database_key;
 mod disappearing;
 mod encoding;
 mod export;
@@ -32,6 +33,7 @@ mod provisioning;
 mod receiver;
 mod safety;
 mod sealed_sender;
+mod sqlcipher;
 mod storage;
 mod store;
 mod text;
@@ -617,6 +619,8 @@ pub enum StartError {
     DataDir(std::io::Error),
     #[error("database: {0}")]
     Store(#[from] store::StoreError),
+    #[error("{0}")]
+    Key(#[from] database_key::KeyError),
 }
 
 struct EventQueue {
@@ -3587,7 +3591,12 @@ impl Core {
             .build()
             .map_err(StartError::Runtime)?;
         std::fs::create_dir_all(&data_dir).map_err(StartError::DataDir)?;
-        let store = Arc::new(Store::open(&data_dir.join("shingo.db"))?);
+        let database = data_dir.join("shingo.db");
+        // Development runs leave the keychain alone.
+        let keychain = std::env::var_os("SHINGO_OFFLINE").is_none();
+        let key =
+            database_key::load_or_create(&data_dir, store::is_encrypted(&database)?, keychain)?;
+        let store = Arc::new(Store::open(&database, &key)?);
         store.reset_interrupted_work()?;
         let account = Account::load(&store)?;
 

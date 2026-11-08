@@ -25,6 +25,8 @@ pub enum StoreError {
     Fingerprint(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("the database doesn't open with its key")]
+    WrongKey,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -311,9 +313,71 @@ pub struct Store {
     local_aci: Mutex<String>,
 }
 
+/// The first bytes of a database that isn't encrypted.
+const PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+/// Whether the database at `path` is there and encrypted.
+pub fn is_encrypted(path: &Path) -> Result<bool> {
+    use std::io::Read as _;
+    let mut header = [0u8; 16];
+    match std::fs::File::open(path) {
+        Ok(mut file) => Ok(file.read_exact(&mut header).is_ok() && &header != PLAIN_HEADER),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// SQLCipher's raw key: 32 bytes in hex, used as they are.
+fn raw_key(key: &[u8; 32]) -> String {
+    format!("x'{}'", hex::encode(key))
+}
+
+/// A database from before Shingo encrypted it becomes encrypted: a copy
+/// is exported with the key and takes its place, as SQLCipher's
+/// sqlcipher_export does it. One cut short is started over.
+fn encrypt_plain(path: &Path, key: &[u8; 32]) -> Result<()> {
+    let mut encrypting = path.as_os_str().to_owned();
+    encrypting.push(".encrypting");
+    let encrypting = PathBuf::from(encrypting);
+    match std::fs::remove_file(&encrypting) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    if !path.exists() || is_encrypted(path)? {
+        return Ok(());
+    }
+    log::info!("encrypting the database");
+    let connection = Connection::open(path)?;
+    // Everything into the main file: its write-ahead log goes, so the
+    // encrypted copy can't be taken for its database.
+    connection.pragma_update(None, "journal_mode", "DELETE")?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    connection.execute(
+        "ATTACH DATABASE ?1 AS encrypted KEY ?2",
+        params![encrypting.to_string_lossy(), raw_key(key)],
+    )?;
+    connection.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
+    connection.execute_batch(&format!("PRAGMA encrypted.user_version = {version}"))?;
+    connection.execute("DETACH DATABASE encrypted", [])?;
+    drop(connection);
+    std::fs::rename(&encrypting, path)?;
+    Ok(())
+}
+
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens the database encrypted with `key`, encrypting one from
+    /// before Shingo did that first.
+    pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> {
+        crate::sqlcipher::link();
+        encrypt_plain(path, key)?;
         let connection = Connection::open(path)?;
+        connection.pragma_update(None, "key", raw_key(key))?;
+        if connection
+            .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+            .is_err()
+        {
+            return Err(StoreError::WrongKey);
+        }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         let store = Self {
@@ -564,6 +628,47 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_databases_are_encrypted_in_place() {
+        let dir = std::env::temp_dir()
+            .join(format!("shingo-encrypt-{}", hex::encode(rand::random::<[u8; 8]>())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shingo.db");
+        {
+            // A database from before, migrated all the way.
+            let plain = Connection::open(&path).unwrap();
+            plain.pragma_update(None, "journal_mode", "WAL").unwrap();
+            plain
+                .execute_batch(&format!(
+                    "CREATE TABLE items (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                     INSERT INTO items VALUES ('greeting', '\"hello there\"');
+                     PRAGMA user_version = {};",
+                    MIGRATIONS.len()
+                ))
+                .unwrap();
+        }
+        assert!(!is_encrypted(&path).unwrap());
+
+        let key = [5u8; 32];
+        let store = Store::open(&path, &key).unwrap();
+        assert_eq!(store.item::<String>("greeting").unwrap().as_deref(), Some("hello there"));
+        let provider: String = store
+            .connection()
+            .query_row("PRAGMA cipher_provider", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(provider, "shingo");
+        drop(store);
+
+        assert!(is_encrypted(&path).unwrap());
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let data = std::fs::read(file.unwrap().path()).unwrap();
+            assert!(!data.windows(11).any(|bytes| bytes == b"hello there"));
+        }
+        Store::open(&path, &key).unwrap();
+        assert!(matches!(Store::open(&path, &[6; 32]), Err(StoreError::WrongKey)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn items_round_trip() {

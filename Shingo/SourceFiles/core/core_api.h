@@ -20,6 +20,8 @@ ShingoCore *shingo_core_new(
 	size_t data_dir_len,
 	void (*wake)(void *context),
 	void *wake_context);
+// Why shingo_core_new returned null, as UTF-8.
+ShingoBuffer shingo_core_start_error();
 void shingo_core_free(ShingoCore *core);
 void shingo_core_send(ShingoCore *core, const uint8_t *data, size_t len);
 ShingoBuffer shingo_core_take_events(ShingoCore *core);

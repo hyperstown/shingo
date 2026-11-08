@@ -205,7 +205,15 @@ fn seed_calls(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
 
 fn open(data_dir: &Path) -> Result<Store, StoreError> {
     std::fs::create_dir_all(data_dir).expect("data directory");
-    let store = Store::open(&data_dir.join("shingo.db"))?;
+    let database = data_dir.join("shingo.db");
+    // Sample data keeps its key next to it, not in a keychain.
+    let key = crate::database_key::load_or_create(
+        data_dir,
+        crate::store::is_encrypted(&database)?,
+        false,
+    )
+    .map_err(|error| StoreError::Io(std::io::Error::other(error.to_string())))?;
+    let store = Store::open(&database, &key)?;
     crate::transfer::discard(&store)?;
     store.clear()?;
     Ok(store)
