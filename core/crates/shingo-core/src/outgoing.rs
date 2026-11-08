@@ -624,16 +624,18 @@ impl Outgoing {
             .await
     }
 
-    /// Tells `author` we read their messages sent at `timestamps`.
-    pub async fn send_read_receipt(
+    /// Tells `author` we read, or played, their messages sent at
+    /// `timestamps`.
+    pub async fn send_receipt(
         &self,
         chat: &AuthenticatedChatConnection,
         author: ServiceId,
         timestamps: Vec<u64>,
+        kind: proto::receipt_message::Type,
     ) -> Result<()> {
         let content = proto::Content {
             content: Some(proto::content::Content::ReceiptMessage(proto::ReceiptMessage {
-                r#type: Some(proto::receipt_message::Type::Read.into()),
+                r#type: Some(kind.into()),
                 timestamp: timestamps,
             })),
             ..Default::default()
@@ -653,6 +655,36 @@ impl Outgoing {
                 read: read
                     .iter()
                     .map(|(author, timestamp)| proto::sync_message::Read {
+                        sender_aci: Some(author.clone()),
+                        timestamp: Some(*timestamp),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
+    /// Tells our other devices which voice messages we played here.
+    pub async fn send_viewed_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        viewed: &[(String, u64)],
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                viewed: viewed
+                    .iter()
+                    .map(|(author, timestamp)| proto::sync_message::Viewed {
                         sender_aci: Some(author.clone()),
                         timestamp: Some(*timestamp),
                         ..Default::default()

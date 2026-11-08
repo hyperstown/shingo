@@ -137,6 +137,7 @@ infoMediaGridMinSize: 100px;
 infoMediaGridColumnsMin: 3;
 infoMediaGridPlaySize: 36px;
 infoMediaPlay: icon {{ "history_file_play", historyFileInIconFg }};
+infoMediaPause: icon {{ "history_file_pause", historyFileInIconFg }};
 infoMediaFileHeight: 64px;
 infoMediaFileIconSize: 44px;
 infoMediaFileIconPosition: point(16px, 10px);

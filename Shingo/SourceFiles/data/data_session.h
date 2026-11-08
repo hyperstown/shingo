@@ -8,6 +8,11 @@ namespace Core {
 class Service;
 } // namespace Core
 
+namespace Media {
+class AudioPlayer;
+class Prober;
+} // namespace Media
+
 namespace Data {
 
 // Every conversation and contact the core knows, newest activity first.
@@ -16,10 +21,13 @@ namespace Data {
 class Session final {
 public:
 	explicit Session(not_null<Core::Service*> service);
+	~Session();
 
 	[[nodiscard]] not_null<Core::Service*> service() const;
 	[[nodiscard]] Typing &typing();
 	[[nodiscard]] const Typing &typing() const;
+	[[nodiscard]] Media::AudioPlayer &audio();
+	[[nodiscard]] Media::Prober &prober();
 
 	[[nodiscard]] const std::vector<Conversation> &conversations() const;
 	[[nodiscard]] const Conversation *conversation(const QString &id) const;
@@ -69,6 +77,8 @@ private:
 	rpl::event_stream<Conversation> _conversationUpdated;
 	CallLinkNames _callLinkNames;
 	Typing _typing;
+	std::unique_ptr<Media::AudioPlayer> _audio;
+	std::unique_ptr<Media::Prober> _prober;
 	rpl::lifetime _lifetime;
 
 };

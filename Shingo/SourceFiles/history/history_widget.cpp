@@ -18,6 +18,7 @@
 #include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
 #include "media/media_files.h"
+#include "media/media_player.h"
 #include "media/media_prepare.h"
 #include "media/media_viewer.h"
 #include "window/window_chat_theme.h"
@@ -1152,6 +1153,7 @@ void Widget::startRecording(QPoint pressPosition) {
 		return;
 	}
 	_emojiPanel->hideAnimated();
+	_session->audio().pause();
 	auto bar = base::make_unique_q<VoiceRecordBar>(this, _composer, _send);
 	if (!bar->start(pressPosition)) {
 		Ui::Toast::Show(
@@ -1296,7 +1298,7 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 }
 
 void Widget::showMedia(const Data::Attachment &attachment) {
-	Ui::CreateChild<Media::Viewer>(window(), attachment);
+	Ui::CreateChild<Media::Viewer>(window(), _session, attachment);
 }
 
 void Widget::dragEnterEvent(QDragEnterEvent *e) {

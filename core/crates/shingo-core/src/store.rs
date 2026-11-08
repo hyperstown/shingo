@@ -305,6 +305,14 @@ const MIGRATIONS: &[&str] = &[
     // 27: who brought us into a group we first heard of from them, for
     // message requests.
     "ALTER TABLE groups ADD COLUMN added_by TEXT;",
+    // 28: an audio attachment's loudness, bar by bar, and length (seconds,
+    // a video's too), and a picture of a video's first frame; and voice
+    // messages we played. Ones from before count as played.
+    "ALTER TABLE attachments ADD COLUMN waveform BLOB;
+    ALTER TABLE attachments ADD COLUMN duration REAL;
+    ALTER TABLE attachments ADD COLUMN thumbnail TEXT;
+    ALTER TABLE messages ADD COLUMN viewed INTEGER NOT NULL DEFAULT 0;
+    UPDATE messages SET viewed = 1;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

@@ -4,6 +4,8 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "media/media_files.h"
+#include "media/media_player.h"
+#include "media/media_probe.h"
 #include "ui/blurhash.h"
 #include "ui/format.h"
 #include "ui/painter.h"
@@ -102,6 +104,14 @@ MediaWidget::MediaWidget(
 		return (removed.conversationId == _id);
 	}) | rpl::on_next(reload, lifetime());
 	reload();
+
+	_session->audio().updates(
+	) | rpl::filter([=] {
+		return (_kind == Data::MediaKind::Voice)
+			|| (_kind == Data::MediaKind::Files);
+	}) | rpl::on_next([=] {
+		update();
+	}, lifetime());
 }
 
 rpl::producer<Data::Attachment> MediaWidget::openRequests() const {
@@ -218,17 +228,22 @@ const QPixmap &MediaWidget::thumbnail(
 		const Data::Attachment &attachment,
 		int size) {
 	const auto ratio = style::DevicePixelRatio();
-	const auto ready = (attachment.state == Data::AttachmentState::Ready)
-		&& !attachment.path.isEmpty();
+	const auto ready = (attachment.state == Data::AttachmentState::Ready);
+	// A video shows a picture of its first frame, once we made one.
+	const auto source = !ready
+		? QString()
+		: attachment.video()
+		? attachment.thumbnail
+		: attachment.path;
 	auto &cached = _thumbnails[attachment.id];
 	if (!cached.pixmap.isNull()
-		&& cached.ready == ready
+		&& cached.source == source
 		&& cached.pixmap.width() == size * ratio) {
 		return cached.pixmap;
 	}
 	auto image = QImage();
-	if (ready && attachment.shownInline()) {
-		image = ReadSquare(attachment.path, size * ratio);
+	if (!source.isEmpty()) {
+		image = ReadSquare(source, size * ratio);
 	}
 	if (image.isNull() && !attachment.blurHash.isEmpty()) {
 		image = CropSquare(
@@ -246,7 +261,7 @@ const QPixmap &MediaWidget::thumbnail(
 	image.setDevicePixelRatio(ratio);
 	cached = Thumbnail{
 		.pixmap = QPixmap::fromImage(std::move(image)),
-		.ready = ready,
+		.source = source,
 	};
 	return cached.pixmap;
 }
@@ -256,9 +271,12 @@ void MediaWidget::paintCell(
 		const Data::MediaItem &item,
 		QRect rect) {
 	const auto &attachment = item.attachment;
+	if (Media::Prober::Wanted(attachment)) {
+		_session->prober().request(attachment);
+	}
 	p.drawPixmap(rect.topLeft(), thumbnail(attachment, rect.width()));
 	const auto ready = (attachment.state == Data::AttachmentState::Ready);
-	if (ready && attachment.shownInline()) {
+	if (ready && !attachment.video()) {
 		return;
 	}
 	const auto size = st::infoMediaGridPlaySize;
@@ -299,9 +317,13 @@ void MediaWidget::paintFile(
 		p.drawEllipse(circle);
 	}
 	const auto ready = (attachment.state == Data::AttachmentState::Ready);
+	const auto &audio = _session->audio().state();
+	const auto active = (audio.attachmentId == attachment.id);
 	const auto &icon = !ready
 		? st::infoMediaFileDownload
-		: (_kind == Data::MediaKind::Voice)
+		: (active && audio.playing)
+		? st::infoMediaPause
+		: attachment.audio()
 		? st::infoMediaPlay
 		: st::infoMediaFileDocument;
 	icon.paintInCenter(p, circle);
@@ -323,9 +345,15 @@ void MediaWidget::paintFile(
 		width(),
 		st::semiboldFont->elided(name, available));
 
-	const auto status = Ui::FormatSize(int64(attachment.size))
-		+ u" \u00B7 "_q
-		+ Ui::FormatDialogDate(item.sentAt);
+	const auto status = (active && audio.duration > 0)
+		? (Ui::FormatPlaybackTime(audio.position)
+			+ u" / "_q
+			+ Ui::FormatPlaybackTime(audio.duration))
+		: ((ready && attachment.duration > 0.)
+			? Ui::FormatPlaybackTime(crl::time(attachment.duration * 1000.))
+			: Ui::FormatSize(int64(attachment.size)))
+			+ u" \u00B7 "_q
+			+ Ui::FormatDialogDate(item.sentAt);
 	p.setFont(st::normalFont);
 	p.setPen(st::windowSubTextFg);
 	p.drawTextLeft(
@@ -335,12 +363,24 @@ void MediaWidget::paintFile(
 		st::normalFont->elided(status, available));
 }
 
-void MediaWidget::activate(const Data::Attachment &attachment) {
+void MediaWidget::activate(const Data::MediaItem &item) {
 	using State = Data::AttachmentState;
+	const auto &attachment = item.attachment;
 	switch (attachment.state) {
 	case State::Ready:
 		if (attachment.shownInline()) {
 			_openRequests.fire_copy(attachment);
+		} else if (attachment.audio() && !attachment.path.isEmpty()) {
+			auto &player = _session->audio();
+			const auto &state = player.state();
+			if (state.attachmentId == attachment.id && state.playing) {
+				player.pause();
+			} else {
+				// The core knows whether it was played already. Without
+				// the chat, the next voice message doesn't follow, like
+				// Signal-Desktop's media view.
+				player.play(Data::Message{ .id = item.messageId }, attachment);
+			}
 		} else if (!attachment.path.isEmpty()) {
 			Media::OpenFile(attachment.path, attachment.fileName);
 		}
@@ -381,7 +421,7 @@ void MediaWidget::mousePressEvent(QMouseEvent *e) {
 void MediaWidget::mouseReleaseEvent(QMouseEvent *e) {
 	const auto pressed = std::exchange(_pressed, -1);
 	if (pressed >= 0 && pressed == indexAt(e->pos())) {
-		activate(_items[pressed].attachment);
+		activate(_items[pressed]);
 	}
 }
 

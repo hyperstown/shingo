@@ -24,8 +24,10 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (a single character like `key:a` also types it); `m:x,y` clicks inside
   the open menu, `d:x,y`, `v:x,y` and `u:x,y` press, move and release a
   held mouse button; `w:x,y` clicks inside another window, such as a
-  chat or call window; `text:...` types into the focused field and
-  `wait` waits a step (link previews fetch from the real website).
+  chat or call window; `s:x,y,delta` turns the mouse wheel there (120
+  a notch, positive scrolls up); `text:...` types into the focused field
+  and `wait` waits a step (link previews fetch from the real website).
+  Qt's own warnings go to the journal unless `QT_FORCE_STDERR_LOGGING=1`.
   `SHINGO_FAKE_TYPING=chat:sender,chat:sender` (with
   `SHINGO_OFFLINE`) has them start typing a second after startup.
   `SHINGO_FAKE_MICROPHONE=1` records a tone instead
@@ -105,6 +107,18 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - Group messages fan out to each member as 1:1 messages (no sender keys
   yet); group state comes from the storage service host via
   `groups::fetch`, which needs zkgroup auth credentials.
+- Voice messages, audio and video play through Qt Multimedia's FFmpeg
+  backend from the decrypted file in memory: one app-wide
+  `Media::AudioPlayer` (`media/media_player.h`, on `Data::Session`) and
+  the viewer for video. What the sender's app didn't send (an audio
+  file's waveform and length, a video's length, size and first frame)
+  `Media::Prober` (`media/media_probe.h`) measures once and the core
+  keeps (`attachments.waveform`, `duration`, `thumbnail`).
+  `QAudioDecoder` stalls when asked to convert, so it decodes in the
+  file's own format. The seeded chat with Bob has voice messages, an
+  audio file and a short YUV4MPEG2 video, which FFmpeg plays without a
+  codec. A played voice message is `messages.viewed`, sent on as
+  Signal's viewed receipt and sync.
 - Attachments at a negative position aren't files of the message: -1
   is a link preview's picture, -2 a long text (`text/x-signal-plain`,
   `long_text.rs`), whose download becomes the body. What Shingo can't

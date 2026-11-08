@@ -27,10 +27,16 @@ Early. Implemented so far:
 - Contacts and groups from Signal's storage service, with the names from
   your phone's address book (read only, Shingo never changes it)
 - Profile names and avatars of the people you talk to
-- Photos, stickers and files: photos and stickers download as they
-  arrive, files when clicked; sending them from the attach button's menu
-  (Photo or video, Document, Music, like Telegram's), by pasting or by
-  dropping them on the chat; a photo viewer
+- Photos, videos, stickers and files: photos, stickers, videos and audio
+  up to 20 MB download as they arrive, the rest when clicked; sending
+  them from the attach button's menu (Photo or video, Document, Music,
+  like Telegram's), by pasting or by dropping them on the chat; a viewer
+  for photos and videos, which play there with a seek bar
+- Voice messages and audio files play in the chat, like Signal-Desktop's:
+  the waveform (click it to seek), the time left, 1×, 1.5×, 2× and 0.5×
+  speed, a dot on the ones you haven't played, and the next voice message
+  plays after one ends. Playing one tells its sender and your other
+  devices, as Signal does
 - Formatting and mentions: bold, italic, strikethrough, monospace and
   spoilers (click to reveal), @mentions that open the person's profile,
   and clickable links; your own messages take formatting through the
@@ -169,11 +175,10 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: playing video and voice messages (they open in another app),
-animated GIFs, photo albums laid out as a grid, mentioning people from the
-composer, thumbnails in the replies we send, edit history, group avatars when creating a group, managing groups, accepting
-group invites, sealed sender for outgoing messages, stories. The local database and attachments are not encrypted at
-rest yet.
+Not yet: animated GIFs (they play in the viewer), photo albums laid out
+as a grid, mentioning people from the composer, thumbnails in the replies
+we send, edit history, group avatars when creating a group, managing
+groups, accepting group invites, stories.
 
 ## Building
 

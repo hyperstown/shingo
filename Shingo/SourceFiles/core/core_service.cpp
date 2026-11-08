@@ -79,6 +79,9 @@ namespace {
 		.blurHash = map[u"blur_hash"_q].toString(),
 		.path = map[u"path"_q].toString(),
 		.state = ParseAttachmentState(map[u"state"_q].toString()),
+		.waveform = map[u"waveform"_q].toByteArray(),
+		.duration = map[u"duration"_q].toDouble(),
+		.thumbnail = map[u"thumbnail"_q].toString(),
 	};
 }
 
@@ -361,6 +364,7 @@ constexpr auto kTextStyles = std::array{
 		.call = ParseCall(map[u"call"_q]),
 		.linkPreview = ParseLinkPreview(map[u"link_preview"_q]),
 		.unsupported = map[u"unsupported"_q].toBool(),
+		.viewed = map[u"viewed"_q].toBool(),
 	};
 }
 
@@ -907,6 +911,36 @@ void Service::sendTyping(const QString &conversationId, bool started) {
 		{ u"type"_q, u"send_typing"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"started"_q, started },
+	});
+}
+
+void Service::setAttachmentMedia(
+		int64 attachmentId,
+		const Data::AttachmentMedia &media) {
+	auto map = QCborMap{
+		{ u"type"_q, u"set_attachment_media"_q },
+		{ u"attachment_id"_q, attachmentId },
+	};
+	if (!media.waveform.isEmpty()) {
+		map.insert(u"waveform"_q, media.waveform);
+	}
+	if (media.duration > 0.) {
+		map.insert(u"duration"_q, media.duration);
+	}
+	if (!media.thumbnail.isEmpty()) {
+		map.insert(u"thumbnail"_q, media.thumbnail);
+	}
+	if (!media.dimensions.isEmpty()) {
+		map.insert(u"width"_q, media.dimensions.width());
+		map.insert(u"height"_q, media.dimensions.height());
+	}
+	send(map);
+}
+
+void Service::markViewed(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"mark_viewed"_q },
+		{ u"message_id"_q, messageId },
 	});
 }
 

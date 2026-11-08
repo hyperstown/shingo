@@ -28,7 +28,6 @@ people, in stages:
 
 ## Expected in daily use
 
-- Playing voice messages and videos in the app (they open in another app).
 - Managing groups: adding and removing members, the name, avatar and
   description, admins, invite links and join requests, accepting invites,
   and leaving (a group's message request can be blocked or deleted, but
@@ -42,7 +41,8 @@ people, in stages:
   whose profile key we don't have get sealed messages too instead of
   unsealed ones.
 - Photo albums laid out as a grid, edit history, thumbnails in the
-  replies we send, animated GIFs, a group's avatar when creating it.
+  replies we send, animated GIFs playing in the chat (they play in the
+  viewer), a group's avatar when creating it.
 
 ## Not code
 

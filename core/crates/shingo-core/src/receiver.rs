@@ -191,6 +191,11 @@ fn attachment(pointer: &proto::AttachmentPointer, sticker: bool) -> NewAttachmen
         plaintext_hash: None,
         file: None,
         state,
+        waveform: pointer.audio_waveform.clone().filter(|waveform| !waveform.is_empty()),
+        duration: pointer
+            .audio_duration_seconds
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.)
+            .map(f64::from),
     }
 }
 
@@ -495,6 +500,7 @@ impl Receiver {
             }
             Some(Content::SyncMessage(sync)) if sender.service_id == self.aci.service_id_string() => {
                 let mut events = self.handle_read_sync(&sync.read)?;
+                events.extend(self.handle_viewed_sync(&sync.viewed)?);
                 match &sync.content {
                     Some(sync_message::Content::Sent(sent)) => {
                         events.extend(self.handle_sent_transcript(envelope, sender, sent)?);
@@ -1422,6 +1428,28 @@ impl Receiver {
         for conversation_id in conversations {
             if let Some(conversation) = self.store.conversation(&conversation_id)? {
                 events.push(Event::ConversationUpdated { conversation });
+            }
+        }
+        Ok(events)
+    }
+
+    /// Voice messages our other devices played; Signal-Desktop's
+    /// `onViewSync` (ts/messageModifiers/ViewSyncs.preload.ts).
+    fn handle_viewed_sync(&self, viewed: &[proto::sync_message::Viewed]) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        for viewed in viewed {
+            let Some(author) = parse_service_id(
+                viewed.sender_aci_binary.as_deref(),
+                viewed.sender_aci.as_deref(),
+            ) else {
+                continue;
+            };
+            if let Some(id) = self
+                .store
+                .mark_viewed_by(&author.service_id_string(), viewed.timestamp())?
+                && let Some(message) = self.store.message(id)?
+            {
+                events.push(Event::MessageUpdated { message });
             }
         }
         Ok(events)

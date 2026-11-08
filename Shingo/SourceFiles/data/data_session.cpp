@@ -3,6 +3,8 @@
 
 #include "core/core_service.h"
 #include "media/media_files.h"
+#include "media/media_player.h"
+#include "media/media_probe.h"
 #include "ui/userpic.h"
 
 namespace Data {
@@ -28,8 +30,24 @@ Session::Session(not_null<Core::Service*> service)
 	_service->loadConversations();
 }
 
+Session::~Session() = default;
+
 not_null<Core::Service*> Session::service() const {
 	return _service;
+}
+
+Media::AudioPlayer &Session::audio() {
+	if (!_audio) {
+		_audio = std::make_unique<Media::AudioPlayer>(_service);
+	}
+	return *_audio;
+}
+
+Media::Prober &Session::prober() {
+	if (!_prober) {
+		_prober = std::make_unique<Media::Prober>(_service);
+	}
+	return *_prober;
 }
 
 Typing &Session::typing() {

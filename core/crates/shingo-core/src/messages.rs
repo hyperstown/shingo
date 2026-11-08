@@ -1,7 +1,7 @@
 //! Conversations and messages as stored locally, and as shown to the UI.
 
 use rusqlite::{OptionalExtension as _, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::disappearing::start_expiry;
 use crate::groups::{GroupChange, GroupState, describe_change};
@@ -146,6 +146,8 @@ pub struct Message {
     pub link_preview: Option<LinkPreview>,
     /// Something Shingo can't show yet, like a poll; the body says what.
     pub unsupported: bool,
+    /// A voice message we played, here or on another device.
+    pub viewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -308,7 +310,10 @@ impl AttachmentKind {
     /// Small media is downloaded as it arrives; the rest on request.
     pub fn downloads_automatically(self, size: u64) -> bool {
         const LIMIT: u64 = 20 * 1024 * 1024;
-        matches!(self, Self::Image | Self::Gif | Self::Sticker | Self::Voice) && size <= LIMIT
+        matches!(
+            self,
+            Self::Image | Self::Gif | Self::Sticker | Self::Video | Self::Voice | Self::Audio
+        ) && size <= LIMIT
     }
 
     fn label(self, file_name: Option<&str>) -> String {
@@ -379,9 +384,30 @@ pub struct Attachment {
     pub width: u32,
     pub height: u32,
     pub blur_hash: Option<String>,
-    /// Absolute path of the decrypted file, once we have it.
+    /// Absolute path of our copy, once we have it.
     pub path: Option<String>,
     pub state: AttachmentState,
+    /// An audio attachment's loudness, a byte per bar.
+    #[serde(with = "serde_bytes")]
+    pub waveform: Option<Vec<u8>>,
+    /// An audio or video attachment's length in seconds.
+    pub duration: Option<f64>,
+    /// Absolute path of a picture of a video's first frame.
+    pub thumbnail: Option<String>,
+}
+
+/// What the UI found out playing an attachment.
+#[derive(Debug, Default, Deserialize)]
+pub struct AttachmentMedia {
+    #[serde(default, with = "serde_bytes")]
+    pub waveform: Option<Vec<u8>>,
+    /// In seconds.
+    pub duration: Option<f64>,
+    /// A video's first frame, as a JPEG.
+    #[serde(default, with = "serde_bytes")]
+    pub thumbnail: Option<Vec<u8>>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -401,6 +427,11 @@ pub struct NewAttachment {
     /// Our copy of the file, relative to the data directory.
     pub file: Option<String>,
     pub state: AttachmentState,
+    /// An audio attachment's loudness, a byte per bar, as the sender's app
+    /// measured it.
+    pub waveform: Option<Vec<u8>>,
+    /// An audio attachment's length in seconds.
+    pub duration: Option<f64>,
 }
 
 /// What we need to download an attachment.
@@ -560,8 +591,9 @@ pub(crate) fn insert_attachment_row(
     connection.execute(
         "INSERT INTO attachments
             (message_id, position, kind, content_type, file_name, size,
-             width, height, blur_hash, pointer, plaintext_hash, file, state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             width, height, blur_hash, pointer, plaintext_hash, file, state,
+             waveform, duration)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             message_id,
             position,
@@ -576,6 +608,8 @@ pub(crate) fn insert_attachment_row(
             attachment.plaintext_hash,
             attachment.file,
             attachment.state.column(),
+            attachment.waveform,
+            attachment.duration,
         ],
     )?;
     Ok(())
@@ -1141,6 +1175,7 @@ impl Store {
             call: None,
             link_preview: None,
             unsupported: false,
+            viewed: false,
         }))
     }
 
@@ -1449,7 +1484,8 @@ impl Store {
             return Ok(None);
         };
         let mut statement = connection.prepare(
-            "SELECT kind, content_type, file_name, size, width, height, blur_hash, pointer, file
+            "SELECT kind, content_type, file_name, size, width, height, blur_hash, pointer, file,
+                waveform, duration
              FROM attachments WHERE message_id = ?1 AND position >= 0 ORDER BY position",
         )?;
         let attachments = statement
@@ -1471,6 +1507,8 @@ impl Store {
                         AttachmentState::Pending
                     },
                     file,
+                    waveform: row.get(9)?,
+                    duration: row.get(10)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1509,6 +1547,11 @@ impl Store {
                 .get::<_, Option<String>>(first + 8)?
                 .map(|file| self.file_path(&file).to_string_lossy().into_owned()),
             state: AttachmentState::from_column(row.get(first + 9)?),
+            waveform: row.get(first + 10)?,
+            duration: row.get(first + 11)?,
+            thumbnail: row
+                .get::<_, Option<String>>(first + 12)?
+                .map(|file| self.file_path(&file).to_string_lossy().into_owned()),
         })
     }
 
@@ -1679,8 +1722,13 @@ impl Store {
         let files: Vec<String> = {
             let connection = self.connection();
             let mut statement = connection.prepare(
-                "SELECT a.file FROM attachments a JOIN messages m ON m.id = a.message_id
-                 WHERE m.conversation_id = ?1 AND m.sent_at <= ?2 AND a.file IS NOT NULL",
+                "SELECT f FROM (
+                    SELECT a.file AS f FROM attachments a JOIN messages m ON m.id = a.message_id
+                    WHERE m.conversation_id = ?1 AND m.sent_at <= ?2
+                    UNION ALL
+                    SELECT a.thumbnail FROM attachments a JOIN messages m ON m.id = a.message_id
+                    WHERE m.conversation_id = ?1 AND m.sent_at <= ?2)
+                 WHERE f IS NOT NULL",
             )?;
             statement
                 .query_map(params![conversation_id, until], |row| row.get(0))?
@@ -1714,7 +1762,9 @@ impl Store {
         let files: Vec<String> = {
             let connection = self.connection();
             let mut statement = connection.prepare(
-                "SELECT file FROM attachments WHERE message_id = ?1 AND file IS NOT NULL",
+                "SELECT file FROM attachments WHERE message_id = ?1 AND file IS NOT NULL
+                 UNION ALL
+                 SELECT thumbnail FROM attachments WHERE message_id = ?1 AND thumbnail IS NOT NULL",
             )?;
             statement
                 .query_map([message_id], |row| row.get(0))?
@@ -1816,6 +1866,79 @@ impl Store {
             params![id, pointer, AttachmentState::Ready.column()],
         )?;
         Ok(())
+    }
+
+    /// Keeps what the UI found out playing an attachment: an audio file's
+    /// loudness and length, a video's length, first frame and size; what
+    /// we knew already stays. Returns the attachment's message.
+    pub fn set_attachment_media(&self, id: i64, media: &AttachmentMedia) -> Result<Option<i64>> {
+        let found: Option<(i64, Option<String>)> = self
+            .connection()
+            .query_row(
+                "SELECT message_id, thumbnail FROM attachments WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((message_id, previous)) = found else {
+            return Ok(None);
+        };
+        let thumbnail = match (&media.thumbnail, &previous) {
+            (Some(image), None) => {
+                let name = format!("{}.jpg", hex::encode(rand::random::<[u8; 16]>()));
+                Some(self.write_file(crate::store::ATTACHMENTS_DIR, &name, image)?)
+            }
+            _ => None,
+        };
+        self.connection().execute(
+            "UPDATE attachments SET
+                waveform = COALESCE(waveform, ?2),
+                duration = COALESCE(duration, ?3),
+                thumbnail = COALESCE(thumbnail, ?4),
+                width = CASE WHEN (width = 0 OR height = 0) AND ?5 > 0 AND ?6 > 0
+                    THEN ?5 ELSE width END,
+                height = CASE WHEN (width = 0 OR height = 0) AND ?5 > 0 AND ?6 > 0
+                    THEN ?6 ELSE height END
+             WHERE id = ?1",
+            params![
+                id,
+                media.waveform.as_deref().filter(|waveform| !waveform.is_empty()),
+                media.duration.filter(|seconds| seconds.is_finite() && *seconds > 0.),
+                thumbnail,
+                media.width,
+                media.height,
+            ],
+        )?;
+        Ok(Some(message_id))
+    }
+
+    /// Marks a voice message played. Returns it unless it was already.
+    pub fn mark_viewed(&self, id: i64) -> Result<Option<StoredMessage>> {
+        let changed = self
+            .connection()
+            .execute("UPDATE messages SET viewed = 1 WHERE id = ?1 AND viewed = 0", [id])?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.stored_message(id)
+    }
+
+    /// Marks the message `author` sent at `sent_at` played, as our other
+    /// device did. Returns it unless it was already.
+    pub fn mark_viewed_by(&self, author: &str, sent_at: u64) -> Result<Option<i64>> {
+        let id: Option<i64> = self
+            .connection()
+            .query_row(
+                "SELECT id FROM messages WHERE author = ?1 AND sent_at = ?2 AND viewed = 0",
+                params![author, sent_at as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = id {
+            self.connection()
+                .execute("UPDATE messages SET viewed = 1 WHERE id = ?1", [id])?;
+        }
+        Ok(id)
     }
 
     /// Work doesn't survive a restart: downloads start over, uploads and
@@ -1983,7 +2106,8 @@ fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
 
 /// The columns `Store::attachment_from_row` reads, from `attachments a`.
 pub(crate) const ATTACHMENT_COLUMNS: &str =
-    "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file, a.state";
+    "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file, a.state,
+     a.waveform, a.duration, a.thumbnail";
 
 /// How many chats can be pinned, Signal-Desktop's
 /// `getPinnedConversationLimit` without a remote value.
@@ -2055,7 +2179,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
         quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges,
-        unsupported
+        unsupported, viewed
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -2099,6 +2223,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             call,
             link_preview: None,
             unsupported: row.get(19)?,
+            viewed: row.get(20)?,
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {
@@ -2347,6 +2472,8 @@ mod tests {
             plaintext_hash: None,
             file: None,
             state: AttachmentState::Queued,
+            waveform: None,
+            duration: None,
         };
         let document = NewAttachment {
             kind: AttachmentKind::classify("application/pdf", 0),
@@ -2360,6 +2487,8 @@ mod tests {
             plaintext_hash: None,
             file: None,
             state: AttachmentState::Pending,
+            waveform: None,
+            duration: None,
         };
         let mut message = message("them", 100, "");
         let attachments = [photo, document];
@@ -2382,6 +2511,78 @@ mod tests {
 
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
+    }
+
+    #[test]
+    fn played_voice_messages_and_found_media_are_kept() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let attachment = |kind, content_type: &str| NewAttachment {
+            kind,
+            content_type: content_type.into(),
+            file_name: None,
+            size: 1000,
+            width: 0,
+            height: 0,
+            blur_hash: None,
+            pointer: Some(vec![1]),
+            plaintext_hash: None,
+            file: Some("attachments/file".into()),
+            state: AttachmentState::Ready,
+            waveform: Some(vec![0, 128, 255]),
+            duration: Some(2.5),
+        };
+        let mut voice = message("them", 100, "");
+        let voices = [attachment(AttachmentKind::Voice, "audio/mpeg")];
+        voice.attachments = &voices;
+        let voice = store.insert_message(&voice).unwrap().unwrap();
+        assert!(!voice.viewed);
+        assert_eq!(voice.attachments[0].waveform.as_deref(), Some(&[0, 128, 255][..]));
+        assert_eq!(voice.attachments[0].duration, Some(2.5));
+
+        // Played once; our other device telling us again changes nothing.
+        let played = store.mark_viewed(voice.id).unwrap().unwrap();
+        assert_eq!((played.author.as_str(), played.sent_at), ("them", 100));
+        assert!(store.mark_viewed(voice.id).unwrap().is_none());
+        assert_eq!(store.mark_viewed_by("them", 100).unwrap(), None);
+        assert!(store.message(voice.id).unwrap().unwrap().viewed);
+
+        let mut video = message("them", 200, "");
+        let videos = [NewAttachment {
+            waveform: None,
+            duration: None,
+            ..attachment(AttachmentKind::Video, "video/mp4")
+        }];
+        video.attachments = &videos;
+        let video = store.insert_message(&video).unwrap().unwrap();
+        assert_eq!(store.mark_viewed_by("them", 200).unwrap(), Some(video.id));
+        let id = video.attachments[0].id;
+        let media = AttachmentMedia {
+            duration: Some(3.),
+            thumbnail: Some(b"jpeg".to_vec()),
+            width: Some(320),
+            height: Some(180),
+            ..Default::default()
+        };
+        assert_eq!(store.set_attachment_media(id, &media).unwrap(), Some(video.id));
+        let found = &store.message(video.id).unwrap().unwrap().attachments[0];
+        assert_eq!((found.width, found.height, found.duration), (320, 180, Some(3.)));
+        let thumbnail = found.thumbnail.clone().unwrap();
+        assert_eq!(std::fs::read(&thumbnail).map(|data| data.len() > 4).ok(), Some(true));
+
+        // What we knew stays: the first frame isn't made twice.
+        let again = AttachmentMedia {
+            duration: Some(9.),
+            thumbnail: Some(b"other".to_vec()),
+            ..Default::default()
+        };
+        store.set_attachment_media(id, &again).unwrap();
+        let found = &store.message(video.id).unwrap().unwrap().attachments[0];
+        assert_eq!((found.duration, found.thumbnail.as_ref()), (Some(3.), Some(&thumbnail)));
+
+        // And goes with the message.
+        store.delete_message(video.id).unwrap();
+        assert!(!std::path::Path::new(&thumbnail).exists());
     }
 
     #[test]
@@ -2627,6 +2828,8 @@ mod tests {
             plaintext_hash: None,
             file: Some("attachments/photo.jpg".into()),
             state: AttachmentState::Ready,
+            waveform: None,
+            duration: None,
         };
         let mut original = message("them", 100, "look at this");
         let attachments = [photo];

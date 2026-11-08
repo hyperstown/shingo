@@ -23,5 +23,8 @@ namespace Ui {
 [[nodiscard]] QString FormatDurationShort(int seconds);
 // "35 sec", "2 min 31 sec", "1 h 5 min", like Telegram's call messages.
 [[nodiscard]] QString FormatCallDuration(int seconds);
+// "0:05", "12:34", "1:02:03", like Signal-Desktop's
+// durationToPlaybackText.
+[[nodiscard]] QString FormatPlaybackTime(crl::time duration);
 
 } // namespace Ui

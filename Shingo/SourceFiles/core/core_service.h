@@ -184,6 +184,12 @@ public:
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
 	void sendTyping(const QString &conversationId, bool started);
+	// What playing an attachment found out, for the core to keep.
+	void setAttachmentMedia(
+		int64 attachmentId,
+		const Data::AttachmentMedia &media);
+	// We played a voice message.
+	void markViewed(int64 messageId);
 	// In every chat, or only in `conversationId`.
 	void searchMessages(
 		const QString &query,

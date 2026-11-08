@@ -25,6 +25,7 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtWidgets/QAbstractScrollArea>
 #include <QtWidgets/QMessageBox>
 #include <qpa/qplatformscreen.h>
 
@@ -38,8 +39,9 @@ constexpr auto kScreenshotDelay = crl::time(1500);
 // menu there, "menu:Text" picks that item of the open menu, "m:x,y" clicks
 // there in the open menu, "key:Up" presses a key in the focused widget.
 // "d:x,y" presses the mouse there and holds it, "v:x,y" moves it while
-// held and "u:x,y" releases it. "text:..." types the text in the focused
-// widget, "wait" just waits a step.
+// held and "u:x,y" releases it. "s:x,y,delta" turns the mouse wheel
+// there, up for a positive delta (120 is one notch). "text:..." types the
+// text in the focused widget, "wait" just waits a step.
 // Menus take clicks only once the mouse moved over them a few times.
 void Click(not_null<QWidget*> window, QPoint point, int moves = 1) {
 	const auto target = window->childAt(point);
@@ -209,6 +211,33 @@ void Step(not_null<QWidget*> window, const QString &step) {
 			QCoreApplication::sendEvent(target, &event);
 		}
 	} else if (step == u"wait"_q) {
+	} else if (step.startsWith(u"s:"_q)) {
+		const auto values = step.mid(2).split(',');
+		if (values.size() != 3) {
+			return;
+		}
+		const auto point = QPoint(values[0].toInt(), values[1].toInt());
+		// Sent wheel events don't go up to the parents: the scroll
+		// area under the mouse gets it.
+		auto target = window->childAt(point);
+		while (target && !qobject_cast<QAbstractScrollArea*>(target)) {
+			target = target->parentWidget();
+		}
+		if (!target) {
+			return;
+		}
+		target = static_cast<QAbstractScrollArea*>(target)->viewport();
+		const auto delta = QPoint(0, values[2].toInt());
+		auto event = QWheelEvent(
+			target->mapFrom(window, point),
+			window->mapToGlobal(point),
+			QPoint(),
+			delta,
+			Qt::NoButton,
+			Qt::NoModifier,
+			Qt::NoScrollPhase,
+			false);
+		QCoreApplication::sendEvent(target, &event);
 	} else if (step.startsWith(u"d:"_q)
 		|| step.startsWith(u"v:"_q)
 		|| step.startsWith(u"u:"_q)) {

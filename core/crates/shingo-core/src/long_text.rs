@@ -63,6 +63,8 @@ pub fn attachment(size: usize) -> NewAttachment {
         plaintext_hash: None,
         file: None,
         state: AttachmentState::Uploading,
+        waveform: None,
+        duration: None,
     }
 }
 

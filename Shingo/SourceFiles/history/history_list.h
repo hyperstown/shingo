@@ -46,7 +46,7 @@ public:
 	// so the scroll can keep the visible messages in place.
 	[[nodiscard]] rpl::producer<int> heightAddedAbove() const;
 
-	// A downloaded photo or sticker the user clicked.
+	// A downloaded photo, video or sticker the user clicked.
 	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> editRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> deleteRequests() const;
@@ -213,6 +213,34 @@ private:
 		Painter &p,
 		const Element &element,
 		const Media &media) const;
+	// A video's play button and length over its picture.
+	void paintVideoInfo(
+		QPainter &p,
+		const Element &element,
+		const Media &media) const;
+
+	// Where the parts of a voice message or audio file are, in the list.
+	struct AudioParts {
+		QRect circle;
+		// The waveform, or an audio file's seek bar while it plays.
+		QRect bar;
+		// The playback rate, while a voice message plays.
+		QRect rate;
+	};
+	[[nodiscard]] AudioParts audioParts(
+		const Element &element,
+		const Media &media) const;
+	// Its length, what's left of it while it plays, or its size.
+	[[nodiscard]] QString audioStatus(
+		const Element &element,
+		const Media &media) const;
+	void paintAudio(
+		Painter &p,
+		const Element &element,
+		const Media &media) const;
+	void clickAudio(const Element &element, const Media &media, QPoint point);
+	void repaintAudio();
+	void playNextVoice(int64 messageId);
 	void paintProgress(
 		QPainter &p,
 		QRect circle,
@@ -278,6 +306,8 @@ private:
 	base::flat_map<int64, int> _textLimits;
 	int64 _highlighted = 0;
 	Ui::Animations::Simple _highlight;
+	// What the audio player played when the list last looked.
+	int64 _audioAttachmentId = 0;
 	Ui::Animations::Basic _loadingAnimation;
 
 	Hit _over;

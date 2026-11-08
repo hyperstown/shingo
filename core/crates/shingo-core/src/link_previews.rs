@@ -391,6 +391,8 @@ impl Store {
                             AttachmentState::Pending
                         },
                         file,
+                        waveform: None,
+                        duration: None,
                     })
                 },
             )
@@ -1244,6 +1246,8 @@ mod tests {
             plaintext_hash: None,
             file: None,
             state: AttachmentState::Queued,
+            waveform: None,
+            duration: None,
         };
         let preview = NewLinkPreview {
             url: "https://signal.org/blog/".to_owned(),

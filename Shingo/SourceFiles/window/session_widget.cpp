@@ -12,6 +12,7 @@
 #include "data/data_session.h"
 #include "dialogs/dialogs_widget.h"
 #include "history/history_widget.h"
+#include "media/media_player.h"
 #include "core/settings.h"
 #include "window/window_chat.h"
 #include "window/window_chat_columns.h"
@@ -157,6 +158,13 @@ SessionWidget::SessionWidget(
 	) | rpl::on_next([=] {
 		refreshCallBar();
 		refreshGroupCallBar();
+	}, lifetime());
+	// A call stops what plays.
+	rpl::merge(
+		_calls->currentValue() | rpl::map(rpl::mappers::_1 != nullptr),
+		_calls->currentGroupValue() | rpl::map(rpl::mappers::_1 != nullptr)
+	) | rpl::filter(rpl::mappers::_1) | rpl::on_next([=] {
+		_session->audio().pause();
 	}, lifetime());
 	_calls->peekUpdates(
 	) | rpl::filter([=](const QString &id) {

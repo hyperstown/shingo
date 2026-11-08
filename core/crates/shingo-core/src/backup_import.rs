@@ -206,6 +206,11 @@ fn attachment(pointer: &backups::FilePointer, flags: u32, sticker: bool) -> NewA
         Some(_) => AttachmentState::Pending,
     };
     let (width, height) = (pointer.width, pointer.height);
+    let waveform = pointer.audio_waveform.clone().filter(|waveform| !waveform.is_empty());
+    let duration = pointer
+        .audio_duration_seconds
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.)
+        .map(f64::from);
     let (pointer, plaintext_hash) = transit.unzip();
     NewAttachment {
         kind,
@@ -219,6 +224,8 @@ fn attachment(pointer: &backups::FilePointer, flags: u32, sticker: bool) -> NewA
         plaintext_hash: plaintext_hash.flatten(),
         file: None,
         state,
+        waveform,
+        duration,
     }
 }
 

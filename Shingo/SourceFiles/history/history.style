@@ -121,6 +121,25 @@ msgDateImgPadding: point(8px, 2px);
 
 historyFileDocument: icon {{ "history_file_document", historyFileInIconFg }};
 historyFilePlay: icon {{ "history_file_play", historyFileInIconFg }};
+historyFilePause: icon {{ "history_file_pause", historyFileInIconFg }};
+
+// A voice message's bars, like Signal-Desktop's MessageAudio.
+msgWaveformTop: 10px;
+msgWaveformBar: 2px;
+msgWaveformSkip: 2px;
+msgWaveformMin: 2px;
+msgWaveformMax: 20px;
+msgWaveformMaxWidth: 190px;
+msgVoiceUnplayedSize: 6px;
+msgVoiceUnplayedSkip: 5px;
+msgVoiceRateFont: font(11px semibold);
+msgVoiceRatePadding: margins(5px, 1px, 5px, 1px);
+msgVoiceRateSkip: 8px;
+// An audio file's seek bar while it plays.
+msgAudioSeekHeight: 3px;
+msgAudioSeekSkip: 10px;
+// The play button over a video.
+msgVideoPlaySize: 48px;
 historyFileDownload: icon {{ "history_file_download", historyFileInIconFg }};
 historyFileCancel: icon {{ "history_file_cancel", historyFileInIconFg }};
 

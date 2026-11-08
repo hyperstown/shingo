@@ -6,36 +6,77 @@
 #include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 
+class QAudioOutput;
+class QBuffer;
+class QMediaPlayer;
+class QVideoSink;
+
+namespace Data {
+class Session;
+} // namespace Data
+
 namespace Ui {
 class IconButton;
 } // namespace Ui
 
 namespace Media {
 
-// A photo shown over the whole window. Closes on Escape or a click, and
-// deletes itself when closed.
+// A photo or video shown over the whole window. Closes on Escape or a
+// click beside it, and deletes itself when closed. A video plays with
+// controls under it; a GIF loops without them.
 class Viewer final : public Ui::RpWidget, public base::has_weak_ptr {
 public:
-	Viewer(QWidget *parent, const Data::Attachment &attachment);
+	Viewer(
+		QWidget *parent,
+		not_null<Data::Session*> session,
+		const Data::Attachment &attachment);
+	~Viewer();
 
 	void close();
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
 
 private:
 	void load();
+	void play(QByteArray data);
 	void save();
 	void updateGeometry();
+	void updatePlayIcon();
+	void togglePlayback();
+	void seekBy(crl::time delta);
+	void seekTo(int x);
+	void toggleMute();
+	void paintControls(QPainter &p);
+	[[nodiscard]] bool controlled() const;
+	[[nodiscard]] QRect contentRect() const;
+	[[nodiscard]] QRect controlsRect() const;
+	[[nodiscard]] QRect seekRect() const;
 
+	const not_null<Data::Session*> _session;
 	const Data::Attachment _attachment;
+	// The photo, or the video's frame as it plays.
 	QImage _image;
+	// The player goes first, before what it plays from and to.
+	std::unique_ptr<QBuffer> _buffer;
+	std::unique_ptr<QAudioOutput> _output;
+	std::unique_ptr<QVideoSink> _sink;
+	std::unique_ptr<QMediaPlayer> _player;
+	crl::time _position = 0;
+	crl::time _duration = 0;
+	bool _playing = false;
+	bool _ended = false;
+	bool _seeking = false;
 	Ui::Animations::Simple _shown;
 	bool _closing = false;
 	not_null<Ui::IconButton*> _save;
 	not_null<Ui::IconButton*> _close;
+	Ui::IconButton *_play = nullptr;
+	Ui::IconButton *_mute = nullptr;
 
 };
 

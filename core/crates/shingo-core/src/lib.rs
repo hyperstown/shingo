@@ -63,6 +63,7 @@ use crate::link_previews::{NewLinkPreview, SignalLink};
 use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
 use crate::net::Network;
 use crate::outgoing::{Destination, Outbound, Outgoing, SendError, Thread};
+use crate::proto::receipt_message::Type as ReceiptType;
 use crate::protocol_store::ProtocolStore;
 use crate::receiver::Receiver;
 use crate::store::{IdentityKind, Store};
@@ -314,6 +315,17 @@ pub enum Command {
         conversation_id: String,
         started: bool,
     },
+    /// What the UI found out playing an attachment, kept so that it needn't
+    /// again.
+    SetAttachmentMedia {
+        attachment_id: i64,
+        #[serde(flatten)]
+        media: messages::AttachmentMedia,
+    },
+    /// We played a voice message.
+    MarkViewed {
+        message_id: i64,
+    },
     /// Answered with `SearchResults`. Searches every chat, or only
     /// `conversation_id`.
     SearchMessages {
@@ -381,8 +393,6 @@ pub enum Command {
 struct Upload {
     attachment: NewAttachment,
     data: Option<Vec<u8>>,
-    /// A voice message's loudness, bar by bar.
-    waveform: Option<Vec<u8>>,
 }
 
 /// A file the user picked, described by the UI, which can look inside
@@ -1557,11 +1567,12 @@ impl Shared {
             plaintext_hash: None,
             file: Some(stored),
             state: AttachmentState::Uploading,
+            waveform: None,
+            duration: None,
         };
         Ok(Upload {
             attachment,
             data: Some(data),
-            waveform: None,
         })
     }
 
@@ -1576,7 +1587,6 @@ impl Shared {
                     ..source
                 },
                 data: None,
-                waveform: None,
             });
         };
         let data = self.store.read_file(file).map_err(|error| error.to_string())?;
@@ -1598,7 +1608,6 @@ impl Shared {
                 ..source
             },
             data: Some(data),
-            waveform: None,
         })
     }
 
@@ -1658,7 +1667,12 @@ impl Shared {
                 AttachmentKind::Gif => Some(8),
                 _ => None,
             },
-            audio_waveform: upload.waveform,
+            // Signal-Desktop's uploadAttachment: only audio has these.
+            audio_waveform: attachment.waveform.clone(),
+            audio_duration_seconds: attachment
+                .duration
+                .filter(|_| attachment.content_type.starts_with("audio/"))
+                .map(|seconds| seconds as f32),
             width: Some(attachment.width).filter(|width| *width > 0),
             height: Some(attachment.height).filter(|height| *height > 0),
             upload_timestamp: Some(now_millis()),
@@ -1748,9 +1762,10 @@ impl Shared {
                 plaintext_hash: None,
                 file: Some(stored),
                 state: AttachmentState::Uploading,
+                waveform: Some(note.waveform),
+                duration: Some(note.duration),
             },
             data: Some(note.mp3),
-            waveform: Some(note.waveform),
         };
         self.send_message(conversation_id, String::new(), Vec::new(), vec![upload], quote, None)
             .await;
@@ -1821,7 +1836,6 @@ impl Shared {
         let upload = Upload {
             attachment: long_text::attachment(body.len()),
             data: Some(body.as_bytes().to_vec()),
-            waveform: None,
         };
         let pointer = self.upload(chat, upload).await?;
         Ok((long_text::trim(body), Some(pointer)))
@@ -2022,9 +2036,59 @@ impl Shared {
             let Some(author) = ServiceId::parse_from_service_id_string(&author) else {
                 continue;
             };
-            if let Err(error) = outgoing.send_read_receipt(&chat, author, timestamps).await {
+            if let Err(error) = outgoing
+                .send_receipt(&chat, author, timestamps, ReceiptType::Read)
+                .await
+            {
                 log::warn!("failed to send a read receipt: {error}");
             }
+        }
+    }
+
+    /// We played a voice message: tells its author (if our account sends
+    /// read receipts) and our other devices. Mirrors Signal-Desktop's
+    /// `markViewed` (ts/state/ducks/conversations.preload.ts).
+    async fn mark_viewed(self: Arc<Self>, message_id: i64) {
+        let message = match self.store.mark_viewed(message_id) {
+            Ok(Some(message)) => message,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        self.push_message(message_id);
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        // Ours are synced with our own ACI as their author.
+        let viewed = [(message.author.clone(), message.sent_at)];
+        if let Err(error) = outgoing.send_viewed_sync(&chat, &viewed).await {
+            log::warn!("failed to sync a played voice message to our devices: {error}");
+        }
+        if message.outgoing {
+            return;
+        }
+        let enabled = self
+            .account()
+            .is_some_and(|account| account::read_receipts(&self.store, &account))
+            && self
+                .store
+                .is_accepted(&message.conversation_id)
+                .unwrap_or_default();
+        let Some(author) = ServiceId::parse_from_service_id_string(&message.author) else {
+            return;
+        };
+        if enabled
+            && let Err(error) = outgoing
+                .send_receipt(&chat, author, vec![message.sent_at], ReceiptType::Viewed)
+                .await
+        {
+            log::warn!("failed to send a viewed receipt: {error}");
         }
     }
 
@@ -4101,6 +4165,23 @@ impl Core {
             } => {
                 self.runtime
                     .spawn(self.shared.clone().send_typing(conversation_id, started));
+            }
+            Command::SetAttachmentMedia {
+                attachment_id,
+                media,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    match shared.store.set_attachment_media(attachment_id, &media) {
+                        Ok(Some(message_id)) => shared.push_message(message_id),
+                        Ok(None) => {}
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
+            }
+            Command::MarkViewed { message_id } => {
+                self.runtime
+                    .spawn(self.shared.clone().mark_viewed(message_id));
             }
             Command::SearchMessages {
                 query,

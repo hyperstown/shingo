@@ -21,3 +21,37 @@ mediaviewSave: IconButton(mediaviewButton) {
 	iconOver: icon {{ "history_file_download", mediaviewControlFg }};
 }
 mediaviewPadding: margins(24px, 64px, 24px, 24px);
+
+// A video's controls, under it.
+mediaviewControlsSize: size(480px, 56px);
+mediaviewControlsBottom: 20px;
+mediaviewControlsRadius: 9px;
+mediaviewControlsPadding: margins(8px, 0px, 8px, 0px);
+mediaviewControlsSkip: 10px;
+mediaviewTimeFont: font(12px);
+mediaviewSeekHeight: 3px;
+mediaviewSeekKnob: 12px;
+mediaviewPlayButton: IconButton {
+	width: 40px;
+	height: 40px;
+	icon: icon {{ "player/player_play_big", mediaviewPlaybackIconFg }};
+	iconOver: icon {{ "player/player_play_big", mediaviewPlaybackIconFgOver }};
+	iconPosition: point(8px, 8px);
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 40px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: mediaviewPlaybackIconRipple;
+	}
+}
+mediaviewPauseIcon: icon {{ "player/player_pause_big", mediaviewPlaybackIconFg }};
+mediaviewPauseIconOver: icon {{ "player/player_pause_big", mediaviewPlaybackIconFgOver }};
+mediaviewVolumeButton: IconButton(mediaviewPlayButton) {
+	width: 32px;
+	height: 32px;
+	icon: icon {{ "player/player_volume_on", mediaviewPlaybackIconFg }};
+	iconOver: icon {{ "player/player_volume_on", mediaviewPlaybackIconFgOver }};
+	iconPosition: point(4px, 4px);
+	rippleAreaSize: 32px;
+}
+mediaviewVolumeOffIcon: icon {{ "player/player_volume_off", mediaviewPlaybackIconFg }};
+mediaviewVolumeOffIconOver: icon {{ "player/player_volume_off", mediaviewPlaybackIconFgOver }};

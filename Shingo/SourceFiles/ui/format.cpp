@@ -120,4 +120,16 @@ QString FormatCallDuration(int seconds) {
 	return u"%1 sec"_q.arg(seconds);
 }
 
+QString FormatPlaybackTime(crl::time duration) {
+	const auto seconds = int(std::max(duration, crl::time(0)) / 1000);
+	const auto two = [](int value) {
+		return u"%1"_q.arg(value, 2, 10, QChar('0'));
+	};
+	return (seconds >= 3600)
+		? u"%1:%2:%3"_q.arg(seconds / 3600)
+			.arg(two((seconds / 60) % 60))
+			.arg(two(seconds % 60))
+		: u"%1:%2"_q.arg(seconds / 60).arg(two(seconds % 60));
+}
+
 } // namespace Ui

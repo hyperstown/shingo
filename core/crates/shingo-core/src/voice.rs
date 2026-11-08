@@ -32,6 +32,8 @@ pub struct VoiceNote {
     pub mp3: Vec<u8>,
     /// One byte per bar, 0 for silence and 255 for the loudest.
     pub waveform: Vec<u8>,
+    /// In seconds.
+    pub duration: f64,
 }
 
 /// Encodes 16-bit mono samples.
@@ -47,6 +49,7 @@ pub fn encode(samples: &[i16], sample_rate: u32) -> Result<VoiceNote, VoiceError
     Ok(VoiceNote {
         mp3,
         waveform: waveform.collect(),
+        duration: samples.len() as f64 / f64::from(sample_rate),
     })
 }
 

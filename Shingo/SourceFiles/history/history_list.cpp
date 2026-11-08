@@ -7,6 +7,8 @@
 #include "history/history_reactions.h"
 #include "history/history_seen_action.h"
 #include "media/media_files.h"
+#include "media/media_player.h"
+#include "media/media_probe.h"
 #include "ui/blurhash.h"
 #include "ui/emoji_config.h"
 #include "ui/format.h"
@@ -239,6 +241,11 @@ void PaintQuoteBox(QPainter &p, QRect rect, QColor color) {
 	}
 }
 
+// "1.5×", for a voice message's playback rate.
+[[nodiscard]] QString RateText(float64 rate) {
+	return QString::number(rate) + QChar(0x00D7);
+}
+
 [[nodiscard]] QPainterPath BubblePath(
 		QRectF rect,
 		double topLeft,
@@ -365,6 +372,19 @@ ListWidget::ListWidget(
 		return (removed.conversationId == _conversationId);
 	}) | rpl::on_next([=](const Data::MessageRemoved &removed) {
 		removeMessage(removed.messageId);
+	}, lifetime());
+
+	const auto audio = &_session->audio();
+	audio->updates(
+	) | rpl::on_next([=] {
+		repaintAudio();
+	}, lifetime());
+
+	audio->finished(
+	) | rpl::filter([=](const ::Media::AudioPlayer::State &state) {
+		return (state.conversationId == _conversationId);
+	}) | rpl::on_next([=](const ::Media::AudioPlayer::State &state) {
+		playNextVoice(state.messageId);
 	}, lifetime());
 
 	// Names of group members arrive as their profiles are fetched.
@@ -1058,14 +1078,17 @@ void ListWidget::loadOlder() {
 
 void ListWidget::requestImage(const Data::Attachment &attachment) {
 	const auto id = attachment.id;
+	// A video shows a picture of its first frame, once we made one.
+	const auto path = attachment.video()
+		? attachment.thumbnail
+		: attachment.path;
 	if (attachment.state != Data::AttachmentState::Ready
-		|| attachment.path.isEmpty()
+		|| path.isEmpty()
 		|| _images.contains(id)
 		|| _decoding.contains(id)) {
 		return;
 	}
 	_decoding.emplace(id);
-	const auto path = attachment.path;
 	const auto limit = st::maxMediaSize * style::DevicePixelRatio();
 	crl::async([=, weak = base::make_weak(this)] {
 		auto data = ::Media::ReadFile(path);
@@ -1325,7 +1348,14 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 			jumpTo(quote->messageId);
 		}
 	} else if (const auto found = media(pressed)) {
-		activate(found->data);
+		const auto &element = _elements[pressed.element];
+		if (found->data.audio()
+			&& found->data.state == Data::AttachmentState::Ready
+			&& !found->data.path.isEmpty()) {
+			clickAudio(element, *found, e->pos());
+		} else {
+			activate(found->data);
+		}
 	}
 }
 
@@ -1458,6 +1488,9 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			for (const auto &media : i->media) {
 				if (media.data.shownInline()) {
 					requestImage(media.data);
+				}
+				if (::Media::Prober::Wanted(media.data)) {
+					_session->prober().request(media.data);
 				}
 			}
 			if (i->data.quote && !i->data.quote->thumbnail.isEmpty()) {
@@ -2144,6 +2177,56 @@ void ListWidget::paintVisual(
 		p.drawEllipse(circle);
 		paintProgress(p, circle, media.data, st::historyFileThumbIconFg->c);
 	}
+	if (media.data.video()) {
+		paintVideoInfo(p, element, media);
+	}
+}
+
+void ListWidget::paintVideoInfo(
+		QPainter &p,
+		const Element &element,
+		const Media &media) const {
+	const auto rect = media.rect.translated(element.bubble.topLeft());
+	const auto ready = (media.data.state == Data::AttachmentState::Ready);
+	if (ready) {
+		const auto size = st::msgVideoPlaySize;
+		const auto circle = QRect(
+			rect.x() + (rect.width() - size) / 2,
+			rect.y() + (rect.height() - size) / 2,
+			size,
+			size);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgDateImgBg);
+		p.drawEllipse(circle);
+		st::historyFilePlay.paintInCenter(p, circle, st::msgDateImgFg->c);
+	}
+	const auto text = !ready
+		? Ui::FormatSize(media.data.size)
+		: (media.data.kind == Data::AttachmentKind::Gif)
+		? u"GIF"_q
+		: (media.data.duration > 0.)
+		? Ui::FormatPlaybackTime(crl::time(media.data.duration * 1000.))
+		: QString();
+	if (text.isEmpty()) {
+		return;
+	}
+	const auto &font = st::msgDateFont;
+	const auto &padding = st::msgDateImgPadding;
+	const auto pill = QRect(
+		rect.x() + st::msgDateImgDelta,
+		rect.y() + st::msgDateImgDelta,
+		font->width(text) + 2 * padding.x(),
+		font->height + 2 * padding.y());
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::msgDateImgBg);
+		p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+	}
+	p.setFont(font);
+	p.setPen(st::msgDateImgFg);
+	p.drawText(pill, text, QTextOption(Qt::AlignCenter));
 }
 
 void ListWidget::paintFile(
@@ -2151,7 +2234,12 @@ void ListWidget::paintFile(
 		const Element &element,
 		const Media &media) const {
 	using State = Data::AttachmentState;
-	using Kind = Data::AttachmentKind;
+	if (media.data.audio()
+		&& media.data.state == State::Ready
+		&& !media.data.path.isEmpty()) {
+		paintAudio(p, element, media);
+		return;
+	}
 	const auto outgoing = element.data.outgoing;
 	const auto rect = media.rect.translated(element.bubble.topLeft());
 	const auto &layout = st::msgFileLayout;
@@ -2172,11 +2260,7 @@ void ListWidget::paintFile(
 		? outColor(st::historyFileOutIconFg, &BubbleColors::fileFg)
 		: st::historyFileInIconFg->c;
 	if (media.data.state == State::Ready) {
-		const auto playable = (media.data.kind == Kind::Video)
-			|| (media.data.kind == Kind::Gif)
-			|| (media.data.kind == Kind::Voice)
-			|| (media.data.kind == Kind::Audio);
-		const auto &icon = playable
+		const auto &icon = media.data.audio()
 			? st::historyFilePlay
 			: st::historyFileDocument;
 		icon.paintInCenter(p, circle, iconFg);
@@ -2207,6 +2291,287 @@ void ListWidget::paintFile(
 		rect.y() + layout.statusTop,
 		width(),
 		st::normalFont->elided(FileStatus(media.data), available));
+}
+
+QString ListWidget::audioStatus(
+		const Element &element,
+		const Media &media) const {
+	const auto &state = _session->audio().state();
+	const auto active = (state.attachmentId == media.data.id);
+	const auto duration = (active && state.duration > 0)
+		? state.duration
+		: crl::time(media.data.duration * 1000.);
+	if (duration <= 0) {
+		return Ui::FormatSize(media.data.size);
+	} else if (!active) {
+		return Ui::FormatPlaybackTime(duration);
+	} else if (media.data.kind == Data::AttachmentKind::Voice) {
+		// Signal counts down what's left of a voice message.
+		return Ui::FormatPlaybackTime(duration - state.position);
+	}
+	return Ui::FormatPlaybackTime(state.position)
+		+ u" / "_q
+		+ Ui::FormatPlaybackTime(duration);
+}
+
+auto ListWidget::audioParts(
+		const Element &element,
+		const Media &media) const -> AudioParts {
+	const auto rect = media.rect.translated(element.bubble.topLeft());
+	const auto &layout = st::msgFileLayout;
+	auto result = AudioParts{
+		.circle = QRect(
+			rect.x() + layout.padding.left(),
+			rect.y() + layout.padding.top(),
+			layout.thumbSize,
+			layout.thumbSize),
+	};
+	const auto left = result.circle.x() + layout.thumbSize + layout.thumbSkip;
+	const auto right = rect.x() + rect.width() - layout.padding.right();
+	const auto statusTop = rect.y() + layout.statusTop;
+	const auto active = (_session->audio().state().attachmentId
+		== media.data.id);
+	const auto status = st::normalFont->width(audioStatus(element, media));
+	if (media.data.kind == Data::AttachmentKind::Voice) {
+		const auto step = st::msgWaveformBar + st::msgWaveformSkip;
+		const auto width = std::min(right - left, st::msgWaveformMaxWidth);
+		const auto count = std::max((width + st::msgWaveformSkip) / step, 1);
+		result.bar = QRect(
+			left,
+			rect.y() + st::msgWaveformTop,
+			count * step - st::msgWaveformSkip,
+			st::msgWaveformMax);
+		if (active) {
+			const auto unplayed = !element.data.outgoing
+				&& !element.data.viewed;
+			const auto &font = st::msgVoiceRateFont;
+			const auto &padding = st::msgVoiceRatePadding;
+			const auto rate = RateText(_session->audio().rate());
+			const auto height = font->height
+				+ padding.top()
+				+ padding.bottom();
+			result.rate = QRect(
+				left
+					+ status
+					+ (unplayed
+						? (st::msgVoiceUnplayedSkip + st::msgVoiceUnplayedSize)
+						: 0)
+					+ st::msgVoiceRateSkip,
+				statusTop + (st::normalFont->height - height) / 2,
+				font->width(rate) + padding.left() + padding.right(),
+				height);
+		}
+	} else if (active) {
+		// It ends where the message's time starts, on the same line.
+		const auto x = left + status + st::msgAudioSeekSkip;
+		const auto date = st::msgDateFont->width(element.time)
+			+ (element.data.outgoing ? StatusWidth() : 0)
+			+ st::msgDateSpace;
+		result.bar = QRect(
+			x,
+			statusTop,
+			std::max(right - date - x, 0),
+			st::normalFont->height);
+	}
+	return result;
+}
+
+void ListWidget::paintAudio(
+		Painter &p,
+		const Element &element,
+		const Media &media) const {
+	const auto outgoing = element.data.outgoing;
+	const auto rect = media.rect.translated(element.bubble.topLeft());
+	const auto &layout = st::msgFileLayout;
+	const auto &state = _session->audio().state();
+	const auto active = (state.attachmentId == media.data.id);
+	const auto parts = audioParts(element, media);
+	const auto voice = (media.data.kind == Data::AttachmentKind::Voice);
+	const auto fileBg = outgoing
+		? outColor(st::msgFileOutBg, &BubbleColors::fileBg)
+		: st::msgFileInBg->c;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(fileBg);
+		p.drawEllipse(parts.circle);
+	}
+	const auto &icon = (active && state.playing)
+		? st::historyFilePause
+		: st::historyFilePlay;
+	icon.paintInCenter(
+		p,
+		parts.circle,
+		outgoing
+			? outColor(st::historyFileOutIconFg, &BubbleColors::fileFg)
+			: st::historyFileInIconFg->c);
+
+	const auto duration = (active && state.duration > 0)
+		? state.duration
+		: crl::time(media.data.duration * 1000.);
+	const auto progress = (active && duration > 0)
+		? std::clamp(state.position / float64(duration), 0., 1.)
+		: 0.;
+	// Themed bubbles have no palette colors for the rest of the bar.
+	const auto barActive = outgoing
+		? outColor(st::msgWaveformOutActive, &BubbleColors::fileBg)
+		: st::msgWaveformInActive->c;
+	const auto barInactive = !outgoing
+		? st::msgWaveformInInactive->c
+		: _bubbleColors
+		? anim::with_alpha(barActive, 0.4)
+		: st::msgWaveformOutInactive->c;
+	const auto left = parts.circle.x() + layout.thumbSize + layout.thumbSkip;
+	const auto available = rect.x()
+		+ rect.width()
+		- layout.padding.right()
+		- left;
+	if (voice) {
+		const auto step = st::msgWaveformBar + st::msgWaveformSkip;
+		const auto count = (parts.bar.width() + st::msgWaveformSkip) / step;
+		const auto bars = ::Media::WaveformBars(media.data.waveform, count);
+		const auto center = parts.bar.y() + parts.bar.height() / 2.;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		for (auto i = 0; i != count; ++i) {
+			const auto height = std::max(
+				float64(st::msgWaveformMin),
+				bars[i] * st::msgWaveformMax);
+			const auto played = ((i + 0.5) / count) < progress;
+			p.setBrush(played ? barActive : barInactive);
+			const auto radius = st::msgWaveformBar / 2.;
+			p.drawRoundedRect(
+				QRectF(
+					parts.bar.x() + i * step,
+					center - height / 2.,
+					st::msgWaveformBar,
+					height),
+				radius,
+				radius);
+		}
+	} else {
+		p.setFont(st::semiboldFont);
+		p.setPen(outgoing
+			? outColor(st::historyFileNameOutFg, &BubbleColors::text)
+			: st::historyFileNameInFg->c);
+		p.drawTextLeft(
+			left,
+			rect.y() + layout.nameTop,
+			width(),
+			st::semiboldFont->elided(FileTitle(media.data), available));
+		if (!parts.bar.isEmpty()) {
+			const auto height = st::msgAudioSeekHeight;
+			const auto line = QRectF(
+				parts.bar.x(),
+				parts.bar.y() + (parts.bar.height() - height) / 2.,
+				parts.bar.width(),
+				height);
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(barInactive);
+			p.drawRoundedRect(line, height / 2., height / 2.);
+			p.setBrush(barActive);
+			p.drawRoundedRect(
+				QRectF(
+					line.x(),
+					line.y(),
+					std::max(line.width() * progress, float64(height)),
+					height),
+				height / 2.,
+				height / 2.);
+		}
+	}
+
+	const auto dateFg = outgoing
+		? outColor(st::msgOutDateFg, &BubbleColors::date)
+		: st::msgInDateFg->c;
+	const auto status = audioStatus(element, media);
+	const auto statusTop = rect.y() + layout.statusTop;
+	p.setFont(st::normalFont);
+	p.setPen(dateFg);
+	p.drawTextLeft(left, statusTop, width(), status);
+	const auto unplayed = voice && !outgoing && !element.data.viewed;
+	if (unplayed) {
+		const auto size = st::msgVoiceUnplayedSize;
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(barActive);
+		p.drawEllipse(
+			left + st::normalFont->width(status) + st::msgVoiceUnplayedSkip,
+			statusTop + (st::normalFont->height - size) / 2,
+			size,
+			size);
+	}
+	if (!parts.rate.isEmpty()) {
+		const auto rate = RateText(_session->audio().rate());
+		{
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.setBrush(anim::with_alpha(barActive, 0.2));
+			p.drawRoundedRect(
+				parts.rate,
+				parts.rate.height() / 2.,
+				parts.rate.height() / 2.);
+		}
+		p.setFont(st::msgVoiceRateFont);
+		p.setPen(barActive);
+		p.drawText(parts.rate, rate, QTextOption(Qt::AlignCenter));
+	}
+}
+
+void ListWidget::clickAudio(
+		const Element &element,
+		const Media &media,
+		QPoint point) {
+	auto &player = _session->audio();
+	const auto parts = audioParts(element, media);
+	const auto active = (player.state().attachmentId == media.data.id);
+	if (parts.rate.contains(point)) {
+		player.nextRate();
+	} else if (!parts.bar.isEmpty() && parts.bar.contains(point)) {
+		const auto progress = (point.x() - parts.bar.x())
+			/ float64(std::max(parts.bar.width(), 1));
+		player.play(element.data, media.data, progress);
+	} else if (active && player.state().playing) {
+		player.pause();
+	} else {
+		player.play(element.data, media.data);
+	}
+}
+
+void ListWidget::repaintAudio() {
+	const auto now = _session->audio().state().attachmentId;
+	const auto previous = std::exchange(_audioAttachmentId, now);
+	for (const auto &element : _elements) {
+		for (const auto &media : element.media) {
+			const auto id = media.data.id;
+			if (id && (id == now || id == previous)) {
+				update(media.rect.translated(element.bubble.topLeft()));
+			}
+		}
+	}
+}
+
+// Signal-Desktop plays the next voice message of the chat when one ends
+// (ts/state/ducks/audioPlayer.preload.ts).
+void ListWidget::playNextVoice(int64 messageId) {
+	const auto i = ranges::find(_elements, messageId, [](const Element &e) {
+		return e.data.id;
+	});
+	if (i == end(_elements)) {
+		return;
+	}
+	for (auto j = i + 1; j != end(_elements); ++j) {
+		for (const auto &media : j->media) {
+			const auto &attachment = media.data;
+			if (attachment.kind == Data::AttachmentKind::Voice
+				&& attachment.state == Data::AttachmentState::Ready
+				&& !attachment.path.isEmpty()) {
+				_session->audio().play(j->data, attachment);
+				return;
+			}
+		}
+	}
 }
 
 void ListWidget::paintProgress(

@@ -145,8 +145,12 @@ PRIVATE
     intro/intro_transfer.h
     media/media_files.cpp
     media/media_files.h
+    media/media_player.cpp
+    media/media_player.h
     media/media_prepare.cpp
     media/media_prepare.h
+    media/media_probe.cpp
+    media/media_probe.h
     media/media_viewer.cpp
     media/media_viewer.h
     media/media_voice_recorder.cpp

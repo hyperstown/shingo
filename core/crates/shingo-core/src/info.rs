@@ -211,6 +211,8 @@ mod tests {
             plaintext_hash: None,
             file: None,
             state: AttachmentState::Pending,
+            waveform: None,
+            duration: None,
         }
     }
 

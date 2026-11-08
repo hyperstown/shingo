@@ -22,7 +22,7 @@ public:
 		const QString &conversationId,
 		Data::MediaKind kind);
 
-	// Photos to show in the viewer.
+	// Photos and videos to show in the viewer.
 	[[nodiscard]] rpl::producer<Data::Attachment> openRequests() const;
 
 protected:
@@ -36,7 +36,8 @@ protected:
 private:
 	struct Thumbnail {
 		QPixmap pixmap;
-		bool ready = false;
+		// The file it was made from, empty for a placeholder.
+		QString source;
 	};
 
 	[[nodiscard]] bool grid() const;
@@ -45,7 +46,7 @@ private:
 	[[nodiscard]] QRect itemRect(int index) const;
 	[[nodiscard]] int indexAt(QPoint position) const;
 	void select(int index);
-	void activate(const Data::Attachment &attachment);
+	void activate(const Data::MediaItem &item);
 	void paintCell(Painter &p, const Data::MediaItem &item, QRect rect);
 	void paintFile(
 		Painter &p,

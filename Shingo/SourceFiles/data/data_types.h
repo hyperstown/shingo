@@ -86,21 +86,36 @@ struct Attachment {
 	QString blurHash;
 	QString path;
 	AttachmentState state = AttachmentState::Pending;
+	// An audio attachment's loudness, a byte per bar from 0 to 255.
+	QByteArray waveform;
+	// An audio or video attachment's length in seconds, 0 if unknown.
+	double duration = 0.;
+	// A picture of a video's first frame, once we made one.
+	QString thumbnail;
 
 	[[nodiscard]] bool visual() const {
 		return (kind == AttachmentKind::Image)
 			|| (kind == AttachmentKind::Gif)
 			|| (kind == AttachmentKind::Sticker);
 	}
-	// Photos we draw ourselves; the rest open in another app.
+	// Signal sends most GIFs as MP4 video.
+	[[nodiscard]] bool video() const {
+		return (kind == AttachmentKind::Video)
+			|| ((kind == AttachmentKind::Gif)
+				&& !contentType.startsWith(u"image/"_q));
+	}
+	[[nodiscard]] bool audio() const {
+		return (kind == AttachmentKind::Voice)
+			|| (kind == AttachmentKind::Audio);
+	}
+	// Photos and videos shown in the bubble; files are a row with an icon.
 	[[nodiscard]] bool shownInline() const {
 		switch (kind) {
 		case AttachmentKind::Image:
 		case AttachmentKind::Sticker:
-			return true;
 		case AttachmentKind::Gif:
-			// Signal sends most GIFs as MP4 video, which we can't show yet.
-			return contentType.startsWith(u"image/"_q);
+		case AttachmentKind::Video:
+			return true;
 		default:
 			return false;
 		}
@@ -110,6 +125,15 @@ struct Attachment {
 			|| (state == AttachmentState::Downloading)
 			|| (state == AttachmentState::Uploading);
 	}
+};
+
+// What playing an attachment found out that its sender's app didn't say.
+struct AttachmentMedia {
+	QByteArray waveform;
+	double duration = 0.;
+	// A video's first frame, as a JPEG.
+	QByteArray thumbnail;
+	QSize dimensions;
 };
 
 // A file to send, described the way the core wants it.
@@ -244,6 +268,8 @@ struct Message {
 	std::optional<LinkPreview> linkPreview;
 	// Something Shingo can't show yet, like a poll; the body says what.
 	bool unsupported = false;
+	// A voice message we played, here or on another device.
+	bool viewed = false;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

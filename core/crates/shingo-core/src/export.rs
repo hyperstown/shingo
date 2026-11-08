@@ -1266,6 +1266,7 @@ mod tests {
             call: None,
             link_preview: None,
             unsupported: false,
+            viewed: false,
         }
     }
 
@@ -1281,6 +1282,9 @@ mod tests {
             blur_hash: None,
             path: path.map(|path| path.to_string_lossy().into_owned()),
             state: AttachmentState::Ready,
+            waveform: None,
+            duration: None,
+            thumbnail: None,
         }
     }
 

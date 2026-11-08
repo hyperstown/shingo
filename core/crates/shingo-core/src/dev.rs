@@ -364,6 +364,8 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             plaintext_hash: None,
             file: file.map(str::to_owned),
             state,
+            waveform: None,
+            duration: None,
         }
     };
     let messages: Vec<(&str, u64, &str, Vec<NewAttachment>)> = vec![
@@ -500,6 +502,130 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             body_ranges: &[],
             link_preview: Some(&preview),
         })?;
+    }
+    seed_voice_and_video(store, us, now)
+}
+
+/// Something like speech: a voice's pitch in bursts of syllables, with
+/// pauses between words.
+fn speech_samples(seconds: f32, sample_rate: u32) -> Vec<i16> {
+    let count = (seconds * sample_rate as f32) as usize;
+    (0..count)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            let syllables = (t * 4.3 * std::f32::consts::TAU).sin().max(0.);
+            let words = ((t * 0.9 * std::f32::consts::TAU).sin() + 0.4).clamp(0., 1.);
+            let pitch = 160. + 30. * (t * 1.7).sin();
+            let voice = (t * pitch * std::f32::consts::TAU).sin()
+                + 0.5 * (t * pitch * 2. * std::f32::consts::TAU).sin();
+            (voice * syllables * words * 9000.) as i16
+        })
+        .collect()
+}
+
+/// A short clip in YUV4MPEG2, which FFmpeg plays without a codec: a
+/// gradient sliding by.
+fn clip_y4m(width: usize, height: usize, frames: usize) -> Vec<u8> {
+    let mut clip = format!("YUV4MPEG2 W{width} H{height} F10:1 Ip A1:1 C420jpeg\n").into_bytes();
+    for frame in 0..frames {
+        clip.extend_from_slice(b"FRAME\n");
+        for y in 0..height {
+            for x in 0..width {
+                clip.push((((x + frame * 4) * 255 / width) % 256) as u8 / 2 + (y * 100 / height) as u8);
+            }
+        }
+        for plane in 0..2 {
+            for y in 0..height / 2 {
+                for x in 0..width / 2 {
+                    let value = if plane == 0 { 90 + x * 80 / width } else { 160 - y * 80 / height };
+                    clip.push(value as u8);
+                }
+            }
+        }
+    }
+    clip
+}
+
+/// Voice messages, an audio file and a video in the chat with Bob: one
+/// voice message with the waveform its sender's app measured, unplayed;
+/// one without, which the UI measures itself.
+fn seed_voice_and_video(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    const RATE: u32 = 48_000;
+    let encode = |seconds| {
+        crate::voice::encode(&speech_samples(seconds, RATE), RATE).expect("samples to encode")
+    };
+    let short = encode(4.5);
+    let long = encode(23.);
+    let song = encode(64.);
+    let short_file = store.write_file("attachments", "dev-voice-short.mp3", &short.mp3)?;
+    let long_file = store.write_file("attachments", "dev-voice-long.mp3", &long.mp3)?;
+    let song_file = store.write_file("attachments", "dev-song.mp3", &song.mp3)?;
+    let clip = clip_y4m(320, 180, 30);
+    let clip_file = store.write_file("attachments", "dev-clip.y4m", &clip)?;
+    let audio = |kind, file_name: Option<&str>, file: &str, size: usize, waveform: Option<Vec<u8>>, duration| {
+        NewAttachment {
+            kind,
+            content_type: "audio/mpeg".into(),
+            file_name: file_name.map(str::to_owned),
+            size: size as u64,
+            width: 0,
+            height: 0,
+            blur_hash: None,
+            pointer: Some(vec![0]),
+            plaintext_hash: None,
+            file: Some(file.to_owned()),
+            state: AttachmentState::Ready,
+            waveform,
+            duration,
+        }
+    };
+    let video = NewAttachment {
+        kind: AttachmentKind::Video,
+        content_type: "video/x-yuv4mpeg".into(),
+        file_name: None,
+        size: clip.len() as u64,
+        width: 0,
+        height: 0,
+        blur_hash: Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into()),
+        pointer: Some(vec![0]),
+        plaintext_hash: None,
+        file: Some(clip_file),
+        state: AttachmentState::Ready,
+        waveform: None,
+        duration: None,
+    };
+    let messages = [
+        (bob, 19 * MINUTE, audio(AttachmentKind::Voice, None, &long_file, long.mp3.len(), None, None), true),
+        (us, 18 * MINUTE, audio(AttachmentKind::Voice, None, &short_file, short.mp3.len(), Some(short.waveform.clone()), Some(short.duration)), true),
+        (bob, 17 * MINUTE, audio(AttachmentKind::Audio, Some("trail-song.mp3"), &song_file, song.mp3.len(), None, None), true),
+        (bob, 16 * MINUTE, video, true),
+        (bob, 13 * MINUTE, audio(AttachmentKind::Voice, None, &short_file, short.mp3.len(), Some(short.waveform), Some(short.duration)), false),
+    ];
+    for (author, ago, attachment, viewed) in messages {
+        let message = store.insert_message(&NewMessage {
+            conversation_id: bob,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body: "",
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[attachment],
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?;
+        if viewed && let Some(message) = message {
+            store.mark_viewed(message.id)?;
+        }
     }
     Ok(())
 }
