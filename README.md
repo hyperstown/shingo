@@ -22,8 +22,8 @@ Early. Implemented so far:
   sending, and messages you send from your phone
 - Groups: names, avatars and members from Signal's group servers, and
   notices for group changes ("Alice added Bob"); creating groups with New
-  Group in the side menu (people whose profile you can't see yet are
-  invited, like Signal does); changing a group's photo, name and
+  Group in the side menu, with a photo if you like (people whose profile
+  you can't see yet are invited, like Signal does); changing a group's photo, name and
   description (Edit in its info, when the group lets you), adding members
   (people whose profile you can't see yet are invited), and for admins
   making others admins, removing members and taking back invitations
@@ -202,7 +202,7 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: group avatars when creating a group, shared contacts, view-once media, stories.
+Not yet: shared contacts, view-once media, stories.
 
 ## Building
 

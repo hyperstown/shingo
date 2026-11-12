@@ -1257,16 +1257,21 @@ void Service::exportChat(
 
 void Service::createGroup(
 		const QString &title,
-		const std::vector<QString> &members) {
+		const std::vector<QString> &members,
+		const QString &avatar) {
 	auto list = QCborArray();
 	for (const auto &member : members) {
 		list.append(member);
 	}
-	send(QCborMap{
+	auto map = QCborMap{
 		{ u"type"_q, u"create_group"_q },
 		{ u"title"_q, title },
 		{ u"members"_q, list },
-	});
+	};
+	if (!avatar.isEmpty()) {
+		map.insert(u"avatar"_q, avatar);
+	}
+	send(map);
 }
 
 void Service::setProfile(

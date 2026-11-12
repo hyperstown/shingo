@@ -721,6 +721,8 @@ pub async fn profile_key_credential(
 /// credentials, and people invited because we can't add them yet.
 pub struct NewGroup<'a> {
     pub title: &'a str,
+    /// Its picture, as an image file's bytes.
+    pub avatar: Option<&'a [u8]>,
     pub members: Vec<ExpiringProfileKeyCredential>,
     pub invited: Vec<ServiceId>,
 }
@@ -774,10 +776,20 @@ pub async fn create(
         content: Some(group_attribute_blob::Content::Title(group.title.to_owned())),
     }
     .encode_to_vec();
+    // Its picture goes up first, like Signal-Desktop's createGroupV2; one
+    // that doesn't leaves the group without it.
+    let avatar_url = match group.avatar {
+        Some(image) => upload_avatar(chat, store, account, &secret, image)
+            .await
+            .inspect_err(|error| log::warn!("can't upload a new group's avatar: {error}"))
+            .unwrap_or_default(),
+        None => String::new(),
+    };
     use access_control::AccessRequired;
     let body = proto::Group {
         public_key: zkgroup::serialize(&secret.get_public_params()),
         title: secret.encrypt_blob_with_padding(random(), &title, 0),
+        avatar_url,
         access_control: Some(proto::AccessControl {
             attributes: AccessRequired::Member.into(),
             members: AccessRequired::Member.into(),

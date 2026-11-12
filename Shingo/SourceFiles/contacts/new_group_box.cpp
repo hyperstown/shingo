@@ -4,6 +4,7 @@
 #include "contacts/contacts_list.h"
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "info/info_edit_group_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -26,6 +27,23 @@ void GroupNameBox(
 	box->setTitle(rpl::single(u"New Group"_q));
 	box->setWidth(st::boxWideWidth);
 
+	struct State {
+		Ui::InputField *title = nullptr;
+		// Its picture under tmp/, if one was chosen.
+		QString avatar;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	const auto photo = Info::AddGroupPhoto(
+		box,
+		QImage(),
+		QString(),
+		[=] {
+			return state->title
+				? state->title->getLastText().trimmed()
+				: QString();
+		},
+		[=](QString path) { state->avatar = std::move(path); });
+
 	const auto title = box->addRow(
 		object_ptr<Ui::InputField>(
 			box,
@@ -33,6 +51,11 @@ void GroupNameBox(
 			rpl::single(u"Group name"_q)),
 		st::newGroupNamePadding);
 	title->setMaxLength(kTitleLimit);
+	state->title = title;
+	title->changes(
+	) | rpl::on_next([=] {
+		photo->update();
+	}, title->lifetime());
 	box->addRow(
 		object_ptr<Ui::FlatLabel>(
 			box,
@@ -50,7 +73,7 @@ void GroupNameBox(
 			title->showError();
 			return;
 		}
-		session->service()->createGroup(text, members);
+		session->service()->createGroup(text, members, state->avatar);
 		box->closeBox();
 	};
 	title->submits(

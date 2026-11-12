@@ -33,29 +33,21 @@ constexpr auto kDescriptionLimit = 480;
 
 } // namespace
 
-void EditGroupBox(
+not_null<Ui::RpWidget*> AddGroupPhoto(
 		not_null<Ui::GenericBox*> box,
-		not_null<Data::Session*> session,
+		QImage current,
 		const QString &id,
-		const QString &description) {
-	const auto conversation = session->conversation(id);
-	if (!conversation) {
-		return;
-	}
-	box->setTitle(rpl::single(u"Edit group"_q));
-	box->setWidth(st::boxWideWidth);
-
+		Fn<QString()> title,
+		Fn<void(QString)> changed) {
 	struct State {
 		QImage userpic;
-		// The new picture under tmp/, or empty to remove it.
-		std::optional<QString> avatar;
+		bool has = false;
 		base::unique_qptr<Ui::PopupMenu> menu;
 	};
 	const auto state = box->lifetime().make_state<State>();
-	const auto title = conversation->title;
 	const auto size = st::infoCoverPhotoSize;
-	state->userpic = session->userpic(id, size);
-	const auto hadAvatar = !conversation->avatar.isEmpty();
+	state->has = !current.isNull();
+	state->userpic = std::move(current);
 
 	// The picture with Telegram's camera to change it, like My Profile.
 	const auto cover = box->addRow(
@@ -74,7 +66,7 @@ void EditGroupBox(
 			QRect(0, 0, size, size),
 			state->userpic,
 			id,
-			title);
+			title());
 		auto hq = PainterHighQualityEnabler(p);
 		const auto circle = QRect(
 			size - badge / 2 - border,
@@ -110,15 +102,13 @@ void EditGroupBox(
 			Ui::Toast::Show(box->window(), u"Couldn't open the image."_q);
 			return;
 		}
-		state->avatar = prepared;
+		state->has = true;
 		state->userpic = Ui::PrepareUserpic(QImage(prepared), size);
 		photo->update();
+		changed(prepared);
 	};
 	photo->setClickedCallback([=] {
-		const auto has = state->avatar
-			? !state->avatar->isEmpty()
-			: hadAvatar;
-		if (!has) {
+		if (!state->has) {
 			choose();
 			return;
 		}
@@ -130,12 +120,37 @@ void EditGroupBox(
 			choose,
 			&st::infoMyProfileMenuChoose);
 		state->menu->addAction(u"Remove Photo"_q, [=] {
-			state->avatar = QString();
+			state->has = false;
 			state->userpic = QImage();
 			photo->update();
+			changed(QString());
 		}, &st::infoMyProfileMenuRemove);
 		state->menu->popup(QCursor::pos());
 	});
+	return photo;
+}
+
+void EditGroupBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Data::Session*> session,
+		const QString &id,
+		const QString &description) {
+	const auto conversation = session->conversation(id);
+	if (!conversation) {
+		return;
+	}
+	box->setTitle(rpl::single(u"Edit group"_q));
+	box->setWidth(st::boxWideWidth);
+
+	const auto title = conversation->title;
+	// The new picture under tmp/, or empty to remove it.
+	const auto avatar = box->lifetime().make_state<std::optional<QString>>();
+	AddGroupPhoto(
+		box,
+		session->userpic(id, st::infoCoverPhotoSize),
+		id,
+		[=] { return title; },
+		[=](QString path) { *avatar = std::move(path); });
 
 	const auto name = box->addRow(
 		object_ptr<Ui::InputField>(
@@ -170,7 +185,7 @@ void EditGroupBox(
 			return;
 		}
 		const auto newDescription = about->getLastText().trimmed();
-		auto edit = Data::GroupEdit{ .avatar = state->avatar };
+		auto edit = Data::GroupEdit{ .avatar = *avatar };
 		if (newTitle != title) {
 			edit.title = newTitle;
 		}

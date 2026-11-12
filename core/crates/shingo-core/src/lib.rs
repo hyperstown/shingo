@@ -478,9 +478,12 @@ pub enum Command {
     CancelExport,
     /// Creates a group with us as its admin and `members` (ACIs), and
     /// tells them; answered with `GroupCreated`.
+    /// `avatar` is an image file the UI made under tmp/.
     CreateGroup {
         title: String,
         members: Vec<String>,
+        #[serde(default)]
+        avatar: Option<String>,
     },
     /// Changes our name and About line, on every device: the profile on
     /// the server, then a nudge to our other devices to fetch it.
@@ -1203,7 +1206,19 @@ impl Shared {
     /// whose profile key we have join right away, the others are invited.
     /// Then the group is fetched like any other, and an empty message to
     /// it brings it to the members and, as its transcript, to our phone.
-    async fn create_group(self: Arc<Self>, title: String, members: Vec<String>) {
+    async fn create_group(
+        self: Arc<Self>,
+        title: String,
+        members: Vec<String>,
+        avatar: Option<String>,
+    ) {
+        let avatar = avatar.and_then(|path| {
+            let image = std::fs::read(&path)
+                .inspect_err(|error| log::warn!("can't read a new group's avatar: {error}"))
+                .ok();
+            let _ = std::fs::remove_file(&path);
+            image
+        });
         let Some(account) = self.account() else {
             return;
         };
@@ -1218,6 +1233,7 @@ impl Shared {
                 groups::profile_key_credential(&chat, our_aci, &account.profile_key).await?;
             let mut group = groups::NewGroup {
                 title: &title,
+                avatar: avatar.as_deref(),
                 members: Vec::new(),
                 invited: Vec::new(),
             };
@@ -5402,9 +5418,13 @@ impl Core {
                 ));
             }
             Command::CancelExport => self.shared.cancel_export(),
-            Command::CreateGroup { title, members } => {
+            Command::CreateGroup {
+                title,
+                members,
+                avatar,
+            } => {
                 self.runtime
-                    .spawn(self.shared.clone().create_group(title, members));
+                    .spawn(self.shared.clone().create_group(title, members, avatar));
             }
             Command::SetAvatar { path } => {
                 self.runtime

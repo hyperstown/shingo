@@ -260,10 +260,12 @@ public:
 	// Stops the export, which then leaves nothing behind.
 	void cancelExport();
 	// Creates a group with us as its admin; members whose profile key we
-	// don't have are invited. The new group comes as groupCreated.
+	// don't have are invited. `avatar` is its picture under tmp/, empty for
+	// none. The new group comes as groupCreated.
 	void createGroup(
 		const QString &title,
-		const std::vector<QString> &members);
+		const std::vector<QString> &members,
+		const QString &avatar = QString());
 	// Changes our name and About line on every device; the new profile
 	// arrives as selfProfileChanges.
 	void setProfile(
