@@ -3,8 +3,8 @@
 //! for what Shingo shows: contacts, groups, chats with their settings, and
 //! messages with their attachments, quotes, reactions and edits, with the
 //! notices about group changes, timers and safety numbers. Like our
-//! receiver we leave out stories, and payments, polls, shared contacts
-//! and view-once media come as messages that say what they were.
+//! receiver we leave out stories, and payments and polls Signal-Desktop
+//! would turn down come as messages that say what they were.
 
 use std::collections::HashMap;
 
@@ -832,6 +832,7 @@ impl<'a> Importer<'a> {
         let mut notice = None;
         let mut poll = None;
         let mut shared_contact = None;
+        let mut view_once = false;
         match content {
             Item::StandardMessage(message) => {
                 if let Some(text) = &message.text {
@@ -924,10 +925,17 @@ impl<'a> Importer<'a> {
             }
             Item::GiftBadge(_) => notice = Some(unsupported::donation(outgoing)),
             Item::ViewOnceMessage(message) => {
-                let pointer = message.attachment.as_ref().and_then(|attachment| attachment.pointer.as_ref());
-                notice = Some(unsupported::view_once(
-                    pointer.and_then(|pointer| pointer.content_type.as_deref()),
-                ));
+                // Signal-Desktop's `#fromViewOnceMessage`: without its
+                // attachment it's erased, and viewed if it was read.
+                view_once = true;
+                if !outgoing {
+                    attachments.extend(message.attachment.as_ref().and_then(message_attachment));
+                }
+                for attachment in &mut attachments {
+                    if attachment.state == AttachmentState::Pending {
+                        attachment.state = AttachmentState::Queued;
+                    }
+                }
                 reactions = &message.reactions;
             }
             Item::RemoteDeletedMessage(_) | Item::AdminDeletedMessage(_) => deleted = true,
@@ -945,7 +953,7 @@ impl<'a> Importer<'a> {
             body = notice.body;
             ranges = notice.ranges;
         }
-        if body.is_empty() && attachments.is_empty() && !deleted {
+        if body.is_empty() && attachments.is_empty() && !deleted && !view_once {
             self.counts.skipped += 1;
             return Ok(());
         }
@@ -1005,6 +1013,12 @@ impl<'a> Importer<'a> {
         }
         if let Some((contact, avatar)) = shared_contact {
             self.store.insert_shared_contact(id, &contact, avatar.as_ref())?;
+        }
+        if view_once {
+            self.store.mark_view_once(id)?;
+            if attachments.is_empty() && !outgoing && read {
+                self.store.mark_viewed(id)?;
+            }
         }
         if !deleted {
             for revision in &item.revisions {

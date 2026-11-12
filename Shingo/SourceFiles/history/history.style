@@ -167,6 +167,9 @@ historyContactButtonTop: 8px;
 historyContactButtonHeight: 32px;
 historyContactLineOpacity: 0.3;
 
+historyViewOnceIcon: icon {{ "chat/audio_once", historyFileInIconFg }};
+historyViewOnceGoneOpacity: 0.5;
+
 // Members to mention over the composer, like Telegram's autocomplete.
 historyMentionHeight: 46px;
 historyMentionPhotoSize: 34px;

@@ -136,10 +136,13 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   contact's photo. Shared contacts (`shared_contacts.rs`) are messages
   whose body is the name, with the card as JSON in `shared_contacts`;
   "Message" follows Signal-Desktop's `resolveSharedContact`, and the
-  chat with a contact's ACI is made only when it's clicked. What Shingo
-  can't show yet (payments, view-once media...) is
-  stored as a message whose body says what came, flagged `unsupported`
-  (`unsupported.rs`), so nothing arrives without a trace.
+  chat with a contact's ACI is made only when it's clicked. View-once
+  messages (`view_once.rs`) are `messages.view_once` with their one
+  attachment until opened, then `viewed` without it; the UI reads the
+  file before telling the core, which erases it. What Shingo can't show
+  yet (payments, donations...) is stored as a message whose body says
+  what came, flagged `unsupported` (`unsupported.rs`), so nothing
+  arrives without a trace.
 - Avatars and attachments are files under the data directory
   (`avatars/`, `attachments/`), referenced from the database by relative
   path and encrypted under a key derived from the database key

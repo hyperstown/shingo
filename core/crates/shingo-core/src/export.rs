@@ -1269,6 +1269,7 @@ mod tests {
             viewed: false,
             poll: None,
             contact: None,
+            view_once: false,
         }
     }
 

@@ -175,6 +175,9 @@ pub struct Message {
     pub poll: Option<crate::polls::Poll>,
     /// A contact card, whose name is the body.
     pub contact: Option<crate::shared_contacts::SharedContact>,
+    /// A photo or video that can be opened once; with `viewed` or without
+    /// attachments it's gone.
+    pub view_once: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1213,6 +1216,7 @@ impl Store {
             viewed: false,
             poll: None,
             contact: None,
+            view_once: false,
         }))
     }
 
@@ -1432,13 +1436,26 @@ impl Store {
     /// Finds the quoted message here, for jumping to it and showing its
     /// photo.
     fn resolve_quote(&self, connection: &rusqlite::Connection, quote: NewQuote) -> Result<Quote> {
-        let original: Option<i64> = connection
+        let original: Option<(i64, bool)> = connection
             .query_row(
-                "SELECT id FROM messages WHERE author = ?1 AND sent_at = ?2 AND deleted = 0",
+                "SELECT id, view_once FROM messages
+                 WHERE author = ?1 AND sent_at = ?2 AND deleted = 0",
                 params![quote.author, quote.sent_at as i64],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        // Signal-Desktop's copyQuote: a view-once photo or video shows
+        // only as what it is.
+        if let Some((id, true)) = original {
+            return Ok(Quote {
+                message_id: Some(id),
+                author: quote.author,
+                text: String::new(),
+                media: Some("View-once media".to_owned()),
+                thumbnail: None,
+            });
+        }
+        let original = original.map(|(id, _)| id);
         let thumbnail = match original {
             Some(id) => self
                 .attachments_of(connection, id)?
@@ -1466,7 +1483,7 @@ impl Store {
         let connection = self.connection();
         let found = connection
             .query_row(
-                "SELECT author, sent_at, body, body_ranges FROM messages
+                "SELECT author, sent_at, body, body_ranges, view_once FROM messages
                  WHERE id = ?1 AND kind = 0 AND deleted = 0",
                 [id],
                 |row| {
@@ -1475,13 +1492,26 @@ impl Store {
                         row.get::<_, i64>(1)? as u64,
                         row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                         ranges_from_column(row.get(3)?),
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((author, sent_at, text, ranges)) = found else {
+        let Some((author, sent_at, text, ranges, view_once)) = found else {
             return Ok(None);
         };
+        // Signal-Desktop's makeQuote leaves out what a view-once message
+        // had.
+        if view_once {
+            return Ok(Some(NewQuote {
+                sent_at,
+                author,
+                text: String::new(),
+                ranges: Vec::new(),
+                content_type: Some("image/jpeg".to_owned()),
+                file_name: None,
+            }));
+        }
         let first = connection
             .query_row(
                 "SELECT content_type, file_name FROM attachments
@@ -1847,7 +1877,7 @@ impl Store {
         Ok(())
     }
 
-    fn remove_attachments(&self, message_id: i64) -> Result<()> {
+    pub(crate) fn remove_attachments(&self, message_id: i64) -> Result<()> {
         let files: Vec<String> = {
             let connection = self.connection();
             let mut statement = connection.prepare(
@@ -2140,6 +2170,13 @@ const CONVERSATION_QUERY: &str = concat!(
     accepted_sql!(),
     ",
         CASE
+            WHEN m.view_once THEN COALESCE(
+                (SELECT CASE
+                    WHEN a.content_type LIKE 'video/%' THEN 'View-once video'
+                    WHEN a.content_type LIKE 'image/%' THEN 'View-once photo'
+                 END
+                 FROM attachments a WHERE a.message_id = m.id AND a.position = 0),
+                'View-once media')
             WHEN EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id) THEN 'Poll'
             WHEN EXISTS (SELECT 1 FROM shared_contacts s WHERE s.message_id = m.id)
                 THEN 'Contact'
@@ -2335,7 +2372,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
         quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges,
-        unsupported, viewed
+        unsupported, viewed, view_once
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -2380,6 +2417,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             link_preview: None,
             unsupported: row.get(19)?,
             viewed: row.get(20)?,
+            view_once: row.get(21)?,
             poll: None,
             contact: None,
         },

@@ -759,7 +759,9 @@ void Widget::setupEditBar() {
 			: u"Reply to %1"_q.arg(_session->isSelf(message->author)
 				? u"yourself"_q
 				: _session->name(message->author));
-		const auto text = !message->body.isEmpty()
+		const auto text = message->viewOnce
+			? Data::ViewOnceLabel(*message)
+			: !message->body.isEmpty()
 			? Data::PlainText(
 				_session,
 				Data::MessageText(*message),
@@ -1289,7 +1291,7 @@ Data::OutgoingQuote Widget::replyQuote() const {
 		return {};
 	}
 	auto result = Data::OutgoingQuote{ .id = _replyTo->id };
-	if (!_replyTo->attachments.empty()) {
+	if (!_replyTo->attachments.empty() && !_replyTo->viewOnce) {
 		result.thumbnail = Media::PrepareQuoteThumbnail(
 			_replyTo->attachments.front());
 	}
@@ -1387,6 +1389,32 @@ void Widget::showMedia(Data::MediaGallery gallery) {
 	if (!gallery.items.empty()) {
 		Ui::CreateChild<Media::Viewer>(window(), _session, std::move(gallery));
 	}
+}
+
+// Like Signal-Desktop's showLightboxForViewOnceMedia, the file is read
+// first, then erased as it shows.
+void Widget::openViewOnce(const Data::Message &message) {
+	if (message.attachments.empty()) {
+		return;
+	}
+	const auto attachment = message.attachments.front();
+	const auto id = message.id;
+	const auto service = _session->service();
+	const auto weak = QPointer<QWidget>(this);
+	crl::async([=] {
+		auto data = Media::ReadFile(attachment.path);
+		crl::on_main(service, [=, data = std::move(data)]() mutable {
+			if (!weak || data.isEmpty()) {
+				return;
+			}
+			service->openViewOnce(id);
+			Ui::CreateChild<Media::Viewer>(
+				window(),
+				_session,
+				Data::MediaGallery{ .items = { attachment } },
+				std::move(data));
+		});
+	});
 }
 
 void Widget::dragEnterEvent(QDragEnterEvent *e) {
@@ -1565,6 +1593,10 @@ void Widget::createList() {
 	}, _list->lifetime());
 	_list->contactChatRequests(
 	) | rpl::on_next(messageContact, _list->lifetime());
+	_list->viewOnceRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		openViewOnce(message);
+	}, _list->lifetime());
 	_list->reactionPickerRequests(
 	) | rpl::on_next([=](const ListWidget::ReactionPickerRequest &request) {
 		showReactionPicker(request.messageId, request.globalPosition);

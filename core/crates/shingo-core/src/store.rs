@@ -358,6 +358,8 @@ const MIGRATIONS: &[&str] = &[
         message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
         data TEXT NOT NULL
     );",
+    // 33: view-once photos and videos; `viewed` says they were opened.
+    "ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

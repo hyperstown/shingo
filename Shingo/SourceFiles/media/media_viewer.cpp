@@ -35,12 +35,15 @@ constexpr auto kSeekStep = crl::time(5000);
 // The time texts take the room of this one, so the bar doesn't move.
 constexpr auto kTimeRoom = crl::time(10 * 60 * 1000);
 
-[[nodiscard]] QImage ReadImage(const QString &path) {
-	auto data = ReadFile(path);
+[[nodiscard]] QImage DecodeImage(QByteArray data) {
 	auto buffer = QBuffer(&data);
 	auto reader = QImageReader(&buffer);
 	reader.setAutoTransform(true);
 	return reader.read();
+}
+
+[[nodiscard]] QImage ReadImage(const QString &path) {
+	return DecodeImage(ReadFile(path));
 }
 
 } // namespace
@@ -48,10 +51,12 @@ constexpr auto kTimeRoom = crl::time(10 * 60 * 1000);
 Viewer::Viewer(
 	QWidget *parent,
 	not_null<Data::Session*> session,
-	Data::MediaGallery gallery)
+	Data::MediaGallery gallery,
+	QByteArray viewOnce)
 : RpWidget(parent)
 , _session(session)
 , _items(std::move(gallery.items))
+, _viewOnce(std::move(viewOnce))
 , _save(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewSave))
 , _close(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewClose))
 , _previous(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewPrevious))
@@ -68,6 +73,7 @@ Viewer::Viewer(
 	_mute->setClickedCallback([=] { toggleMute(); });
 	_index = std::clamp(gallery.index, 0, int(_items.size()) - 1);
 	_attachment = _items[_index];
+	_save->setVisible(_viewOnce.isEmpty());
 
 	base::install_event_filter(this, parent, [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::Resize) {
@@ -153,6 +159,22 @@ void Viewer::load() {
 	const auto current = [=] {
 		return weak && (_generation == generation);
 	};
+	if (!_viewOnce.isEmpty()) {
+		if (_attachment.video()) {
+			play(_viewOnce);
+			return;
+		}
+		crl::async([=, data = _viewOnce] {
+			auto image = DecodeImage(data);
+			crl::on_main(weak, [=, image = std::move(image)]() mutable {
+				if (current()) {
+					_image = std::move(image);
+					update();
+				}
+			});
+		});
+		return;
+	}
 	if (!_attachment.video()) {
 		const auto path = _attachment.path;
 		crl::async([=] {
@@ -329,6 +351,9 @@ void Viewer::toggleMute() {
 }
 
 void Viewer::save() {
+	if (!_viewOnce.isEmpty()) {
+		return;
+	}
 	const auto info = QFileInfo(_attachment.path);
 	const auto name = u"shingo_"_q
 		+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd_HH-mm-ss"_q)

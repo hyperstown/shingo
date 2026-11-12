@@ -66,7 +66,9 @@ constexpr auto kImageSize = 96;
 [[nodiscard]] QString MessageText(
 		not_null<Data::Session*> session,
 		const Data::Message &message) {
-	if (!message.body.isEmpty()) {
+	if (message.viewOnce) {
+		return Data::ViewOnceLabel(message);
+	} else if (!message.body.isEmpty()) {
 		return Data::PlainText(session, Data::MessageText(message), true);
 	} else if (!message.attachments.empty()) {
 		return AttachmentLabel(message.attachments.front());

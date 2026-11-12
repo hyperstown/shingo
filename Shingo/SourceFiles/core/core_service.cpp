@@ -462,6 +462,7 @@ void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 		.viewed = map[u"viewed"_q].toBool(),
 		.poll = ParsePoll(map[u"poll"_q]),
 		.contact = ParseSharedContact(map[u"contact"_q]),
+		.viewOnce = map[u"view_once"_q].toBool(),
 	};
 }
 
@@ -1076,6 +1077,13 @@ void Service::votePoll(int64 messageId, const std::vector<int> &options) {
 void Service::endPoll(int64 messageId) {
 	send(QCborMap{
 		{ u"type"_q, u"end_poll"_q },
+		{ u"message_id"_q, messageId },
+	});
+}
+
+void Service::openViewOnce(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"open_view_once"_q },
 		{ u"message_id"_q, messageId },
 	});
 }

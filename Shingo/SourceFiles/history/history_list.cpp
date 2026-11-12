@@ -16,6 +16,7 @@
 #include "ui/grouped_layout.h"
 #include "ui/masked_image.h"
 #include "ui/painter.h"
+#include "ui/toast/toast.h"
 #include "ui/userpic.h"
 #include "ui/basic_click_handlers.h"
 #include "ui/text/text_extended_data.h"
@@ -473,6 +474,10 @@ rpl::producer<Data::Message> ListWidget::contactChatRequests() const {
 	return _contactChatRequests.events();
 }
 
+rpl::producer<Data::Message> ListWidget::viewOnceRequests() const {
+	return _viewOnceRequests.events();
+}
+
 rpl::producer<Data::Message> ListWidget::editHistoryRequests() const {
 	return _editHistoryRequests.events();
 }
@@ -535,6 +540,7 @@ bool ListWidget::canEdit(const Data::Message &message) const {
 		&& !message.unsupported
 		&& !message.poll
 		&& !message.contact
+		&& !message.viewOnce
 		&& !message.body.isEmpty()
 		&& !voice
 		&& (age <= kEditMaxAge || _session->isSelf(_conversationId));
@@ -566,6 +572,9 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 				+ u", "_q
 				+ Ui::FormatCallDuration(int(call->duration / 1000)))
 			: result.time;
+		return result;
+	} else if (message.viewOnce && !message.deleted) {
+		result.viewOnce = true;
 		return result;
 	}
 	for (const auto &attachment : message.attachments) {
@@ -937,6 +946,11 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 				st::historyPollWidth + padding.left() + padding.right(),
 				bubbleMax));
 	}
+	if (element.viewOnce) {
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(st::msgFileMinWidth, bubbleMax));
+	}
 	if (const auto &contact = element.contact) {
 		const auto natural = std::max(
 			st::historyContactMinWidth,
@@ -964,8 +978,12 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 	} else {
 		element.quoteRect = QRect();
 	}
-	if (!element.media.empty() && (showName || quote)) {
+	if ((!element.media.empty() || element.viewOnce) && (showName || quote)) {
 		y += st::msgMediaNameSkip;
+	}
+	if (element.viewOnce) {
+		element.viewOnceRect = QRect(0, y, bubbleWidth, FileHeight());
+		y += FileHeight();
 	}
 	auto first = true;
 	auto albumDone = false;
@@ -1064,6 +1082,8 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 			// The time gets a line of its own under the poll.
 			y += st::msgDateFont->height;
 		}
+	} else if (element.viewOnce) {
+		element.textTop = 0;
 	} else if (auto &contact = element.contact) {
 		const auto inner = bubbleWidth - padding.left() - padding.right();
 		const auto top = quote
@@ -1433,6 +1453,15 @@ void ListWidget::updateLoadingAnimation() {
 				}
 			}
 		}
+		if (element.viewOnce
+			&& !element.data.attachments.empty()
+			&& element.data.attachments.front().loading()) {
+			any = true;
+			if (element.bottom > _visibleTop) {
+				update(element.viewOnceRect.translated(
+					element.bubble.topLeft()));
+			}
+		}
 	}
 	if (any && !_loadingAnimation.animating()) {
 		_loadingAnimation.start();
@@ -1477,6 +1506,9 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 		if (poll->voters > 0 && poll->footer.contains(local)) {
 			return { .element = index, .pollVotes = true };
 		}
+	}
+	if (i->viewOnce && i->viewOnceRect.contains(local)) {
+		return { .element = index, .viewOnce = true };
 	}
 	if (const auto &contact = i->contact) {
 		if (contact->button.contains(local)) {
@@ -1619,7 +1651,8 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 				|| over.pollOption >= 0
 				|| over.pollVotes
 				|| over.contact
-				|| over.contactMessage)
+				|| over.contactMessage
+				|| over.viewOnce)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -1649,6 +1682,8 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		_contactRequests.fire_copy(_elements[pressed.element].data);
 	} else if (pressed.contactMessage) {
 		_contactChatRequests.fire_copy(_elements[pressed.element].data);
+	} else if (pressed.viewOnce) {
+		clickViewOnce(_elements[pressed.element].data);
 	} else if (pressed.link) {
 		activate(pressed);
 	} else if (pressed.reaction >= 0) {
@@ -1759,6 +1794,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		&& !message.unsupported
 		&& !message.poll
 		&& !message.contact
+		&& !message.viewOnce
 		&& (!message.body.isEmpty() || !message.attachments.empty());
 	if (forwardable) {
 		_menu->addAction(u"Forward"_q, [=] {
@@ -2251,6 +2287,9 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	if (element.contact) {
 		paintContact(p, element);
 	}
+	if (element.viewOnce) {
+		paintViewOnce(p, element);
+	}
 	paintDate(p, element);
 }
 
@@ -2652,6 +2691,100 @@ void ListWidget::paintContact(Painter &p, const Element &element) const {
 		p.setFont(st::semiboldFont);
 		p.setPen(fg);
 		p.drawText(button, u"Message"_q, QTextOption(Qt::AlignCenter));
+	}
+}
+
+// Signal-Desktop's TapToView: what it is until it's opened, then
+// "Viewed"; ours are gone as they're sent.
+void ListWidget::paintViewOnce(Painter &p, const Element &element) const {
+	const auto &message = element.data;
+	const auto outgoing = message.outgoing;
+	const auto rect = element.viewOnceRect.translated(element.bubble.topLeft());
+	const auto &layout = st::msgFileLayout;
+	const auto circle = QRect(
+		rect.x() + layout.padding.left(),
+		rect.y() + layout.padding.top(),
+		layout.thumbSize,
+		layout.thumbSize);
+	const auto attachment = message.attachments.empty()
+		? nullptr
+		: &message.attachments.front();
+	const auto available = !outgoing && !message.viewed && attachment;
+	{
+		auto hq = PainterHighQualityEnabler(p);
+		auto bg = outgoing
+			? outColor(st::msgFileOutBg, &BubbleColors::fileBg)
+			: st::msgFileInBg->c;
+		if (!available) {
+			bg.setAlphaF(bg.alphaF() * st::historyViewOnceGoneOpacity);
+		}
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawEllipse(circle);
+	}
+	const auto iconFg = outgoing
+		? outColor(st::historyFileOutIconFg, &BubbleColors::fileFg)
+		: st::historyFileInIconFg->c;
+	using State = Data::AttachmentState;
+	if (available && attachment->state != State::Ready) {
+		paintProgress(p, circle, *attachment, iconFg);
+	} else {
+		st::historyViewOnceIcon.paintInCenter(p, circle, iconFg);
+	}
+
+	const auto title = outgoing
+		? u"View-once media"_q
+		: message.viewed
+		? u"Viewed"_q
+		: Data::ViewOnceLabel(message);
+	const auto status = !available
+		? (outgoing || message.viewed
+			? QString()
+			: u"Not available"_q)
+		: (attachment->state == State::Ready)
+		? u"Click to view"_q
+		: FileStatus(*attachment);
+	const auto left = circle.x() + layout.thumbSize + layout.thumbSkip;
+	const auto width = rect.x() + rect.width() - layout.padding.right() - left;
+	p.setFont(st::semiboldFont);
+	p.setPen(outgoing
+		? outColor(st::historyFileNameOutFg, &BubbleColors::text)
+		: st::historyFileNameInFg->c);
+	p.drawTextLeft(
+		left,
+		status.isEmpty()
+			? (circle.y() + (circle.height() - st::semiboldFont->height) / 2)
+			: (rect.y() + layout.nameTop),
+		this->width(),
+		st::semiboldFont->elided(title, width));
+	if (!status.isEmpty()) {
+		p.setFont(st::normalFont);
+		p.setPen(outgoing
+			? outColor(st::msgOutDateFg, &BubbleColors::date)
+			: st::msgInDateFg->c);
+		p.drawTextLeft(
+			left,
+			rect.y() + layout.statusTop,
+			this->width(),
+			st::normalFont->elided(status, width));
+	}
+}
+
+void ListWidget::clickViewOnce(const Data::Message &message) {
+	using State = Data::AttachmentState;
+	if (message.outgoing) {
+		Ui::Toast::Show(window(), u"View-once media is deleted after sending."_q);
+	} else if (message.viewed) {
+		Ui::Toast::Show(window(), u"You already viewed this message."_q);
+	} else if (message.attachments.empty()) {
+		Ui::Toast::Show(
+			window(),
+			u"This view-once media is no longer available."_q);
+	} else if (const auto &attachment = message.attachments.front()
+		; attachment.state == State::Ready && !attachment.path.isEmpty()) {
+		_viewOnceRequests.fire_copy(message);
+	} else {
+		activate(attachment);
 	}
 }
 

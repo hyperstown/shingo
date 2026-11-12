@@ -194,6 +194,8 @@ public:
 	void endPoll(int64 messageId);
 	// "Message" on a shared contact: makes the chat with them, if needed.
 	void messageSharedContact(int64 messageId);
+	// A view-once photo or video was opened, so it's erased now.
+	void openViewOnce(int64 messageId);
 	// Leaves a group, or declines being invited to it. The last admin
 	// makes `newAdmin` one first.
 	void leaveGroup(

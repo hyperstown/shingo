@@ -78,6 +78,7 @@ public:
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	void setInfoShown(bool shown);
 	void showMedia(Data::MediaGallery gallery);
+	void openViewOnce(const Data::Message &message);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

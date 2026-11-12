@@ -24,13 +24,15 @@ namespace Media {
 // Photos and videos shown over the whole window, one at a time with
 // arrows to the others of the album or list they're in. Closes on Escape
 // or a click beside them, and deletes itself when closed. A video plays
-// with controls under it; a GIF loops without them.
+// with controls under it; a GIF loops without them. A view-once photo or
+// video comes read already, as `viewOnce`, and can't be saved.
 class Viewer final : public Ui::RpWidget, public base::has_weak_ptr {
 public:
 	Viewer(
 		QWidget *parent,
 		not_null<Data::Session*> session,
-		Data::MediaGallery gallery);
+		Data::MediaGallery gallery,
+		QByteArray viewOnce = QByteArray());
 	~Viewer();
 
 	void close();
@@ -62,6 +64,7 @@ private:
 
 	const not_null<Data::Session*> _session;
 	const std::vector<Data::Attachment> _items;
+	const QByteArray _viewOnce;
 	int _index = 0;
 	Data::Attachment _attachment;
 	// Tells files read for an item no longer shown.

@@ -42,6 +42,7 @@ mod store;
 mod text;
 mod transfer;
 mod unsupported;
+mod view_once;
 mod voice;
 
 use text::BodyRange;
@@ -438,6 +439,10 @@ pub enum Command {
     },
     /// We played a voice message.
     MarkViewed {
+        message_id: i64,
+    },
+    /// We opened a view-once photo or video, which is erased now.
+    OpenViewOnce {
         message_id: i64,
     },
     /// Answered with `EditHistory`.
@@ -2326,6 +2331,52 @@ impl Shared {
         }
     }
 
+    /// Erases a view-once photo or video we opened, then tells its sender
+    /// we viewed it and our other devices to erase it too, like
+    /// Signal-Desktop's `markViewOnceMessageViewed`.
+    async fn open_view_once(self: Arc<Self>, message_id: i64) {
+        let message = match self.store.open_view_once(message_id) {
+            Ok(Some(message)) => message,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        self.push_message(message_id);
+        self.push_conversation(&message.conversation_id);
+        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+            return;
+        };
+        let Some(chat) = self.chat.read().await.clone() else {
+            return;
+        };
+        let _queue = self.send_queue.lock().await;
+        let Some(author) = ServiceId::parse_from_service_id_string(&message.author) else {
+            return;
+        };
+        let enabled = self
+            .account()
+            .is_some_and(|account| account::read_receipts(&self.store, &account))
+            && self
+                .store
+                .is_accepted(&message.conversation_id)
+                .unwrap_or_default();
+        if enabled
+            && let Err(error) = outgoing
+                .send_receipt(&chat, author, vec![message.sent_at], ReceiptType::Viewed)
+                .await
+        {
+            log::warn!("failed to send a viewed receipt: {error}");
+        }
+        if let Err(error) = outgoing
+            .send_view_once_open_sync(&chat, &message.author, message.sent_at)
+            .await
+        {
+            log::warn!("failed to sync an opened view-once message: {error}");
+        }
+    }
+
     /// Changes a group like Signal-Desktop's `modifyGroupV2`: the change is
     /// built against the group's newest state and uploaded, again when
     /// someone else changed the group meanwhile; then it shows in the chat
@@ -3326,6 +3377,13 @@ impl Shared {
             .store
             .messages(conversation_id, None, u32::MAX)
             .map_err(database)?;
+        // A view-once photo or video never leaves as a file.
+        for message in &mut messages {
+            if message.view_once {
+                message.attachments.clear();
+                message.body = "View-once media".to_owned();
+            }
+        }
 
         // Files we never downloaded come first, like Telegram's export
         // downloads what it includes.
@@ -4779,6 +4837,11 @@ impl Core {
             database_key::load_or_create(&data_dir, store::is_encrypted(&database)?, keychain)?;
         let store = Arc::new(Store::open(&database, &key)?);
         store.reset_interrupted_work()?;
+        // Like Signal-Desktop, view-once media left unopened for a month
+        // is erased.
+        store.erase_expired_view_once(
+            messages::now_millis().saturating_sub(view_once::MAX_AGE),
+        )?;
         let account = Account::load(&store)?;
         // Files kept before Shingo encrypted them; they read as they are
         // until then.
@@ -5406,6 +5469,10 @@ impl Core {
             Command::MarkViewed { message_id } => {
                 self.runtime
                     .spawn(self.shared.clone().mark_viewed(message_id));
+            }
+            Command::OpenViewOnce { message_id } => {
+                self.runtime
+                    .spawn(self.shared.clone().open_view_once(message_id));
             }
             Command::SearchMessages {
                 query,

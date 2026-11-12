@@ -66,6 +66,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::Message> contactRequests() const;
 	// "Message" under a shared contact.
 	[[nodiscard]] rpl::producer<Data::Message> contactChatRequests() const;
+	// A view-once photo or video, downloaded, was clicked.
+	[[nodiscard]] rpl::producer<Data::Message> viewOnceRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> editHistoryRequests() const;
 	// The button for any emoji in a message's reactions was clicked.
 	struct ReactionPickerRequest {
@@ -174,6 +176,10 @@ private:
 		std::optional<Preview> preview;
 		std::optional<PollView> poll;
 		std::optional<ContactView> contact;
+		// A view-once photo or video shows as a row like a file's, without
+		// its picture; relative to the bubble.
+		bool viewOnce = false;
+		QRect viewOnceRect;
 	};
 	struct Hit {
 		int element = -1;
@@ -186,6 +192,7 @@ private:
 		bool pollVotes = false;
 		bool contact = false;
 		bool contactMessage = false;
+		bool viewOnce = false;
 
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
@@ -247,6 +254,8 @@ private:
 	void paintPoll(Painter &p, const Element &element) const;
 	void votePoll(const Element &element, int option);
 	void paintContact(Painter &p, const Element &element) const;
+	void paintViewOnce(Painter &p, const Element &element) const;
+	void clickViewOnce(const Data::Message &message);
 	// A circle cut from the photo, or the initials without one.
 	void paintContactPhoto(
 		QPainter &p,
@@ -391,6 +400,7 @@ private:
 	rpl::event_stream<Data::Message> _pollVotesRequests;
 	rpl::event_stream<Data::Message> _contactRequests;
 	rpl::event_stream<Data::Message> _contactChatRequests;
+	rpl::event_stream<Data::Message> _viewOnceRequests;
 	rpl::event_stream<Data::Message> _editHistoryRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;

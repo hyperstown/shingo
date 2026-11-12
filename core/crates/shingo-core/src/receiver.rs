@@ -22,6 +22,7 @@ use crate::safety::VerifiedState;
 use crate::text;
 use crate::polls::NewPoll;
 use crate::shared_contacts::SharedContact;
+use crate::view_once;
 use crate::{long_text, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
@@ -232,6 +233,9 @@ struct Content {
     poll: Option<NewPoll>,
     /// A shared contact, whose name is the body, and its photo.
     contact: Option<(SharedContact, Option<NewAttachment>)>,
+    /// A photo or video to open once: the attachment, or none when it's
+    /// erased already.
+    view_once: bool,
 }
 
 fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
@@ -244,6 +248,30 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
             unsupported: true,
             poll: None,
             contact: None,
+            view_once: false,
+        };
+    }
+    if message.is_view_once() {
+        // Ours are erased as they're sent, and so are invalid ones.
+        let mut attachments = if !outgoing && view_once::is_valid(message) {
+            attachments(message)
+        } else {
+            Vec::new()
+        };
+        for attachment in &mut attachments {
+            if attachment.state == AttachmentState::Pending {
+                attachment.state = AttachmentState::Queued;
+            }
+        }
+        return Content {
+            body: String::new(),
+            ranges: Vec::new(),
+            attachments,
+            preview: None,
+            unsupported: false,
+            poll: None,
+            contact: None,
+            view_once: true,
         };
     }
     if let Some(poll) = message.poll_create.as_ref().and_then(NewPoll::from_proto) {
@@ -255,6 +283,7 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
             unsupported: false,
             poll: Some(poll),
             contact: None,
+            view_once: false,
         };
     }
     if let Some(contact) = message.contact.first() {
@@ -273,6 +302,7 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
             unsupported: false,
             poll: None,
             contact: Some((shared, avatar)),
+            view_once: false,
         };
     }
     Content {
@@ -283,6 +313,7 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
         unsupported: false,
         poll: None,
         contact: None,
+        view_once: false,
     }
 }
 
@@ -541,6 +572,9 @@ impl Receiver {
                 let mut events = self.handle_read_sync(&sync.read)?;
                 events.extend(self.handle_viewed_sync(&sync.viewed)?);
                 match &sync.content {
+                    Some(sync_message::Content::ViewOnceOpen(open)) => {
+                        events.extend(self.handle_view_once_open(open)?);
+                    }
                     Some(sync_message::Content::Sent(sent)) => {
                         events.extend(self.handle_sent_transcript(envelope, sender, sent)?);
                     }
@@ -975,7 +1009,7 @@ impl Receiver {
             events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
         }
         let content = content(message, false);
-        if content.body.is_empty() && content.attachments.is_empty() {
+        if content.body.is_empty() && content.attachments.is_empty() && !content.view_once {
             return Ok(events);
         }
         // The countdown starts once we read it.
@@ -996,6 +1030,7 @@ impl Receiver {
             link_preview: content.preview.as_ref(),
         })?;
         self.mark_unsupported(&content, &mut stored)?;
+        self.mark_view_once(&content, &mut stored)?;
         self.attach_poll(&content, &mut stored)?;
         self.attach_contact(&content, &mut stored)?;
         if let Some(message) = &stored {
@@ -1094,7 +1129,7 @@ impl Receiver {
             events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
         }
         let content = content(message, true);
-        if content.body.is_empty() && content.attachments.is_empty() {
+        if content.body.is_empty() && content.attachments.is_empty() && !content.view_once {
             return Ok(events);
         }
         // Our messages count down from when they were sent.
@@ -1120,6 +1155,7 @@ impl Receiver {
             link_preview: content.preview.as_ref(),
         })?;
         self.mark_unsupported(&content, &mut stored)?;
+        self.mark_view_once(&content, &mut stored)?;
         self.attach_poll(&content, &mut stored)?;
         self.attach_contact(&content, &mut stored)?;
         self.wanted.expiry.notify_one();
@@ -1535,6 +1571,32 @@ impl Receiver {
         Ok(events)
     }
 
+    /// A view-once photo or video we opened on another device is erased
+    /// here too, like Signal-Desktop's `ViewOnceOpenSyncs`.
+    fn handle_view_once_open(
+        &self,
+        open: &proto::sync_message::ViewOnceOpen,
+    ) -> Result<Vec<Event>> {
+        let Some(author) = parse_service_id(
+            open.sender_aci_binary.as_deref(),
+            open.sender_aci.as_deref(),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let Some(id) = self
+            .store
+            .open_view_once_by(&author.service_id_string(), open.timestamp())?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .store
+            .message(id)?
+            .map(|message| Event::MessageUpdated { message })
+            .into_iter()
+            .collect())
+    }
+
     /// Keeps a shared contact's card and fetches its photo.
     fn attach_contact(
         &self,
@@ -1661,6 +1723,18 @@ impl Receiver {
         )?;
         events.extend(self.message_events(conversation_id, notice)?);
         Ok(events)
+    }
+
+    fn mark_view_once(
+        &self,
+        content: &Content,
+        stored: &mut Option<crate::messages::Message>,
+    ) -> Result<()> {
+        if let Some(message) = stored.as_mut().filter(|_| content.view_once) {
+            self.store.mark_view_once(message.id)?;
+            message.view_once = true;
+        }
+        Ok(())
     }
 
     fn mark_unsupported(
@@ -2407,7 +2481,7 @@ mod tests {
     }
 
     #[test]
-    fn long_texts_become_the_body_and_view_once_media_a_notice() {
+    fn long_texts_become_the_body_and_view_once_media_opens_once() {
         let (receiver, our_address, mut alice) = setup();
         let now = 1_700_000_000_000;
         let pointer = |content_type: &str, key: u8, size: u32| proto::AttachmentPointer {
@@ -2472,15 +2546,27 @@ mod tests {
         assert_eq!(edited.len(), 1);
         assert_ne!(edited, queued);
 
-        // A view-once photo isn't kept, only said.
-        let mut view_once = data(String::new(), vec![pointer("image/jpeg", 3, 10)], now + 20);
+        // A view-once photo downloads at once, whatever its size, and is
+        // gone once opened.
+        let mut view_once = data(String::new(), vec![pointer("image/jpeg", 3, 90_000_000)], now + 20);
         view_once.is_view_once = Some(true);
         deliver(&receiver, &our_address, &mut alice, &content(view_once), now + 20);
-        let notice = message(1);
-        assert!(notice.unsupported);
-        assert!(notice.attachments.is_empty());
-        assert!(notice.body.starts_with("View-once photo\n"));
+        let photo = message(1);
+        assert!(photo.view_once && !photo.viewed && !photo.unsupported);
+        assert_eq!(photo.attachments.len(), 1);
+        assert_eq!(receiver.store.attachments_to_download().unwrap().len(), 2);
+        let chat = receiver.store.conversation(&alice_id).unwrap().unwrap();
+        assert_eq!(chat.preview_media.as_deref(), Some("View-once photo"));
+        receiver.store.open_view_once(photo.id).unwrap().unwrap();
+        assert!(message(1).viewed && message(1).attachments.is_empty());
         assert_eq!(receiver.store.attachments_to_download().unwrap(), edited);
+
+        // One that isn't a single photo or video is erased as it comes.
+        let mut invalid = data("hi".into(), vec![pointer("image/jpeg", 4, 10)], now + 30);
+        invalid.is_view_once = Some(true);
+        deliver(&receiver, &our_address, &mut alice, &content(invalid), now + 30);
+        let erased = message(2);
+        assert!(erased.view_once && erased.body.is_empty() && erased.attachments.is_empty());
     }
 
     #[test]

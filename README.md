@@ -69,6 +69,8 @@ Early. Implemented so far:
 - Shared contacts as a card with their photo, name and number: click it
   for all their numbers, emails and addresses to copy, and Message opens
   a chat with them when they're on Signal
+- View-once photos and videos open once, without saving, and are erased
+  here and on your other devices; the sender sees them viewed
 - Replies (click a quote to jump to the original; a reply to a photo or
   video sends a picture of it with the quote, like Signal's apps) and
   forwarding
@@ -205,7 +207,7 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: view-once media, stories, sending or forwarding contacts.
+Not yet: stories, sending or forwarding contacts, sending view-once media.
 
 ## Building
 

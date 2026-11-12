@@ -375,7 +375,22 @@ struct Message {
 	std::optional<Poll> poll;
 	// The body is its name.
 	std::optional<SharedContact> contact;
+	// A photo or video that opens once; with `viewed`, or without its
+	// attachment, it's gone.
+	bool viewOnce = false;
 };
+
+// What a view-once message is called in lists and replies, like
+// Signal-Desktop's message--getDescription--disappearing-*.
+[[nodiscard]] inline QString ViewOnceLabel(const Message &message) {
+	if (message.attachments.empty()) {
+		return u"View-once media"_q;
+	}
+	const auto &attachment = message.attachments.front();
+	return (attachment.video() || attachment.kind == AttachmentKind::Gif)
+		? u"View-once video"_q
+		: u"View-once photo"_q;
+}
 
 // An edited message's versions, the newest first.
 struct EditHistory {

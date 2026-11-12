@@ -1,10 +1,9 @@
 //! Messages with something Shingo can't show yet: payments, donations,
-//! view-once media, polls Signal-Desktop would turn down and whatever a
-//! newer Signal sends. Rather than dropping them, Shingo stores a message
-//! that says what came, with what can be read of it, and points to the phone
-//! in italics. The texts follow Signal-Desktop's
-//! (`icu:Poll--preview`, `icu:message--donation--unopened--label`,
-//! `icu:message--getDescription--disappearing-photo`,
+//! polls Signal-Desktop would turn down and whatever a newer Signal
+//! sends. Rather than dropping them, Shingo stores a message that says
+//! what came, with what can be read of it, and points to the phone in
+//! italics. The texts follow Signal-Desktop's (`icu:Poll--preview`,
+//! `icu:message--donation--unopened--label`,
 //! `icu:Message--unsupported-message`).
 
 use crate::proto;
@@ -46,9 +45,6 @@ const PROTOCOL_VERSION: u32 = proto::data_message::ProtocolVersion::Polls as u32
 pub fn of_message(message: &proto::DataMessage, outgoing: bool) -> Option<Notice> {
     if message.required_protocol_version() > PROTOCOL_VERSION {
         return Some(newer_feature());
-    } else if message.is_view_once() {
-        let first = message.attachments.first();
-        return Some(view_once(first.and_then(|first| first.content_type.as_deref())));
     } else if let Some(poll) = message
         .poll_create
         .as_ref()
@@ -72,15 +68,6 @@ fn newer_feature() -> Notice {
     )
 }
 
-/// A photo, video or other file that can be viewed only once.
-pub fn view_once(content_type: Option<&str>) -> Notice {
-    let title = match content_type.unwrap_or_default() {
-        image if image.starts_with("image/") => "View-once photo",
-        video if video.starts_with("video/") => "View-once video",
-        _ => "View-once media",
-    };
-    Notice::new(title, [], "Shingo can't open view-once media yet; open it on your phone.")
-}
 
 pub fn poll_notice<'a>(question: &str, options: impl IntoIterator<Item = &'a str>) -> Notice {
     Notice::new(
@@ -157,16 +144,12 @@ mod tests {
     #[test]
     fn received_messages_are_described() {
         let mut message = proto::DataMessage {
-            is_view_once: Some(true),
             attachments: vec![proto::AttachmentPointer {
                 content_type: Some("video/mp4".into()),
                 ..Default::default()
             }],
             ..Default::default()
         };
-        assert!(of_message(&message, false).unwrap().body.starts_with("View-once video\n"));
-
-        message.is_view_once = None;
         assert!(of_message(&message, false).is_none());
 
         message.required_protocol_version = Some(PROTOCOL_VERSION + 1);

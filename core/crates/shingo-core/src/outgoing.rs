@@ -707,6 +707,37 @@ impl Outgoing {
         .await
     }
 
+    /// Tells our other devices we opened a view-once photo or video, so
+    /// they erase it too.
+    pub async fn send_view_once_open_sync(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        author: &str,
+        timestamp: u64,
+    ) -> Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
+                content: Some(proto::sync_message::Content::ViewOnceOpen(
+                    proto::sync_message::ViewOnceOpen {
+                        sender_aci: Some(author.to_owned()),
+                        timestamp: Some(timestamp),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        self.send_to(
+            chat,
+            self.aci.into(),
+            now_millis(),
+            Payload::SyncToOurDevices(&pad(&content)),
+            false,
+        )
+        .await
+    }
+
     /// Tells our other devices how a call went here, for their call
     /// history; mirrors Signal-Desktop's `updateRemoteCallHistory`.
     pub async fn send_call_event_sync(

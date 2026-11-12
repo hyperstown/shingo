@@ -169,6 +169,63 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_replies(&store, us, now)?;
     seed_reactions(&store, us, now)?;
     seed_contacts(&store, us, now)?;
+    seed_view_once(&store, us, now)?;
+    Ok(())
+}
+
+/// View-once photos with Alice: one to open, one opened already, and one
+/// of ours, erased as it was sent.
+fn seed_view_once(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let alice = "00000000-0000-4000-8000-0000000000a1";
+    let photo = store.write_file("attachments", "dev-view-once.ppm", &picture_ppm(600, 800))?;
+    let attachment = NewAttachment {
+        kind: AttachmentKind::Image,
+        content_type: "image/jpeg".into(),
+        file_name: None,
+        size: 96_000,
+        width: 600,
+        height: 800,
+        blur_hash: None,
+        pointer: Some(vec![0]),
+        plaintext_hash: None,
+        file: Some(photo),
+        state: AttachmentState::Ready,
+        waveform: None,
+        duration: None,
+    };
+    for (author, ago, attachments, viewed) in [
+        (alice, 6 * MINUTE, std::slice::from_ref(&attachment), false),
+        (alice, 5 * MINUTE, &[][..], true),
+        (us, 4 * MINUTE - 30 * 1000, &[][..], false),
+    ] {
+        let Some(message) = store.insert_message(&NewMessage {
+            conversation_id: alice,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body: "",
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments,
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?
+        else {
+            continue;
+        };
+        store.mark_view_once(message.id)?;
+        if viewed {
+            store.mark_viewed(message.id)?;
+        }
+    }
     Ok(())
 }
 
