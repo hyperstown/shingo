@@ -66,7 +66,9 @@ Early. Implemented so far:
 - Polls like Signal-Desktop's: the options with their votes as bars,
   click to vote (or take it back), View votes for who chose what, and End
   poll in the menu of yours; Poll in the attach menu of a group sends one
-- Replies (click a quote to jump to the original) and forwarding
+- Replies (click a quote to jump to the original; a reply to a photo or
+  video sends a picture of it with the quote, like Signal's apps) and
+  forwarding
 - Reactions: the quick reactions you picked on your phone in the message
   menu and any other emoji from its "…" button, reaction pills under
   messages, and who reacted in groups
@@ -199,8 +201,7 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: thumbnails in the replies we send, edit history, group avatars
-when creating a group, shared contacts, view-once media, stories.
+Not yet: edit history, group avatars when creating a group, shared contacts, view-once media, stories.
 
 ## Building
 

@@ -121,11 +121,10 @@ public:
 		std::optional<int64> beforeId,
 		int limit);
 	void markRead(const QString &conversationId);
-	// quoteId is the message we reply to, 0 for none.
 	void sendText(
 		const QString &conversationId,
 		const Data::FormattedText &text,
-		int64 quoteId = 0,
+		const Data::OutgoingQuote &quote = {},
 		const std::optional<Data::OutgoingLinkPreview> &preview = {});
 	// Answered by linkPreviewFetched().
 	void fetchLinkPreview(const QString &url);
@@ -135,14 +134,14 @@ public:
 		const QString &conversationId,
 		const Data::FormattedText &caption,
 		const std::vector<Data::OutgoingFile> &files,
-		int64 quoteId = 0);
+		const Data::OutgoingQuote &quote = {});
 	// A voice message: 16-bit mono samples in a file under tmp/, which the
 	// core encodes like Signal's and then removes.
 	void sendVoice(
 		const QString &conversationId,
 		const QString &path,
 		int sampleRate,
-		int64 quoteId);
+		const Data::OutgoingQuote &quote);
 	void forwardMessages(
 		const std::vector<int64> &messageIds,
 		const std::vector<QString> &conversationIds);

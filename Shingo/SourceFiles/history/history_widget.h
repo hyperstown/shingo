@@ -95,6 +95,8 @@ private:
 	void setupComposer();
 	void setupEditBar();
 	void setupMentions();
+	// What we reply to, with a picture of it for the quote.
+	[[nodiscard]] Data::OutgoingQuote replyQuote() const;
 	void refreshEditBar();
 	void paintLinkPreview(QPainter &p, int width);
 	void setupLinkPreview();

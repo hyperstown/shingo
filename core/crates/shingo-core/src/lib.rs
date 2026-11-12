@@ -226,6 +226,8 @@ pub enum Command {
         ranges: Vec<BodyRange>,
         #[serde(default)]
         quote: Option<i64>,
+        #[serde(default)]
+        quote_thumbnail: Option<String>,
         /// The preview of a link in `body`, as `LinkPreview` brought it.
         #[serde(default)]
         preview: Option<OutgoingPreview>,
@@ -244,6 +246,8 @@ pub enum Command {
         files: Vec<OutgoingFile>,
         #[serde(default)]
         quote: Option<i64>,
+        #[serde(default)]
+        quote_thumbnail: Option<String>,
     },
     /// A voice message: what the microphone recorded as 16-bit mono
     /// samples in a file under tmp/, which is taken away.
@@ -253,6 +257,8 @@ pub enum Command {
         sample_rate: u32,
         #[serde(default)]
         quote: Option<i64>,
+        #[serde(default)]
+        quote_thumbnail: Option<String>,
     },
     ForwardMessages {
         message_ids: Vec<i64>,
@@ -488,6 +494,40 @@ pub enum Command {
         #[serde(default)]
         path: Option<String>,
     },
+}
+
+/// What a message we send replies to, and the picture of it the UI made
+/// under tmp/ for the quote: Signal-Desktop's 150 pixel square PNG.
+struct QuoteRef {
+    id: i64,
+    thumbnail: Option<String>,
+}
+
+const QUOTE_THUMBNAIL_TYPE: &str = "image/png";
+const QUOTE_THUMBNAIL_SIZE: u32 = 150;
+
+impl QuoteRef {
+    fn new(id: Option<i64>, thumbnail: Option<String>) -> Option<Self> {
+        match id {
+            Some(id) => Some(Self { id, thumbnail }),
+            None => {
+                if let Some(path) = thumbnail {
+                    let _ = std::fs::remove_file(path);
+                }
+                None
+            }
+        }
+    }
+
+    /// The picture's bytes; the file goes.
+    fn take_thumbnail(&self) -> Option<Vec<u8>> {
+        let path = self.thumbnail.as_ref()?;
+        let data = std::fs::read(path)
+            .inspect_err(|error| log::warn!("can't read a quote's thumbnail: {error}"))
+            .ok();
+        let _ = std::fs::remove_file(path);
+        data
+    }
 }
 
 /// An attachment of a message we're about to send: what we keep of it,
@@ -1802,7 +1842,7 @@ impl Shared {
         body: String,
         ranges: Vec<BodyRange>,
         files: Vec<OutgoingFile>,
-        quote: Option<i64>,
+        quote: Option<QuoteRef>,
     ) {
         let mut uploads = Vec::with_capacity(files.len());
         for file in &files {
@@ -1826,7 +1866,7 @@ impl Shared {
         conversation_id: String,
         path: String,
         sample_rate: u32,
-        quote: Option<i64>,
+        quote: Option<QuoteRef>,
     ) {
         let encoded = tokio::task::spawn_blocking(move || {
             let data = std::fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
@@ -1962,7 +2002,7 @@ impl Shared {
         body: String,
         ranges: Vec<BodyRange>,
         uploads: Vec<Upload>,
-        quote: Option<i64>,
+        quote: Option<QuoteRef>,
         preview: Option<PreviewUpload>,
         poll: Option<polls::NewPoll>,
     ) {
@@ -1980,7 +2020,8 @@ impl Shared {
             log::error!("database error: {error}");
         }
         let _queue = self.send_queue.lock().await;
-        let quote = match quote.map(|id| self.store.quote_of(id)).transpose() {
+        let thumbnail = quote.as_ref().and_then(QuoteRef::take_thumbnail);
+        let quote = match quote.map(|quote| self.store.quote_of(quote.id)).transpose() {
             Ok(quote) => quote.flatten(),
             Err(error) => {
                 log::error!("database error: {error}");
@@ -2068,6 +2109,33 @@ impl Shared {
                         _ => None,
                     };
                     let (body, long_text) = self.long_body(&chat, &message.body).await?;
+                    let thumbnail = match (&quote, thumbnail) {
+                        (Some(_), Some(image)) => Some(
+                            self.upload(
+                                &chat,
+                                Upload {
+                                    attachment: NewAttachment {
+                                        kind: AttachmentKind::Image,
+                                        content_type: QUOTE_THUMBNAIL_TYPE.to_owned(),
+                                        file_name: None,
+                                        size: image.len() as u64,
+                                        width: QUOTE_THUMBNAIL_SIZE,
+                                        height: QUOTE_THUMBNAIL_SIZE,
+                                        blur_hash: None,
+                                        pointer: None,
+                                        plaintext_hash: None,
+                                        file: None,
+                                        state: AttachmentState::Uploading,
+                                        waveform: None,
+                                        duration: None,
+                                    },
+                                    data: Some(image),
+                                },
+                            )
+                            .await?,
+                        ),
+                        _ => None,
+                    };
                     let data = proto::DataMessage {
                         body: Some(body).filter(|body| !body.is_empty()),
                         body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
@@ -2084,7 +2152,7 @@ impl Shared {
                                     proto::data_message::quote::QuotedAttachment {
                                         content_type: Some(content_type.clone()),
                                         file_name: quote.file_name.clone(),
-                                        thumbnail: None,
+                                        thumbnail: thumbnail.clone(),
                                     }
                                 })
                                 .collect(),
@@ -4923,8 +4991,10 @@ impl Core {
                 body,
                 ranges,
                 quote,
+                quote_thumbnail,
                 preview,
             } => {
+                let quote = QuoteRef::new(quote, quote_thumbnail);
                 let shared = self.shared.clone();
                 self.runtime.spawn(async move {
                     let preview = preview.and_then(|preview| shared.outgoing_preview(&body, preview));
@@ -4942,7 +5012,9 @@ impl Core {
                 ranges,
                 files,
                 quote,
+                quote_thumbnail,
             } => {
+                let quote = QuoteRef::new(quote, quote_thumbnail);
                 self.runtime.spawn(
                     self.shared
                         .clone()
@@ -4954,7 +5026,9 @@ impl Core {
                 path,
                 sample_rate,
                 quote,
+                quote_thumbnail,
             } => {
+                let quote = QuoteRef::new(quote, quote_thumbnail);
                 self.runtime.spawn(self.shared.clone().send_voice(
                     conversation_id,
                     path,

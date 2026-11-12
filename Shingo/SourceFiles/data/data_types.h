@@ -195,6 +195,13 @@ struct MediaGallery {
 	int index = 0;
 };
 
+// What a message we send replies to, with a picture of it for the quote
+// under tmp/, empty when it has none.
+struct OutgoingQuote {
+	int64 id = 0;
+	QString thumbnail;
+};
+
 // A file to send, described the way the core wants it.
 struct OutgoingFile {
 	QString path;

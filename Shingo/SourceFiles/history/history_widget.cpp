@@ -1257,7 +1257,7 @@ void Widget::sendVoice(Media::VoiceRecording recording) {
 		return;
 	}
 	const auto id = _id;
-	const auto quote = _replyTo ? _replyTo->id : int64();
+	const auto quote = replyQuote();
 	cancelReplying();
 	_scroll->scrollToY(_scroll->scrollTopMax());
 
@@ -1278,6 +1278,20 @@ void Widget::sendVoice(Media::VoiceRecording recording) {
 			service->sendVoice(id, path, rate, quote);
 		});
 	});
+}
+
+// Signal's apps send a picture of what a reply quotes, its first
+// attachment.
+Data::OutgoingQuote Widget::replyQuote() const {
+	if (!_replyTo) {
+		return {};
+	}
+	auto result = Data::OutgoingQuote{ .id = _replyTo->id };
+	if (!_replyTo->attachments.empty()) {
+		result.thumbnail = Media::PrepareQuoteThumbnail(
+			_replyTo->attachments.front());
+	}
+	return result;
 }
 
 void Widget::setSearchAvailable(bool available) {
@@ -1350,7 +1364,7 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	const auto id = _id;
 	const auto caption = composedText();
 	_session->typing().sent(id);
-	const auto quote = _replyTo ? _replyTo->id : int64();
+	const auto quote = replyQuote();
 	cancelReplying();
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
@@ -1744,7 +1758,7 @@ void Widget::send() {
 	} else if (confirmSafety([=] { send(); })) {
 		return;
 	}
-	const auto quote = _replyTo ? _replyTo->id : int64();
+	const auto quote = replyQuote();
 	cancelReplying();
 	const auto preview = takeLinkPreview(text);
 	_session->service()->sendText(_id, text, quote, preview);

@@ -2,6 +2,7 @@
 #include "media/media_prepare.h"
 
 #include "core/integrations.h"
+#include "media/media_files.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QDir>
@@ -20,6 +21,9 @@ constexpr auto kTargetSize = 1024 * 1024;
 constexpr auto kJpegQuality = 70;
 constexpr auto kDimensions = std::array{ 1600, 1024, 768 };
 constexpr auto kMinDimensions = 512;
+
+// Signal-Desktop's THUMBNAIL_SIZE.
+constexpr auto kQuoteThumbnailSize = 150;
 
 // Signal-Desktop's processImageFile makes avatars at most this big.
 constexpr auto kAvatarMaxSide = 512;
@@ -144,6 +148,46 @@ QString PrepareAvatar(const QImage &original) {
 	QPainter(&opaque).drawImage(0, 0, square);
 	const auto path = TemporaryPath(u"jpg"_q);
 	return opaque.save(path, "JPG", kAvatarQuality) ? path : QString();
+}
+
+QString PrepareQuoteThumbnail(const Data::Attachment &attachment) {
+	const auto source = attachment.video()
+		? attachment.thumbnail
+		: attachment.shownInline()
+		? attachment.path
+		: QString();
+	if (attachment.state != Data::AttachmentState::Ready
+		|| source.isEmpty()) {
+		return QString();
+	}
+	auto data = ReadFile(source);
+	auto buffer = QBuffer(&data);
+	auto reader = QImageReader(&buffer);
+	reader.setAutoTransform(true);
+	const auto size = kQuoteThumbnailSize;
+	const auto original = reader.size();
+	if (original.isValid()) {
+		reader.setScaledSize(original.scaled(
+			size,
+			size,
+			Qt::KeepAspectRatioByExpanding));
+	}
+	auto image = reader.read();
+	if (image.isNull()) {
+		return QString();
+	}
+	image = image.scaled(
+		size,
+		size,
+		Qt::KeepAspectRatioByExpanding,
+		Qt::SmoothTransformation);
+	image = image.copy(
+		(image.width() - size) / 2,
+		(image.height() - size) / 2,
+		size,
+		size);
+	const auto path = TemporaryPath(u"png"_q);
+	return image.save(path, "PNG") ? path : QString();
 }
 
 QString TemporaryDir() {

@@ -391,6 +391,15 @@ constexpr auto kTextStyles = std::array{
 	return result;
 }
 
+void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
+	if (quote.id) {
+		map.insert(u"quote"_q, quote.id);
+	}
+	if (!quote.thumbnail.isEmpty()) {
+		map.insert(u"quote_thumbnail"_q, quote.thumbnail);
+	}
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -843,16 +852,17 @@ void Service::markRead(const QString &conversationId) {
 void Service::sendText(
 		const QString &conversationId,
 		const Data::FormattedText &text,
-		int64 quoteId,
+		const Data::OutgoingQuote &quote,
 		const std::optional<Data::OutgoingLinkPreview> &preview) {
-	send(QCborMap{
+	auto map = QCborMap{
 		{ u"type"_q, u"send_text"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, text.body },
 		{ u"ranges"_q, SerializeRanges(text.ranges) },
-		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
 		{ u"preview"_q, SerializePreview(preview) },
-	});
+	};
+	AddQuote(map, quote);
+	send(map);
 }
 
 void Service::fetchLinkPreview(const QString &url) {
@@ -871,7 +881,7 @@ void Service::sendFiles(
 		const QString &conversationId,
 		const Data::FormattedText &caption,
 		const std::vector<Data::OutgoingFile> &files,
-		int64 quoteId) {
+		const Data::OutgoingQuote &quote) {
 	auto list = QCborArray();
 	for (const auto &file : files) {
 		list.append(QCborMap{
@@ -882,28 +892,30 @@ void Service::sendFiles(
 			{ u"height"_q, std::max(file.dimensions.height(), 0) },
 		});
 	}
-	send(QCborMap{
+	auto map = QCborMap{
 		{ u"type"_q, u"send_files"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"body"_q, caption.body },
 		{ u"ranges"_q, SerializeRanges(caption.ranges) },
 		{ u"files"_q, list },
-		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
-	});
+	};
+	AddQuote(map, quote);
+	send(map);
 }
 
 void Service::sendVoice(
 		const QString &conversationId,
 		const QString &path,
 		int sampleRate,
-		int64 quoteId) {
-	send(QCborMap{
+		const Data::OutgoingQuote &quote) {
+	auto map = QCborMap{
 		{ u"type"_q, u"send_voice"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"path"_q, path },
 		{ u"sample_rate"_q, sampleRate },
-		{ u"quote"_q, quoteId ? QCborValue(quoteId) : QCborValue(nullptr) },
-	});
+	};
+	AddQuote(map, quote);
+	send(map);
 }
 
 void Service::forwardMessages(

@@ -25,6 +25,13 @@ namespace Media {
 // a JPEG under tmp/ for the core. Empty if it couldn't be saved.
 [[nodiscard]] QString PrepareAvatar(const QImage &original);
 
+// The picture a reply sends of what it quotes, like Signal-Desktop's
+// makeImageThumbnail: the middle square of a photo, sticker or video's
+// first frame, 150 pixels a side, as a PNG under tmp/. Empty for other
+// attachments.
+[[nodiscard]] QString PrepareQuoteThumbnail(
+	const Data::Attachment &attachment);
+
 // Where prepared files wait until the core has copied them.
 [[nodiscard]] QString TemporaryDir();
 void ClearTemporaryDir();
