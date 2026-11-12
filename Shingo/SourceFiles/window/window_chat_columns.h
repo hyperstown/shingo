@@ -36,7 +36,8 @@ public:
 	[[nodiscard]] const QString &conversationId() const;
 	void showConversation(const QString &id);
 
-	// "Message" on someone's profile in the info.
+	// "Message" on someone's profile in the info, or on a contact shared
+	// in the chat.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	// The info was opened or closed by hand.
 	[[nodiscard]] rpl::producer<bool> infoShownChanges() const;

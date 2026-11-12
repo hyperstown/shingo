@@ -160,6 +160,13 @@ historyPollFooterTop: 10px;
 historyPollFooterHeight: 24px;
 historyPollFieldPadding: margins(22px, 4px, 22px, 8px);
 
+historyContactMinWidth: 200px;
+historyContactPhotoSize: 44px;
+historyContactPhotoSkip: 10px;
+historyContactButtonTop: 8px;
+historyContactButtonHeight: 32px;
+historyContactLineOpacity: 0.3;
+
 // Members to mention over the composer, like Telegram's autocomplete.
 historyMentionHeight: 46px;
 historyMentionPhotoSize: 34px;

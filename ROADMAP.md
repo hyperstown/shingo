@@ -28,9 +28,9 @@ people, in stages:
 
 ## Expected in daily use
 
-- Shared contacts and view-once media: they come as a message that says
-  what arrived and points to the phone. Group admins' deletes and pinned
-  messages are left out.
+- View-once media: it comes as a message that says what arrived and
+  points to the phone. Group admins' deletes and pinned messages are
+  left out.
 - Sender keys for messages to groups (they go to each member one by one,
   which is slow in big groups), and group send endorsements, so members
   whose profile key we don't have get sealed messages too instead of

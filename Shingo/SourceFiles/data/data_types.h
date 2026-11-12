@@ -325,6 +325,26 @@ struct Poll {
 	std::vector<PollVote> votes;
 };
 
+// A number, email or address on a shared contact, with what it is:
+// "mobile", "work", or the sharer's own label.
+struct ContactEntry {
+	QString value;
+	QString label;
+};
+
+// A contact card someone shared.
+struct SharedContact {
+	QString name;
+	QString organization;
+	std::vector<ContactEntry> numbers;
+	std::vector<ContactEntry> emails;
+	std::vector<ContactEntry> addresses;
+	std::optional<Attachment> avatar;
+	// The chat "Message" opens; empty when they aren't on Signal as far
+	// as we know.
+	QString chat;
+};
+
 struct Message {
 	int64 id = 0;
 	QString conversationId;
@@ -353,6 +373,8 @@ struct Message {
 	bool viewed = false;
 	// The body is its question.
 	std::optional<Poll> poll;
+	// The body is its name.
+	std::optional<SharedContact> contact;
 };
 
 // An edited message's versions, the newest first.

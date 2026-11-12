@@ -64,7 +64,7 @@ const QString &ChatColumns::conversationId() const {
 }
 
 rpl::producer<QString> ChatColumns::chatRequests() const {
-	return _info->chatRequests();
+	return rpl::merge(_info->chatRequests(), _history->chatRequests());
 }
 
 rpl::producer<bool> ChatColumns::infoShownChanges() const {

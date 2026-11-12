@@ -173,6 +173,8 @@ pub struct Message {
     /// A voice message we played, here or on another device.
     pub viewed: bool,
     pub poll: Option<crate::polls::Poll>,
+    /// A contact card, whose name is the body.
+    pub contact: Option<crate::shared_contacts::SharedContact>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1210,6 +1212,7 @@ impl Store {
             unsupported: false,
             viewed: false,
             poll: None,
+            contact: None,
         }))
     }
 
@@ -1350,6 +1353,7 @@ impl Store {
         message.reactions = self.reactions_of(connection, message.id)?;
         message.link_preview = self.link_preview_of(connection, message.id)?;
         message.poll = self.poll_of(connection, message.id)?;
+        message.contact = self.shared_contact_of(connection, message.id)?;
         Ok(message)
     }
 
@@ -2135,7 +2139,11 @@ const CONVERSATION_QUERY: &str = concat!(
         c.blocked, ",
     accepted_sql!(),
     ",
-        EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id)
+        CASE
+            WHEN EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id) THEN 'Poll'
+            WHEN EXISTS (SELECT 1 FROM shared_contacts s WHERE s.message_id = m.id)
+                THEN 'Contact'
+        END
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -2281,13 +2289,12 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             last_activity: row.get::<_, i64>(4)? as u64,
             unread: row.get(6)?,
             preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-            preview_media: if row.get::<_, bool>(27)? {
-                Some("Poll".to_owned())
-            } else {
-                row.get::<_, Option<i64>>(13)?.map(|kind| {
+            preview_media: match row.get::<_, Option<String>>(27)? {
+                Some(media) => Some(media),
+                None => row.get::<_, Option<i64>>(13)?.map(|kind| {
                     AttachmentKind::from_column(kind)
                         .label(row.get::<_, Option<String>>(14).ok().flatten().as_deref())
-                })
+                }),
             },
             preview_author: row.get(8)?,
             members: row.get(11)?,
@@ -2374,6 +2381,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             unsupported: row.get(19)?,
             viewed: row.get(20)?,
             poll: None,
+            contact: None,
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {

@@ -74,6 +74,8 @@ public:
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// A mention was clicked: the person's id.
 	[[nodiscard]] rpl::producer<QString> profileRequests() const;
+	// "Message" on a shared contact: the chat to open.
+	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	void setInfoShown(bool shown);
 	void showMedia(Data::MediaGallery gallery);
 
@@ -167,6 +169,7 @@ private:
 	rpl::event_stream<> _closeRequests;
 	QString _searchInChat;
 	rpl::event_stream<QString> _profileRequests;
+	rpl::event_stream<QString> _chatRequests;
 	not_null<Ui::ScrollArea*> _scroll;
 	ListWidget *_list = nullptr;
 	not_null<Ui::RpWidget*> _composer;

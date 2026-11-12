@@ -35,6 +35,7 @@ mod provisioning;
 mod receiver;
 mod safety;
 mod sealed_sender;
+mod shared_contacts;
 mod sqlcipher;
 mod storage;
 mod store;
@@ -421,6 +422,11 @@ pub enum Command {
     },
     /// Ends a poll of ours.
     EndPoll {
+        message_id: i64,
+    },
+    /// "Message" on a shared contact: makes the chat with them that the
+    /// UI opens, if there is none yet.
+    MessageSharedContact {
         message_id: i64,
     },
     /// What the UI found out playing an attachment, kept so that it needn't
@@ -5364,6 +5370,27 @@ impl Core {
             }
             Command::EndPoll { message_id } => {
                 self.runtime.spawn(self.shared.clone().end_poll(message_id));
+            }
+            Command::MessageSharedContact { message_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    let contact = shared
+                        .store
+                        .message(message_id)
+                        .map(|message| message.and_then(|message| message.contact));
+                    let result = contact.and_then(|contact| match contact {
+                        Some(contact) => {
+                            shared.store.remember_shared_contact(&contact)?;
+                            Ok(contact.chat)
+                        }
+                        None => Ok(None),
+                    });
+                    match result {
+                        Ok(Some(chat)) => shared.push_conversation(&chat),
+                        Ok(None) => {}
+                        Err(error) => log::error!("database error: {error}"),
+                    }
+                });
             }
             Command::LoadEditHistory { message_id } => {
                 let shared = self.shared.clone();

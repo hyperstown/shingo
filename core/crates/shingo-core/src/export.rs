@@ -1268,6 +1268,7 @@ mod tests {
             unsupported: false,
             viewed: false,
             poll: None,
+            contact: None,
         }
     }
 

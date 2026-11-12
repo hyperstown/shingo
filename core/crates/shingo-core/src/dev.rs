@@ -168,6 +168,102 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_media(&store, us, now)?;
     seed_replies(&store, us, now)?;
     seed_reactions(&store, us, now)?;
+    seed_contacts(&store, us, now)?;
+    Ok(())
+}
+
+/// Contacts shared with Bob: one we know by their number, with a photo,
+/// one who isn't on Signal, with an email and an address, and one on
+/// Signal we have no chat with yet.
+fn seed_contacts(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    use crate::shared_contacts::{Entry, SharedContact};
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let entry = |value: &str, label: &str| Entry {
+        value: value.into(),
+        label: label.into(),
+    };
+    let photo = store.write_file(
+        "attachments",
+        "dev-contact.ppm",
+        &gradient_ppm([0x2e, 0xcc, 0x71], [0x16, 0xa0, 0x85]),
+    )?;
+    let avatar = NewAttachment {
+        kind: AttachmentKind::Image,
+        content_type: "image/jpeg".into(),
+        file_name: None,
+        size: 12_000,
+        width: 64,
+        height: 64,
+        blur_hash: None,
+        pointer: Some(vec![0]),
+        plaintext_hash: None,
+        file: Some(photo),
+        state: AttachmentState::Ready,
+        waveform: None,
+        duration: None,
+    };
+    let contacts = [
+        (
+            bob,
+            8 * MINUTE,
+            SharedContact {
+                name: "Ellen Ripley".into(),
+                numbers: vec![entry("+15550000166", "mobile")],
+                ..Default::default()
+            },
+            Some(&avatar),
+        ),
+        (
+            us,
+            7 * MINUTE,
+            SharedContact {
+                name: "Hut Warden".into(),
+                organization: Some("Alpine Club".into()),
+                numbers: vec![entry("+15550000188", "work"), entry("+15550000189", "Radio")],
+                emails: vec![entry("warden@example.org", "work")],
+                addresses: vec![entry("Upper Hut\n12345 North Wall", "work")],
+                ..Default::default()
+            },
+            None,
+        ),
+        (
+            bob,
+            6 * MINUTE,
+            SharedContact {
+                name: "Lena Novak".into(),
+                numbers: vec![entry("+15550000199", "mobile")],
+                aci: Some("00000000-0000-4000-8000-0000000000c9".into()),
+                ..Default::default()
+            },
+            None,
+        ),
+    ];
+    for (author, ago, contact, avatar) in contacts {
+        let Some(message) = store.insert_message(&NewMessage {
+            conversation_id: bob,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body: &contact.name,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?
+        else {
+            continue;
+        };
+        store.insert_shared_contact(message.id, &contact, avatar)?;
+    }
     Ok(())
 }
 

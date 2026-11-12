@@ -62,6 +62,10 @@ public:
 	[[nodiscard]] rpl::producer<bool> callRequests() const;
 	// "View votes" under a poll.
 	[[nodiscard]] rpl::producer<Data::Message> pollVotesRequests() const;
+	// A shared contact's card was clicked.
+	[[nodiscard]] rpl::producer<Data::Message> contactRequests() const;
+	// "Message" under a shared contact.
+	[[nodiscard]] rpl::producer<Data::Message> contactChatRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> editHistoryRequests() const;
 	// The button for any emoji in a message's reactions was clicked.
 	struct ReactionPickerRequest {
@@ -131,6 +135,16 @@ private:
 		int voters = 0;
 		bool canVote = false;
 	};
+	// A shared contact in the bubble, like Signal-Desktop's
+	// EmbeddedContact: its photo, name and first number, then "Message"
+	// under them when they're on Signal.
+	struct ContactView {
+		Ui::Text::String name;
+		QString details;
+		// The card and the button under it, relative to the bubble.
+		QRect rect;
+		QRect button;
+	};
 	struct Element {
 		Data::Message data;
 		Ui::Text::String text;
@@ -159,6 +173,7 @@ private:
 		QString callStatus;
 		std::optional<Preview> preview;
 		std::optional<PollView> poll;
+		std::optional<ContactView> contact;
 	};
 	struct Hit {
 		int element = -1;
@@ -169,6 +184,8 @@ private:
 		bool call = false;
 		int pollOption = -1;
 		bool pollVotes = false;
+		bool contact = false;
+		bool contactMessage = false;
 
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
@@ -229,6 +246,12 @@ private:
 	[[nodiscard]] int layoutPoll(PollView &poll, int width) const;
 	void paintPoll(Painter &p, const Element &element) const;
 	void votePoll(const Element &element, int option);
+	void paintContact(Painter &p, const Element &element) const;
+	// A circle cut from the photo, or the initials without one.
+	void paintContactPhoto(
+		QPainter &p,
+		const Data::SharedContact &contact,
+		QRect rect) const;
 	void paintPreviewPhoto(
 		QPainter &p,
 		const Data::Attachment &image,
@@ -366,6 +389,8 @@ private:
 	rpl::event_stream<Data::Message> _forwardRequests;
 	rpl::event_stream<bool> _callRequests;
 	rpl::event_stream<Data::Message> _pollVotesRequests;
+	rpl::event_stream<Data::Message> _contactRequests;
+	rpl::event_stream<Data::Message> _contactChatRequests;
 	rpl::event_stream<Data::Message> _editHistoryRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;

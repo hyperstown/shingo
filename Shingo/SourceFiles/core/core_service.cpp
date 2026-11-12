@@ -391,6 +391,39 @@ constexpr auto kTextStyles = std::array{
 	return result;
 }
 
+[[nodiscard]] std::vector<Data::ContactEntry> ParseContactEntries(
+		const QCborValue &value) {
+	auto result = std::vector<Data::ContactEntry>();
+	for (const auto &item : value.toArray()) {
+		const auto entry = item.toMap();
+		result.push_back({
+			.value = entry[u"value"_q].toString(),
+			.label = entry[u"label"_q].toString(),
+		});
+	}
+	return result;
+}
+
+[[nodiscard]] std::optional<Data::SharedContact> ParseSharedContact(
+		const QCborValue &value) {
+	if (!value.isMap()) {
+		return std::nullopt;
+	}
+	const auto map = value.toMap();
+	const auto avatar = map[u"avatar"_q];
+	return Data::SharedContact{
+		.name = map[u"name"_q].toString(),
+		.organization = map[u"organization"_q].toString(),
+		.numbers = ParseContactEntries(map[u"numbers"_q]),
+		.emails = ParseContactEntries(map[u"emails"_q]),
+		.addresses = ParseContactEntries(map[u"addresses"_q]),
+		.avatar = (avatar.isMap()
+			? std::make_optional(ParseAttachment(avatar.toMap()))
+			: std::nullopt),
+		.chat = map[u"chat"_q].toString(),
+	};
+}
+
 void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 	if (quote.id) {
 		map.insert(u"quote"_q, quote.id);
@@ -428,6 +461,7 @@ void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 		.unsupported = map[u"unsupported"_q].toBool(),
 		.viewed = map[u"viewed"_q].toBool(),
 		.poll = ParsePoll(map[u"poll"_q]),
+		.contact = ParseSharedContact(map[u"contact"_q]),
 	};
 }
 
@@ -1042,6 +1076,13 @@ void Service::votePoll(int64 messageId, const std::vector<int> &options) {
 void Service::endPoll(int64 messageId) {
 	send(QCborMap{
 		{ u"type"_q, u"end_poll"_q },
+		{ u"message_id"_q, messageId },
+	});
+}
+
+void Service::messageSharedContact(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"message_shared_contact"_q },
 		{ u"message_id"_q, messageId },
 	});
 }

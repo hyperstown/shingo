@@ -1,7 +1,7 @@
-//! Messages with something Shingo can't show yet: shared contacts,
-//! payments, donations, view-once media, polls Signal-Desktop would turn
-//! down and whatever a newer Signal sends. Rather than dropping them, Shingo stores a message that
-//! says what came, with what can be read of it, and points to the phone
+//! Messages with something Shingo can't show yet: payments, donations,
+//! view-once media, polls Signal-Desktop would turn down and whatever a
+//! newer Signal sends. Rather than dropping them, Shingo stores a message
+//! that says what came, with what can be read of it, and points to the phone
 //! in italics. The texts follow Signal-Desktop's
 //! (`icu:Poll--preview`, `icu:message--donation--unopened--label`,
 //! `icu:message--getDescription--disappearing-photo`,
@@ -56,24 +56,6 @@ pub fn of_message(message: &proto::DataMessage, outgoing: bool) -> Option<Notice
     {
         // One Signal-Desktop would turn down still leaves a trace.
         return Some(poll_notice(poll.question(), poll.options.iter().map(String::as_str)));
-    } else if let Some(contact) = message.contact.first() {
-        let name = contact.name.clone().unwrap_or_default();
-        return Some(contact_notice(
-            [
-                name.prefix(),
-                name.given_name(),
-                name.middle_name(),
-                name.family_name(),
-                name.suffix(),
-            ],
-            name.nickname(),
-            contact.organization(),
-            contact
-                .number
-                .iter()
-                .map(|number| number.value())
-                .chain(contact.email.iter().map(|email| email.value())),
-        ));
     } else if let Some(payment) = &message.payment {
         return Some(payment_notice(payment));
     } else if message.gift_badge.is_some() {
@@ -106,39 +88,6 @@ pub fn poll_notice<'a>(question: &str, options: impl IntoIterator<Item = &'a str
         options.into_iter().map(|option| format!("• {option}")),
         "Shingo can't show polls yet; vote on your phone.",
     )
-}
-
-/// A shared contact: its name, like Signal-Desktop's `getDisplayName`,
-/// then its numbers and addresses.
-pub fn contact_notice<'a>(
-    name: [&str; 5],
-    nickname: &str,
-    organization: &str,
-    values: impl IntoIterator<Item = &'a str>,
-) -> Notice {
-    let name = [full_name(name), nickname.trim().to_owned(), organization.trim().to_owned()]
-        .into_iter()
-        .find(|name| !name.is_empty())
-        .unwrap_or_else(|| "Unnamed".to_owned());
-    Notice::new(
-        &format!("Contact: {name}"),
-        values
-            .into_iter()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
-        "Shingo can't show shared contacts yet; open it on your phone to save it.",
-    )
-}
-
-/// A name from its parts, the empty ones left out.
-fn full_name(parts: [&str; 5]) -> String {
-    parts
-        .into_iter()
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn payment_notice(message: &proto::data_message::Payment) -> Notice {
@@ -222,27 +171,5 @@ mod tests {
 
         message.required_protocol_version = Some(PROTOCOL_VERSION + 1);
         assert!(of_message(&message, false).unwrap().body.starts_with("Unsupported message\n"));
-
-        let contact = proto::DataMessage {
-            contact: vec![proto::data_message::Contact {
-                name: Some(proto::data_message::contact::Name {
-                    given_name: Some("Jane".into()),
-                    family_name: Some("Doe".into()),
-                    ..Default::default()
-                }),
-                number: vec![proto::data_message::contact::Phone {
-                    value: Some("+15550001111".into()),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert!(
-            of_message(&contact, false)
-                .unwrap()
-                .body
-                .starts_with("Contact: Jane Doe\n+15550001111\n")
-        );
     }
 }

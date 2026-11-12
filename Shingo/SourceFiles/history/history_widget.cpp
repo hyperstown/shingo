@@ -13,6 +13,7 @@
 #include "export/export_box.h"
 #include "history/history_chat_actions.h"
 #include "history/history_choose_theme.h"
+#include "history/history_contact_box.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
 #include "history/history_edit_history_box.h"
@@ -1450,6 +1451,10 @@ rpl::producer<QString> Widget::profileRequests() const {
 	return _profileRequests.events();
 }
 
+rpl::producer<QString> Widget::chatRequests() const {
+	return _chatRequests.events();
+}
+
 void Widget::setInfoShown(bool shown) {
 	_infoToggle->setIconOverride(
 		shown ? &st::historyTopBarInfoActive : nullptr,
@@ -1542,6 +1547,24 @@ void Widget::createList() {
 	) | rpl::on_next([=](const Data::Message &message) {
 		_showBox(Box(EditHistoryBox, _session, message));
 	}, _list->lifetime());
+	// Like Signal-Desktop, the chat with someone shared is made as it's
+	// opened.
+	const auto messageContact = [=](const Data::Message &message) {
+		if (message.contact && !message.contact->chat.isEmpty()) {
+			_session->service()->messageSharedContact(message.id);
+			_chatRequests.fire_copy(message.contact->chat);
+		}
+	};
+	_list->contactRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		if (const auto &contact = message.contact) {
+			_showBox(Box(ContactBox, *contact, [=] {
+				messageContact(message);
+			}));
+		}
+	}, _list->lifetime());
+	_list->contactChatRequests(
+	) | rpl::on_next(messageContact, _list->lifetime());
 	_list->reactionPickerRequests(
 	) | rpl::on_next([=](const ListWidget::ReactionPickerRequest &request) {
 		showReactionPicker(request.messageId, request.globalPosition);

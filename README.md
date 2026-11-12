@@ -66,6 +66,9 @@ Early. Implemented so far:
 - Polls like Signal-Desktop's: the options with their votes as bars,
   click to vote (or take it back), View votes for who chose what, and End
   poll in the menu of yours; Poll in the attach menu of a group sends one
+- Shared contacts as a card with their photo, name and number: click it
+  for all their numbers, emails and addresses to copy, and Message opens
+  a chat with them when they're on Signal
 - Replies (click a quote to jump to the original; a reply to a photo or
   video sends a picture of it with the quote, like Signal's apps) and
   forwarding
@@ -202,7 +205,7 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: shared contacts, view-once media, stories.
+Not yet: view-once media, stories, sending or forwarding contacts.
 
 ## Building
 

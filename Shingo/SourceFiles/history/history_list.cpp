@@ -465,6 +465,14 @@ rpl::producer<Data::Message> ListWidget::pollVotesRequests() const {
 	return _pollVotesRequests.events();
 }
 
+rpl::producer<Data::Message> ListWidget::contactRequests() const {
+	return _contactRequests.events();
+}
+
+rpl::producer<Data::Message> ListWidget::contactChatRequests() const {
+	return _contactChatRequests.events();
+}
+
 rpl::producer<Data::Message> ListWidget::editHistoryRequests() const {
 	return _editHistoryRequests.events();
 }
@@ -526,6 +534,7 @@ bool ListWidget::canEdit(const Data::Message &message) const {
 		&& !message.deleted
 		&& !message.unsupported
 		&& !message.poll
+		&& !message.contact
 		&& !message.body.isEmpty()
 		&& !voice
 		&& (age <= kEditMaxAge || _session->isSelf(_conversationId));
@@ -594,6 +603,17 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 			}
 		}
 		result.poll = std::move(view);
+	} else if (const auto &contact = message.contact) {
+		auto view = ContactView{
+			.name = Ui::Text::String(st::msgMinWidth),
+			.details = (!contact->numbers.empty()
+				? contact->numbers.front().value
+				: !contact->emails.empty()
+				? contact->emails.front().value
+				: contact->organization),
+		};
+		view.name.setText(st::semiboldTextStyle, contact->name);
+		result.contact = std::move(view);
 	} else {
 		auto text = Data::RichText(_session, Data::MessageText(message));
 		const auto limit = _textLimits.find(message.id);
@@ -627,8 +647,11 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 		result.preview = std::move(made);
 	}
 	// With reactions the time goes next to them instead, and with a link
-	// preview or poll under it.
-	if (message.reactions.empty() && !result.preview && !result.poll) {
+	// preview, poll or contact under it.
+	if (message.reactions.empty()
+		&& !result.preview
+		&& !result.poll
+		&& !result.contact) {
 		auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
 		if (message.outgoing) {
 			skip += StatusWidth();
@@ -914,6 +937,18 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 				st::historyPollWidth + padding.left() + padding.right(),
 				bubbleMax));
 	}
+	if (const auto &contact = element.contact) {
+		const auto natural = std::max(
+			st::historyContactMinWidth,
+			st::historyContactPhotoSize
+				+ st::historyContactPhotoSkip
+				+ std::max(
+					contact->name.maxWidth(),
+					st::normalFont->width(contact->details)));
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(natural + padding.left() + padding.right(), bubbleMax));
+	}
 
 	auto y = 0;
 	if (showName) {
@@ -1027,6 +1062,35 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 		y = top + height + padding.bottom();
 		if (reactions.empty()) {
 			// The time gets a line of its own under the poll.
+			y += st::msgDateFont->height;
+		}
+	} else if (auto &contact = element.contact) {
+		const auto inner = bubbleWidth - padding.left() - padding.right();
+		const auto top = quote
+			? (y + st::historyQuoteSkip)
+			: showName
+			? (y + st::msgMediaNameSkip)
+			: padding.top();
+		contact->rect = QRect(
+			padding.left(),
+			top,
+			inner,
+			st::historyContactPhotoSize);
+		auto bottom = contact->rect.y() + contact->rect.height();
+		if (!element.data.contact->chat.isEmpty()) {
+			contact->button = QRect(
+				padding.left(),
+				bottom + st::historyContactButtonTop,
+				inner,
+				st::historyContactButtonHeight);
+			bottom = contact->button.y() + contact->button.height();
+		} else {
+			contact->button = QRect();
+		}
+		element.textTop = top;
+		y = bottom + padding.bottom();
+		if (reactions.empty()) {
+			// The time gets a line of its own under the card.
 			y += st::msgDateFont->height;
 		}
 	} else if (element.media.empty()) {
@@ -1414,6 +1478,13 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 			return { .element = index, .pollVotes = true };
 		}
 	}
+	if (const auto &contact = i->contact) {
+		if (contact->button.contains(local)) {
+			return { .element = index, .contactMessage = true };
+		} else if (contact->rect.contains(local)) {
+			return { .element = index, .contact = true };
+		}
+	}
 	if (i->preview && i->preview->rect.contains(local)) {
 		return { .element = index, .link = i->preview->link };
 	}
@@ -1546,7 +1617,9 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 				|| over.link
 				|| over.call
 				|| over.pollOption >= 0
-				|| over.pollVotes)
+				|| over.pollVotes
+				|| over.contact
+				|| over.contactMessage)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -1572,6 +1645,10 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		votePoll(_elements[pressed.element], pressed.pollOption);
 	} else if (pressed.pollVotes) {
 		_pollVotesRequests.fire_copy(_elements[pressed.element].data);
+	} else if (pressed.contact) {
+		_contactRequests.fire_copy(_elements[pressed.element].data);
+	} else if (pressed.contactMessage) {
+		_contactChatRequests.fire_copy(_elements[pressed.element].data);
 	} else if (pressed.link) {
 		activate(pressed);
 	} else if (pressed.reaction >= 0) {
@@ -1681,6 +1758,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	const auto forwardable = !message.deleted
 		&& !message.unsupported
 		&& !message.poll
+		&& !message.contact
 		&& (!message.body.isEmpty() || !message.attachments.empty());
 	if (forwardable) {
 		_menu->addAction(u"Forward"_q, [=] {
@@ -1754,6 +1832,11 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			if (const auto &preview = i->data.linkPreview) {
 				if (const auto &image = preview->image) {
 					requestImage(*image);
+				}
+			}
+			if (const auto &contact = i->data.contact) {
+				if (const auto &avatar = contact->avatar) {
+					requestImage(*avatar);
 				}
 			}
 			paintElement(p, *i);
@@ -2165,6 +2248,9 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	if (element.poll) {
 		paintPoll(p, element);
 	}
+	if (element.contact) {
+		paintContact(p, element);
+	}
 	paintDate(p, element);
 }
 
@@ -2514,6 +2600,89 @@ void ListWidget::paintPoll(Painter &p, const Element &element) const {
 		p.setPen(secondaryFg);
 		p.drawText(footer, u"No votes"_q, QTextOption(Qt::AlignCenter));
 	}
+}
+
+void ListWidget::paintContact(Painter &p, const Element &element) const {
+	const auto &contact = *element.contact;
+	const auto &data = *element.data.contact;
+	const auto outgoing = element.data.outgoing;
+	const auto rect = contact.rect.translated(element.bubble.topLeft());
+	const auto size = st::historyContactPhotoSize;
+	paintContactPhoto(p, data, QRect(rect.topLeft(), QSize(size, size)));
+
+	const auto left = rect.x() + size + st::historyContactPhotoSkip;
+	const auto available = std::max(rect.x() + rect.width() - left, 1);
+	const auto lines = st::semiboldFont->height
+		+ (contact.details.isEmpty() ? 0 : st::normalFont->height);
+	const auto top = rect.y() + (size - lines) / 2;
+	p.setPen(outgoing
+		? outColor(st::historyTextOutFg, &BubbleColors::text)
+		: st::historyTextInFg->c);
+	contact.name.draw(p, {
+		.position = { left, top },
+		.outerWidth = width(),
+		.availableWidth = available,
+		.elisionLines = 1,
+	});
+	if (!contact.details.isEmpty()) {
+		p.setFont(st::normalFont);
+		p.setPen(outgoing
+			? outColor(st::msgOutDateFg, &BubbleColors::date)
+			: st::msgInDateFg->c);
+		p.drawTextLeft(
+			left,
+			top + st::semiboldFont->height,
+			width(),
+			st::normalFont->elided(contact.details, available));
+	}
+	if (!contact.button.isEmpty()) {
+		const auto button = contact.button.translated(
+			element.bubble.topLeft());
+		const auto fg = outgoing
+			? outColor(st::msgWaveformOutActive, &BubbleColors::fileBg)
+			: st::msgWaveformInActive->c;
+		auto line = fg;
+		line.setAlphaF(st::historyContactLineOpacity);
+		p.fillRect(
+			button.x(),
+			button.y(),
+			button.width(),
+			st::lineWidth,
+			line);
+		p.setFont(st::semiboldFont);
+		p.setPen(fg);
+		p.drawText(button, u"Message"_q, QTextOption(Qt::AlignCenter));
+	}
+}
+
+void ListWidget::paintContactPhoto(
+		QPainter &p,
+		const Data::SharedContact &contact,
+		QRect rect) const {
+	const auto avatar = contact.avatar
+		? _images.find(contact.avatar->id)
+		: end(_images);
+	if (avatar == end(_images)) {
+		Ui::PaintInitialsUserpic(
+			p,
+			rect,
+			contact.chat.isEmpty() ? contact.name : contact.chat,
+			contact.name);
+		return;
+	}
+	const auto &source = avatar->second;
+	auto &prepared = _previewPhotos[contact.avatar->id];
+	if (prepared.source != source.cacheKey()
+		|| prepared.size != rect.size()) {
+		auto shape = QPainterPath();
+		shape.addEllipse(QRectF(QPoint(), rect.size()));
+		prepared = {
+			.image = PrepareVisual(source, rect.size(), &shape),
+			.source = source.cacheKey(),
+			.size = rect.size(),
+		};
+	}
+	p.drawImage(rect.topLeft(), prepared.image);
 }
 
 // Signal-Desktop's handlePollOptionClicked: one choice replaces another

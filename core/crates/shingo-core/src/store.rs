@@ -352,6 +352,12 @@ const MIGRATIONS: &[&str] = &[
         body_ranges TEXT,
         PRIMARY KEY (message_id, sent_at)
     );",
+    // 32: contacts shared in messages, as JSON; their photo is an
+    // attachment at position -3.
+    "CREATE TABLE shared_contacts (
+        message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+        data TEXT NOT NULL
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";

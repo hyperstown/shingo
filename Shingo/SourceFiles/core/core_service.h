@@ -192,6 +192,8 @@ public:
 	void votePoll(int64 messageId, const std::vector<int> &options);
 	// Ends a poll of ours.
 	void endPoll(int64 messageId);
+	// "Message" on a shared contact: makes the chat with them, if needed.
+	void messageSharedContact(int64 messageId);
 	// Leaves a group, or declines being invited to it. The last admin
 	// makes `newAdmin` one first.
 	void leaveGroup(

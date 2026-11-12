@@ -21,6 +21,7 @@ use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::text;
 use crate::polls::NewPoll;
+use crate::shared_contacts::SharedContact;
 use crate::{long_text, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
@@ -229,6 +230,8 @@ struct Content {
     unsupported: bool,
     /// A poll, whose question is the body.
     poll: Option<NewPoll>,
+    /// A shared contact, whose name is the body, and its photo.
+    contact: Option<(SharedContact, Option<NewAttachment>)>,
 }
 
 fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
@@ -240,6 +243,7 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
             preview: None,
             unsupported: true,
             poll: None,
+            contact: None,
         };
     }
     if let Some(poll) = message.poll_create.as_ref().and_then(NewPoll::from_proto) {
@@ -250,6 +254,25 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
             preview: None,
             unsupported: false,
             poll: Some(poll),
+            contact: None,
+        };
+    }
+    if let Some(contact) = message.contact.first() {
+        let shared = SharedContact::from_proto(contact);
+        let avatar = contact
+            .avatar
+            .as_ref()
+            .and_then(|avatar| avatar.avatar.as_ref())
+            .map(|pointer| attachment(pointer, false))
+            .and_then(link_previews::preview_image);
+        return Content {
+            body: shared.name.clone(),
+            ranges: Vec::new(),
+            attachments: Vec::new(),
+            preview: None,
+            unsupported: false,
+            poll: None,
+            contact: Some((shared, avatar)),
         };
     }
     Content {
@@ -259,6 +282,7 @@ fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
         preview: link_preview(message),
         unsupported: false,
         poll: None,
+        contact: None,
     }
 }
 
@@ -973,6 +997,7 @@ impl Receiver {
         })?;
         self.mark_unsupported(&content, &mut stored)?;
         self.attach_poll(&content, &mut stored)?;
+        self.attach_contact(&content, &mut stored)?;
         if let Some(message) = &stored {
             self.store.unarchive_for_message(&conversation_id)?;
             if let Some(guid) = server_guid(envelope) {
@@ -1096,6 +1121,7 @@ impl Receiver {
         })?;
         self.mark_unsupported(&content, &mut stored)?;
         self.attach_poll(&content, &mut stored)?;
+        self.attach_contact(&content, &mut stored)?;
         self.wanted.expiry.notify_one();
         if stored.is_some() {
             self.store.unarchive_for_message(&conversation_id)?;
@@ -1507,6 +1533,25 @@ impl Receiver {
             }
         }
         Ok(events)
+    }
+
+    /// Keeps a shared contact's card and fetches its photo.
+    fn attach_contact(
+        &self,
+        content: &Content,
+        stored: &mut Option<crate::messages::Message>,
+    ) -> Result<()> {
+        let (Some((contact, avatar)), Some(message)) = (&content.contact, stored.as_mut()) else {
+            return Ok(());
+        };
+        self.store.insert_shared_contact(message.id, contact, avatar.as_ref())?;
+        if let Some(avatar) = avatar {
+            self.queue_downloads(std::slice::from_ref(avatar));
+        }
+        if let Some(reloaded) = self.store.message(message.id)? {
+            *message = reloaded;
+        }
+        Ok(())
     }
 
     fn attach_poll(
@@ -2182,6 +2227,53 @@ mod tests {
         // Once she's a contact, what she brought us into is accepted too.
         receiver.store.set_contact_state(&alice_id, true, false, false).unwrap();
         assert!(accepted(&group_id));
+    }
+
+    #[test]
+    fn shared_contacts_keep_their_card() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let alice_id = alice.aci.service_id_string();
+        let dana = Aci::from_uuid_bytes([7; 16]);
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                timestamp: Some(now),
+                contact: vec![proto::data_message::Contact {
+                    name: Some(proto::data_message::contact::Name {
+                        given_name: Some("Dana".into()),
+                        family_name: Some("Scully".into()),
+                        ..Default::default()
+                    }),
+                    number: vec![proto::data_message::contact::Phone {
+                        value: Some("+15550000123".into()),
+                        r#type: Some(proto::data_message::contact::phone::Type::Mobile.into()),
+                        label: None,
+                    }],
+                    aci_binary: Some(dana.service_id_binary()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        deliver(&receiver, &our_address, &mut alice, &content, now);
+        let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+        let message = messages.iter().find(|message| message.contact.is_some()).unwrap();
+        assert_eq!(message.body, "Dana Scully");
+        assert!(!message.unsupported);
+        let contact = message.contact.as_ref().unwrap();
+        assert_eq!(contact.numbers[0].label, "mobile");
+        // Someone on Signal can be messaged; the chat is made when that
+        // happens, known by the sharer's name for them until we see their
+        // profile.
+        let dana_id = dana.service_id_string();
+        assert_eq!(contact.chat.as_deref(), Some(dana_id.as_str()));
+        assert!(receiver.store.conversation(&dana_id).unwrap().is_none());
+        receiver.store.remember_shared_contact(contact).unwrap();
+        let conversation = receiver.store.conversation(&dana_id).unwrap().unwrap();
+        assert_eq!(conversation.title, "Dana Scully");
+        let chat = receiver.store.conversation(&alice_id).unwrap().unwrap();
+        assert_eq!(chat.preview_media.as_deref(), Some("Contact"));
     }
 
     #[test]

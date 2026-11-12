@@ -132,8 +132,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (`GroupUpdate::PollEnded`, also in 1:1 chats).
 - Attachments at a negative position aren't files of the message: -1
   is a link preview's picture, -2 a long text (`text/x-signal-plain`,
-  `long_text.rs`), whose download becomes the body. What Shingo can't
-  show yet (shared contacts, payments, view-once media...) is
+  `long_text.rs`), whose download becomes the body, -3 a shared
+  contact's photo. Shared contacts (`shared_contacts.rs`) are messages
+  whose body is the name, with the card as JSON in `shared_contacts`;
+  "Message" follows Signal-Desktop's `resolveSharedContact`, and the
+  chat with a contact's ACI is made only when it's clicked. What Shingo
+  can't show yet (payments, view-once media...) is
   stored as a message whose body says what came, flagged `unsupported`
   (`unsupported.rs`), so nothing arrives without a trace.
 - Avatars and attachments are files under the data directory

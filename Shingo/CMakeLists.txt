@@ -111,6 +111,8 @@ PRIVATE
     history/history_chat_actions.h
     history/history_choose_theme.cpp
     history/history_choose_theme.h
+    history/history_contact_box.cpp
+    history/history_contact_box.h
     history/history_edit_history_box.cpp
     history/history_edit_history_box.h
     history/history_forward_box.cpp
@@ -145,6 +147,8 @@ PRIVATE
     info/info_panel.h
     info/info_peer_list.cpp
     info/info_peer_list.h
+    info/info_labeled_row.cpp
+    info/info_labeled_row.h
     info/info_profile.cpp
     info/info_profile.h
     info/info_safety_box.cpp

@@ -22,9 +22,10 @@ use crate::messages::{
 };
 use crate::proto::{self, backups};
 use crate::safety::VerifiedState;
+use crate::shared_contacts::SharedContact;
 use crate::store::{Store, StoreError};
 use crate::text::{BodyRange, TextStyle};
-use crate::unsupported::{self, Notice};
+use crate::unsupported;
 
 /// The only backup version there is, from Signal-Desktop's
 /// `BACKUP_VERSION`.
@@ -238,27 +239,6 @@ fn long_text(pointer: &backups::FilePointer) -> NewAttachment {
         attachment.state = long_text::download_state(attachment.size);
     }
     attachment
-}
-
-/// A shared contact, as a notice.
-fn contact_notice(contact: &backups::ContactAttachment) -> Notice {
-    let name = contact.name.clone().unwrap_or_default();
-    unsupported::contact_notice(
-        [
-            &name.prefix,
-            &name.given_name,
-            &name.middle_name,
-            &name.family_name,
-            &name.suffix,
-        ],
-        &name.nickname,
-        &contact.organization,
-        contact
-            .number
-            .iter()
-            .map(|number| number.value.as_str())
-            .chain(contact.email.iter().map(|email| email.value.as_str())),
-    )
 }
 
 fn message_attachment(attachment: &backups::MessageAttachment) -> Option<NewAttachment> {
@@ -851,6 +831,7 @@ impl<'a> Importer<'a> {
         let mut deleted = false;
         let mut notice = None;
         let mut poll = None;
+        let mut shared_contact = None;
         match content {
             Item::StandardMessage(message) => {
                 if let Some(text) = &message.text {
@@ -907,7 +888,14 @@ impl<'a> Importer<'a> {
                     self.counts.skipped += 1;
                     return Ok(());
                 };
-                notice = Some(contact_notice(contact));
+                let shared = SharedContact::from_backup(contact);
+                body.clone_from(&shared.name);
+                let avatar = contact
+                    .avatar
+                    .as_ref()
+                    .map(|avatar| attachment(avatar, 0, false))
+                    .and_then(link_previews::preview_image);
+                shared_contact = Some((shared, avatar));
                 reactions = &message.reactions;
             }
             Item::Poll(backup_poll) => {
@@ -1014,6 +1002,9 @@ impl<'a> Importer<'a> {
         }
         if let Some((new, backup_poll)) = poll {
             self.poll(id, &new, backup_poll, item.date_sent)?;
+        }
+        if let Some((contact, avatar)) = shared_contact {
+            self.store.insert_shared_contact(id, &contact, avatar.as_ref())?;
         }
         if !deleted {
             for revision in &item.revisions {
