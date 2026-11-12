@@ -130,6 +130,9 @@ namespace {
 		.requesting = role[u"requesting"_q].toBool(),
 		.canEdit = role[u"can_edit"_q].toBool(),
 		.canAddMembers = role[u"can_add_members"_q].toBool(),
+		.editAdminsOnly = role[u"edit_admins_only"_q].toBool(),
+		.addAdminsOnly = role[u"add_admins_only"_q].toBool(),
+		.announcementsOnly = role[u"announcements_only"_q].toBool(),
 	};
 }
 
@@ -1017,6 +1020,25 @@ void Service::updateGroup(
 	}
 	if (edit.avatar) {
 		map.insert(u"avatar"_q, *edit.avatar);
+	}
+	send(map);
+}
+
+void Service::setGroupPermissions(
+		const QString &conversationId,
+		const Data::GroupPermissions &permissions) {
+	auto map = QCborMap{
+		{ u"type"_q, u"set_group_permissions"_q },
+		{ u"conversation_id"_q, conversationId },
+	};
+	if (permissions.editAdminsOnly) {
+		map.insert(u"edit_admins_only"_q, *permissions.editAdminsOnly);
+	}
+	if (permissions.addAdminsOnly) {
+		map.insert(u"add_admins_only"_q, *permissions.addAdminsOnly);
+	}
+	if (permissions.sendAdminsOnly) {
+		map.insert(u"send_admins_only"_q, *permissions.sendAdminsOnly);
 	}
 	send(map);
 }

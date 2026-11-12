@@ -201,6 +201,9 @@ public:
 		const QString &conversationId,
 		const QString &member,
 		bool admin);
+	void setGroupPermissions(
+		const QString &conversationId,
+		const Data::GroupPermissions &permissions);
 	// Lets someone who asked through the group link in, or not.
 	void answerJoinRequest(
 		const QString &conversationId,

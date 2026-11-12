@@ -19,4 +19,11 @@ void EditGroupBox(
 	const QString &id,
 	const QString &description);
 
+// Signal-Desktop's group Permissions: who can edit the group, add
+// members and send messages, all members or only admins.
+void GroupPermissionsBox(
+	not_null<Ui::GenericBox*> box,
+	not_null<Data::Session*> session,
+	const QString &id);
+
 } // namespace Info

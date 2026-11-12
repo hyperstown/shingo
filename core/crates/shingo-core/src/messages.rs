@@ -129,6 +129,12 @@ pub struct GroupRole {
     /// May change the name, avatar, description and timer.
     pub can_edit: bool,
     pub can_add_members: bool,
+    /// Only admins may change the name, avatar, description and timer.
+    pub edit_admins_only: bool,
+    /// Only admins may add members.
+    pub add_admins_only: bool,
+    /// Only admins may send messages.
+    pub announcements_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2119,11 +2125,19 @@ fn group_role(
     id: &str,
 ) -> rusqlite::Result<GroupRole> {
     let local_aci = store.local_aci();
-    let (member, attributes_access, members_access) = connection
+    let (member, attributes_access, members_access, announcements_only) = connection
         .query_row(
-            "SELECT is_member, attributes_access, members_access FROM groups WHERE id = ?1",
+            "SELECT is_member, attributes_access, members_access, announcements_only
+             FROM groups WHERE id = ?1",
             [id],
-            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+            |row| {
+                Ok((
+                    row.get::<_, bool>(0)?,
+                    crate::groups::Access::from_column(row.get(1)?),
+                    crate::groups::Access::from_column(row.get(2)?),
+                    row.get::<_, bool>(3)?,
+                ))
+            },
         )
         .optional()?
         .unwrap_or_default();
@@ -2149,10 +2163,11 @@ fn group_role(
         last_admin: member && admin && admins == 1 && others > 0,
         invited: !member && invited,
         requesting: !member && requesting,
-        can_edit: member
-            && crate::groups::Access::from_column(attributes_access).allows(admin),
-        can_add_members: member
-            && crate::groups::Access::from_column(members_access).allows(admin),
+        can_edit: member && attributes_access.allows(admin),
+        can_add_members: member && members_access.allows(admin),
+        edit_admins_only: attributes_access == crate::groups::Access::Admin,
+        add_admins_only: members_access == crate::groups::Access::Admin,
+        announcements_only,
     })
 }
 

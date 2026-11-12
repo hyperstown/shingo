@@ -68,6 +68,10 @@ struct Conversation {
 	// May change the name, avatar, description and timer.
 	bool canEdit = false;
 	bool canAddMembers = false;
+	// Only admins may edit the group, add members or send messages.
+	bool editAdminsOnly = false;
+	bool addAdminsOnly = false;
+	bool announcementsOnly = false;
 };
 
 enum class AttachmentKind {
@@ -156,6 +160,14 @@ struct GroupLink {
 	QString avatar;
 	// "revoked", "banned", "ended" or "failed"; empty when it can be used.
 	QString error;
+};
+
+// Who may edit a group, add members and send messages: only admins or
+// all members; what's unset stays.
+struct GroupPermissions {
+	std::optional<bool> editAdminsOnly;
+	std::optional<bool> addAdminsOnly;
+	std::optional<bool> sendAdminsOnly;
 };
 
 // Changes to a group's name, description and avatar; what's unset stays.

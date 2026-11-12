@@ -562,12 +562,20 @@ void Widget::setupComposer() {
 			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
 		}
 		const auto conversation = _session->conversation(_id);
-		if (conversation && conversation->left && _request->isHidden()) {
+		const auto readOnly = conversation
+			&& !conversation->left
+			&& conversation->announcementsOnly
+			&& !conversation->admin;
+		if (conversation
+			&& (conversation->left || readOnly)
+			&& _request->isHidden()) {
 			p.setFont(st::normalFont);
 			p.setPen(st::historyComposeAreaFgService);
 			p.drawText(
 				_composer->rect(),
-				u"You can't send messages to this group because you're no longer a member."_q,
+				(readOnly
+					? u"Only admins can send messages."_q
+					: u"You can't send messages to this group because you're no longer a member."_q),
 				QTextOption(Qt::AlignCenter));
 		}
 	}, _composer->lifetime());
@@ -1121,9 +1129,10 @@ void Widget::showTimerMenu() {
 	const auto conversation = _session->conversation(_id);
 	if (!conversation) {
 		return;
-	} else if (conversation->group) {
-		// Groups change their timer on the group servers.
-		Ui::Toast::Show(window(), u"Change the group's timer on your phone."_q);
+	} else if (conversation->group && !conversation->canEdit) {
+		Ui::Toast::Show(
+			window(),
+			u"Only admins can change the timer of this group."_q);
 		return;
 	}
 	_menu = base::make_unique_q<Ui::PopupMenu>(this);
@@ -1565,7 +1574,8 @@ bool Widget::canSend() const {
 	return !conversation
 		|| (!conversation->left
 			&& !conversation->blocked
-			&& conversation->accepted);
+			&& conversation->accepted
+			&& (!conversation->announcementsOnly || conversation->admin));
 }
 
 void Widget::updateRequest() {

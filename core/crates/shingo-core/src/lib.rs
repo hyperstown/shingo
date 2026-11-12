@@ -354,6 +354,17 @@ pub enum Command {
         member: String,
         admin: bool,
     },
+    /// Who may edit the group, add members and send messages: what's
+    /// given changes to only admins or all members.
+    SetGroupPermissions {
+        conversation_id: String,
+        #[serde(default)]
+        edit_admins_only: Option<bool>,
+        #[serde(default)]
+        add_admins_only: Option<bool>,
+        #[serde(default)]
+        send_admins_only: Option<bool>,
+    },
     /// Lets someone who asked through the group link in, or not.
     AnswerJoinRequest {
         conversation_id: String,
@@ -4275,7 +4286,18 @@ impl Shared {
             }
         };
         if timer.version.is_none() {
-            self.push_error("Changing the timer of a group isn't supported yet.");
+            // A group's timer is part of the group, Signal-Desktop's
+            // updateExpirationTimer for groups.
+            let result = self
+                .change_group(
+                    &conversation_id,
+                    |secret, _| Ok(groups::timer_change(secret, seconds)),
+                    Vec::new(),
+                    true,
+                    None,
+                )
+                .await;
+            self.finish_group_change(&conversation_id, result, "Couldn't change the timer.");
             return;
         } else if timer.seconds == seconds {
             return;
@@ -4972,6 +4994,36 @@ impl Core {
                         .clone()
                         .remove_group_member(conversation_id, member),
                 );
+            }
+            Command::SetGroupPermissions {
+                conversation_id,
+                edit_admins_only,
+                add_admins_only,
+                send_admins_only,
+            } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn(async move {
+                    let result = shared
+                        .change_group(
+                            &conversation_id,
+                            |_, _| {
+                                Ok(groups::permissions_change(
+                                    edit_admins_only,
+                                    add_admins_only,
+                                    send_admins_only,
+                                ))
+                            },
+                            Vec::new(),
+                            true,
+                            None,
+                        )
+                        .await;
+                    shared.finish_group_change(
+                        &conversation_id,
+                        result,
+                        "Couldn't change the group's permissions.",
+                    );
+                });
             }
             Command::AnswerJoinRequest {
                 conversation_id,

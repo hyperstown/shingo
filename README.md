@@ -34,7 +34,10 @@ Early. Implemented so far:
   with or without the admins' approval, and can be copied or reset;
   admins approve or deny who asked to join (right-click them). Clicking
   a signal.group link shows the group and joins it, or asks to, which
-  can be taken back from the chat.
+  can be taken back from the chat. Admins choose who can edit the group,
+  add members and send messages (Permissions in its info), and a
+  group's disappearing timer changes from its info or the composer
+  like a 1:1 chat's.
   Blocking a group, or blocking or deleting its message request, leaves
   it, like Signal's "Block and Leave"
 - Contacts and groups from Signal's storage service, with the names from
@@ -84,8 +87,7 @@ Early. Implemented so far:
   you (on all your devices); messages that failed to send just disappear
 - Disappearing messages: timers set on either side apply here, messages
   disappear on time (counting from when you read them), and you can set
-  a 1:1 chat's timer from the chat info or the composer's timer button
-  (a group's timer changes on the phone for now)
+  a chat's timer from the chat info or the composer's timer button
 - Safety numbers: compare them (or scan the code) from View safety number
   in the chat info and mark contacts verified, synced with your phone
   both ways; a notice when a contact's safety number changes, and a

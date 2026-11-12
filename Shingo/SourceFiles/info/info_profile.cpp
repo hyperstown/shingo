@@ -681,6 +681,28 @@ void ProfileWidget::addDetails() {
 				copy(_info.description),
 			});
 		}
+		if (conversation->admin) {
+			const auto session = _session;
+			const auto id = _id;
+			const auto showBox = _showBox;
+			auto admins = QStringList();
+			if (conversation->editAdminsOnly) {
+				admins.push_back(u"edit"_q);
+			}
+			if (conversation->addAdminsOnly) {
+				admins.push_back(u"add members"_q);
+			}
+			if (conversation->announcementsOnly) {
+				admins.push_back(u"send"_q);
+			}
+			rows.push_back({
+				(admins.empty()
+					? u"All members can edit, add members and send"_q
+					: u"Only admins can "_q + admins.join(u", "_q)),
+				u"Permissions"_q,
+				[=] { showBox(Box(GroupPermissionsBox, session, id)); },
+			});
+		}
 		// Signal-Desktop's "Group link", for admins to manage and members
 		// to share.
 		if (conversation->admin || !_info.link.isEmpty()) {
@@ -740,11 +762,10 @@ void ProfileWidget::showTimerMenu() {
 	const auto conversation = _session->conversation(_id);
 	if (!conversation) {
 		return;
-	} else if (conversation->group) {
-		// Groups change their timer on the group servers.
+	} else if (conversation->group && !conversation->canEdit) {
 		Ui::Toast::Show(
 			window(),
-			u"Change the group's timer on your phone."_q);
+			u"Only admins can change the timer of this group."_q);
 		return;
 	}
 	_menu = base::make_unique_q<Ui::PopupMenu>(this);

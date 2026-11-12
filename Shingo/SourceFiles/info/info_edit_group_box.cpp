@@ -11,12 +11,14 @@
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
 #include "styles/palette.h"
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
+#include "styles/style_window.h"
 
 #include <QtGui/QCursor>
 #include <QtWidgets/QFileDialog>
@@ -187,6 +189,74 @@ void EditGroupBox(
 	});
 	box->addButton(rpl::single(u"Save"_q), save);
 	box->addButton(rpl::single(u"Cancel"_q), [=] {
+		box->closeBox();
+	});
+}
+
+void GroupPermissionsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Data::Session*> session,
+		const QString &id) {
+	box->setTitle(rpl::single(u"Permissions"_q));
+	box->setWidth(st::boxWideWidth);
+	const auto service = session->service();
+	const auto current = [=] {
+		const auto conversation = session->conversation(id);
+		return conversation ? *conversation : Data::Conversation();
+	};
+	auto changes = rpl::single(
+		rpl::empty
+	) | rpl::then(session->conversationUpdated(
+	) | rpl::filter([=](const Data::Conversation &conversation) {
+		return (conversation.id == id);
+	}) | rpl::to_empty) | rpl::start_spawning(box->lifetime());
+
+	const auto add = [&](
+			const QString &title,
+			const QString &about,
+			bool Data::Conversation::*admins,
+			std::optional<bool> Data::GroupPermissions::*change) {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(box, title, st::settingsSectionTitle),
+			st::settingsSectionTitlePadding);
+		const auto toggle = box->addRow(
+			object_ptr<Ui::PillButton>(
+				box,
+				rpl::single(u"Only admins"_q),
+				st::settingsToggle),
+			style::margins());
+		toggle->toggleOn(rpl::duplicate(changes) | rpl::map([=] {
+			return current().*admins;
+		}));
+		toggle->toggledChanges(
+		) | rpl::filter([=](bool only) {
+			return only != current().*admins;
+		}) | rpl::on_next([=](bool only) {
+			auto permissions = Data::GroupPermissions();
+			permissions.*change = only;
+			service->setGroupPermissions(id, permissions);
+		}, toggle->lifetime());
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(box, about, st::boxDividerLabel),
+			st::settingsAboutPadding);
+	};
+	add(
+		u"Who can edit group info"_q,
+		u"Choose who can edit the group's name, photo, description and "
+			"disappearing messages timer."_q,
+		&Data::Conversation::editAdminsOnly,
+		&Data::GroupPermissions::editAdminsOnly);
+	add(
+		u"Who can add members"_q,
+		u"Choose who can add members to this group."_q,
+		&Data::Conversation::addAdminsOnly,
+		&Data::GroupPermissions::addAdminsOnly);
+	add(
+		u"Who can send messages"_q,
+		u"Choose who can send messages to the group."_q,
+		&Data::Conversation::announcementsOnly,
+		&Data::GroupPermissions::sendAdminsOnly);
+	box->addButton(rpl::single(u"Close"_q), [=] {
 		box->closeBox();
 	});
 }

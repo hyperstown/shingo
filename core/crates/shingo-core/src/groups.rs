@@ -1225,6 +1225,53 @@ pub fn link_change(
     }
 }
 
+/// The disappearing message timer, 0 for off. Mirrors
+/// `buildDisappearingMessagesTimerChange`.
+pub fn timer_change(secret: &GroupSecretParams, seconds: u32) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    proto::group_change::Actions {
+        modify_disappearing_message_timer: Some(actions::ModifyDisappearingMessageTimerAction {
+            timer: encrypt_blob(
+                secret,
+                group_attribute_blob::Content::DisappearingMessagesDuration(seconds),
+            ),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Who may edit the group, add members and send messages: all members,
+/// or only admins. Mirrors `buildAccessControlAttributesChange`,
+/// `buildAccessControlMembersChange` and `buildAnnouncementsOnlyChange`.
+pub fn permissions_change(
+    edit_admins_only: Option<bool>,
+    add_admins_only: Option<bool>,
+    send_admins_only: Option<bool>,
+) -> proto::group_change::Actions {
+    use proto::group_change::actions;
+    let access = |admins: bool| {
+        if admins { Access::Admin } else { Access::Member }.to_proto().into()
+    };
+    proto::group_change::Actions {
+        modify_attributes_access: edit_admins_only.map(|admins| {
+            actions::ModifyAttributesAccessControlAction {
+                attributes_access: access(admins),
+            }
+        }),
+        modify_member_access: add_admins_only.map(|admins| {
+            actions::ModifyMembersAccessControlAction {
+                members_access: access(admins),
+            }
+        }),
+        modify_announcements_only: send_admins_only.map(|admins| {
+            actions::ModifyAnnouncementsOnlyAction {
+                announcements_only: admins,
+            }
+        }),
+        ..Default::default()
+    }
+}
+
 /// A group's signal.group link. Mirrors `buildGroupLink`.
 pub fn invite_link(master_key: &[u8], password: &[u8]) -> String {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1306,6 +1353,15 @@ pub enum GroupUpdate {
     Admin { member: String, admin: bool },
     Timer { seconds: u32 },
     AnnouncementsOnly { enabled: bool },
+    /// Who may change the name, avatar, description and timer.
+    EditAccess { admins: bool },
+    /// Who may add members.
+    MembersAccess { admins: bool },
+    /// The group link turned on, with or without the admins' approval.
+    LinkOn { approval: bool },
+    LinkOff,
+    LinkReset,
+    LinkApproval { enabled: bool },
     Terminated,
     /// We made the group, here.
     Created,
@@ -1441,6 +1497,34 @@ pub fn decode_change(secret: &GroupSecretParams, signed: &[u8]) -> Option<GroupC
             enabled: announcements.announcements_only,
         });
     }
+    if let Some(access) = &actions.modify_attributes_access {
+        updates.push(GroupUpdate::EditAccess {
+            admins: Access::from_proto(access.attributes_access) == Access::Admin,
+        });
+    }
+    if let Some(access) = &actions.modify_member_access {
+        updates.push(GroupUpdate::MembersAccess {
+            admins: Access::from_proto(access.members_access) == Access::Admin,
+        });
+    }
+    // Without the state before, a new password with the access is a link
+    // turned on, and the access alone the approval changing.
+    let link_access = actions
+        .modify_add_from_invite_link_access
+        .as_ref()
+        .map(|access| Access::from_proto(access.add_from_invite_link_access));
+    let new_password = actions.modify_invite_link_password.is_some();
+    match (link_access, new_password) {
+        (Some(Access::Nobody), _) => updates.push(GroupUpdate::LinkOff),
+        (Some(access), true) => updates.push(GroupUpdate::LinkOn {
+            approval: access == Access::Admin,
+        }),
+        (Some(access), false) => updates.push(GroupUpdate::LinkApproval {
+            enabled: access == Access::Admin,
+        }),
+        (None, true) => updates.push(GroupUpdate::LinkReset),
+        (None, false) => {}
+    }
     if actions.terminate_group.is_some() {
         updates.push(GroupUpdate::Terminated);
     }
@@ -1560,6 +1644,28 @@ pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<Strin
                 "{} set the disappearing message time to {}.",
                 by(),
                 format_duration(*seconds)
+            ),
+            GroupUpdate::EditAccess { admins } => format!(
+                "{} changed who can edit group info to \u{201C}{}.\u{201D}",
+                by(),
+                if *admins { "Only admins" } else { "All members" }
+            ),
+            GroupUpdate::MembersAccess { admins } => format!(
+                "{} changed who can edit group membership to \u{201C}{}.\u{201D}",
+                by(),
+                if *admins { "Only admins" } else { "All members" }
+            ),
+            GroupUpdate::LinkOn { approval } => format!(
+                "{} turned on the group link with admin approval {}.",
+                by(),
+                if *approval { "enabled" } else { "disabled" }
+            ),
+            GroupUpdate::LinkOff => format!("{} turned off the group link.", by()),
+            GroupUpdate::LinkReset => format!("{} reset the group link.", by()),
+            GroupUpdate::LinkApproval { enabled } => format!(
+                "{} {} admin approval for the group link.",
+                by(),
+                if *enabled { "enabled" } else { "disabled" }
             ),
             GroupUpdate::AnnouncementsOnly { enabled: true } => format!(
                 "{} changed the group settings to only allow admins to send messages.",
@@ -1741,6 +1847,40 @@ mod tests {
         let cancelled = answer_request_change(&secret, &state, us, false, us);
         assert_eq!(cancelled.delete_members_pending_admin_approval.len(), 1);
         assert!(cancelled.add_members_banned.is_empty());
+    }
+
+    #[test]
+    fn settings_changes_and_their_notices() {
+        let secret = secret_params(&[7u8; 32]).unwrap();
+        let timer = timer_change(&secret, 3600);
+        assert_eq!(
+            decrypt_blob(&secret, &timer.modify_disappearing_message_timer.unwrap().timer),
+            Some(group_attribute_blob::Content::DisappearingMessagesDuration(3600))
+        );
+        let permissions = permissions_change(Some(true), None, Some(false));
+        assert_eq!(
+            permissions.modify_attributes_access.unwrap().attributes_access(),
+            access_control::AccessRequired::Administrator
+        );
+        assert!(permissions.modify_member_access.is_none());
+        assert!(!permissions.modify_announcements_only.unwrap().announcements_only);
+
+        let name = |id: &str| (id != "me").then(|| id.to_uppercase());
+        let change = GroupChange {
+            actor: Some("alice".into()),
+            revision: 2,
+            updates: vec![
+                GroupUpdate::EditAccess { admins: true },
+                GroupUpdate::LinkOn { approval: false },
+                GroupUpdate::LinkReset,
+            ],
+        };
+        assert_eq!(
+            describe_change(&change, name),
+            "ALICE changed who can edit group info to \u{201C}Only admins.\u{201D}\n\
+             ALICE turned on the group link with admin approval disabled.\n\
+             ALICE reset the group link."
+        );
     }
 
     #[test]
