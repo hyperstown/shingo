@@ -114,7 +114,7 @@ MediaWidget::MediaWidget(
 	}, lifetime());
 }
 
-rpl::producer<Data::Attachment> MediaWidget::openRequests() const {
+rpl::producer<Data::MediaGallery> MediaWidget::openRequests() const {
 	return _openRequests.events();
 }
 
@@ -369,7 +369,19 @@ void MediaWidget::activate(const Data::MediaItem &item) {
 	switch (attachment.state) {
 	case State::Ready:
 		if (attachment.shownInline()) {
-			_openRequests.fire_copy(attachment);
+			auto gallery = Data::MediaGallery();
+			for (const auto &item : _items) {
+				const auto &shown = item.attachment;
+				if (shown.shownInline()
+					&& shown.state == State::Ready
+					&& !shown.path.isEmpty()) {
+					if (shown.id == attachment.id) {
+						gallery.index = int(gallery.items.size());
+					}
+					gallery.items.push_back(shown);
+				}
+			}
+			_openRequests.fire(std::move(gallery));
 		} else if (attachment.audio() && !attachment.path.isEmpty()) {
 			auto &player = _session->audio();
 			const auto &state = player.state();

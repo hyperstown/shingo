@@ -1367,8 +1367,10 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	});
 }
 
-void Widget::showMedia(const Data::Attachment &attachment) {
-	Ui::CreateChild<Media::Viewer>(window(), _session, attachment);
+void Widget::showMedia(Data::MediaGallery gallery) {
+	if (!gallery.items.empty()) {
+		Ui::CreateChild<Media::Viewer>(window(), _session, std::move(gallery));
+	}
 }
 
 void Widget::dragEnterEvent(QDragEnterEvent *e) {
@@ -1498,8 +1500,8 @@ void Widget::createList() {
 		}
 	}, _list->lifetime());
 	_list->mediaOpenRequests(
-	) | rpl::on_next([=](const Data::Attachment &attachment) {
-		showMedia(attachment);
+	) | rpl::on_next([=](Data::MediaGallery gallery) {
+		showMedia(std::move(gallery));
 	}, _list->lifetime());
 	_list->editRequests(
 	) | rpl::on_next([=](const Data::Message &message) {

@@ -35,8 +35,7 @@ people, in stages:
   which is slow in big groups), and group send endorsements, so members
   whose profile key we don't have get sealed messages too instead of
   unsealed ones.
-- Photo albums laid out as a grid, edit history, thumbnails in the
-  replies we send, animated GIFs playing in the chat (they play in the
+- Edit history, thumbnails in the replies we send, animated GIFs playing in the chat (they play in the
   viewer), a group's avatar when creating it.
 
 ## Not code

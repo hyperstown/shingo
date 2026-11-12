@@ -48,24 +48,26 @@ constexpr auto kTimeRoom = crl::time(10 * 60 * 1000);
 Viewer::Viewer(
 	QWidget *parent,
 	not_null<Data::Session*> session,
-	const Data::Attachment &attachment)
+	Data::MediaGallery gallery)
 : RpWidget(parent)
 , _session(session)
-, _attachment(attachment)
+, _items(std::move(gallery.items))
 , _save(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewSave))
-, _close(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewClose)) {
+, _close(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewClose))
+, _previous(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewPrevious))
+, _next(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewNext))
+, _play(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewPlayButton))
+, _mute(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewVolumeButton)) {
+	Expects(!_items.empty());
+
 	_save->setClickedCallback([=] { save(); });
 	_close->setClickedCallback([=] { close(); });
-	if (controlled()) {
-		_play = Ui::CreateChild<Ui::IconButton>(
-			this,
-			st::mediaviewPlayButton);
-		_play->setClickedCallback([=] { togglePlayback(); });
-		_mute = Ui::CreateChild<Ui::IconButton>(
-			this,
-			st::mediaviewVolumeButton);
-		_mute->setClickedCallback([=] { toggleMute(); });
-	}
+	_previous->setClickedCallback([=] { showItem(_index - 1); });
+	_next->setClickedCallback([=] { showItem(_index + 1); });
+	_play->setClickedCallback([=] { togglePlayback(); });
+	_mute->setClickedCallback([=] { toggleMute(); });
+	_index = std::clamp(gallery.index, 0, int(_items.size()) - 1);
+	_attachment = _items[_index];
 
 	base::install_event_filter(this, parent, [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::Resize) {
@@ -73,8 +75,7 @@ Viewer::Viewer(
 		}
 		return base::EventFilterResult::Continue;
 	});
-	updateGeometry();
-	load();
+	showItem(_index);
 
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
@@ -95,11 +96,46 @@ bool Viewer::controlled() const {
 		&& (_attachment.kind != Data::AttachmentKind::Gif);
 }
 
+void Viewer::showItem(int index) {
+	if (index < 0 || index >= int(_items.size())) {
+		return;
+	}
+	++_generation;
+	clearPlayer();
+	_index = index;
+	_attachment = _items[index];
+	_image = QImage();
+	_position = _duration = 0;
+	_playing = _ended = _seeking = false;
+	_play->setIconOverride(nullptr, nullptr);
+	_mute->setIconOverride(nullptr, nullptr);
+	_play->setVisible(controlled());
+	_mute->setVisible(controlled());
+	_previous->setVisible(_index > 0);
+	_next->setVisible(_index + 1 < int(_items.size()));
+	updateGeometry();
+	load();
+	update();
+}
+
+void Viewer::clearPlayer() {
+	if (_player) {
+		_player->stop();
+	}
+	_player = nullptr;
+	_sink = nullptr;
+	_output = nullptr;
+	_buffer = nullptr;
+}
+
 void Viewer::updateGeometry() {
 	setGeometry(parentWidget()->rect());
 	_close->moveToRight(0, 0);
 	_save->moveToRight(_close->width(), 0);
-	if (_play) {
+	const auto middle = (height() - _previous->height()) / 2;
+	_previous->moveToLeft(0, middle);
+	_next->moveToRight(0, middle);
+	if (controlled()) {
 		const auto controls = controlsRect();
 		const auto &padding = st::mediaviewControlsPadding;
 		_play->moveToLeft(
@@ -113,13 +149,19 @@ void Viewer::updateGeometry() {
 
 void Viewer::load() {
 	const auto weak = base::make_weak(this);
+	const auto generation = _generation;
+	const auto current = [=] {
+		return weak && (_generation == generation);
+	};
 	if (!_attachment.video()) {
 		const auto path = _attachment.path;
 		crl::async([=] {
 			auto image = ReadImage(path);
 			crl::on_main(weak, [=, image = std::move(image)]() mutable {
-				_image = std::move(image);
-				update();
+				if (current()) {
+					_image = std::move(image);
+					update();
+				}
 			});
 		});
 		return;
@@ -129,7 +171,7 @@ void Viewer::load() {
 		crl::async([=] {
 			auto image = ReadImage(thumbnail);
 			crl::on_main(weak, [=, image = std::move(image)]() mutable {
-				if (_image.isNull()) {
+				if (current() && _image.isNull()) {
 					_image = std::move(image);
 					update();
 				}
@@ -140,7 +182,9 @@ void Viewer::load() {
 	crl::async([=] {
 		auto data = ReadFile(path);
 		crl::on_main(weak, [=, data = std::move(data)]() mutable {
-			play(std::move(data));
+			if (current()) {
+				play(std::move(data));
+			}
 		});
 	});
 }
@@ -224,11 +268,9 @@ void Viewer::play(QByteArray data) {
 }
 
 void Viewer::updatePlayIcon() {
-	if (_play) {
-		_play->setIconOverride(
-			_playing ? &st::mediaviewPauseIcon : nullptr,
-			_playing ? &st::mediaviewPauseIconOver : nullptr);
-	}
+	_play->setIconOverride(
+		_playing ? &st::mediaviewPauseIcon : nullptr,
+		_playing ? &st::mediaviewPauseIconOver : nullptr);
 }
 
 void Viewer::togglePlayback() {
@@ -332,7 +374,7 @@ QRect Viewer::controlsRect() const {
 }
 
 QRect Viewer::seekRect() const {
-	if (!_play) {
+	if (!controlled()) {
 		return QRect();
 	}
 	const auto controls = controlsRect();
@@ -396,6 +438,13 @@ void Viewer::paintEvent(QPaintEvent *e) {
 	if (controlled()) {
 		paintControls(p);
 	}
+	if (_items.size() > 1) {
+		p.setFont(st::mediaviewCounterFont);
+		p.setPen(st::mediaviewControlFg);
+		p.drawText(
+			st::mediaviewCounterPosition,
+			u"%1 of %2"_q.arg(_index + 1).arg(_items.size()));
+	}
 }
 
 void Viewer::paintControls(QPainter &p) {
@@ -458,6 +507,10 @@ void Viewer::keyPressEvent(QKeyEvent *e) {
 		close();
 	} else if (e->matches(QKeySequence::Save)) {
 		save();
+	} else if ((key == Qt::Key_Left || key == Qt::Key_Right)
+		&& _items.size() > 1) {
+		// Like Signal-Desktop's lightbox, the arrows go through the album.
+		showItem(_index + ((key == Qt::Key_Left) ? -1 : 1));
 	} else if (!controlled()) {
 		return;
 	} else if (key == Qt::Key_Space || key == Qt::Key_K) {

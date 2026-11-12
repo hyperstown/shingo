@@ -169,6 +169,8 @@ PRIVATE
     ui/button_icon.h
     ui/format.cpp
     ui/format.h
+    ui/grouped_layout.cpp
+    ui/grouped_layout.h
     ui/logo.cpp
     ui/logo.h
     ui/masked_image.cpp

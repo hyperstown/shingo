@@ -188,6 +188,13 @@ struct AttachmentMedia {
 	QSize dimensions;
 };
 
+// Photos and videos for the viewer: an album or a chat's media, from the
+// one clicked.
+struct MediaGallery {
+	std::vector<Attachment> items;
+	int index = 0;
+};
+
 // A file to send, described the way the core wants it.
 struct OutgoingFile {
 	QString path;

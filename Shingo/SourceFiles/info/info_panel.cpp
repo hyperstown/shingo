@@ -108,7 +108,7 @@ rpl::producer<QString> Panel::chatRequests() const {
 	return _chatRequests.events();
 }
 
-rpl::producer<Data::Attachment> Panel::mediaOpenRequests() const {
+rpl::producer<Data::MediaGallery> Panel::mediaOpenRequests() const {
 	return _mediaOpenRequests.events();
 }
 

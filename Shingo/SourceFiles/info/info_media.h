@@ -22,8 +22,9 @@ public:
 		const QString &conversationId,
 		Data::MediaKind kind);
 
-	// Photos and videos to show in the viewer.
-	[[nodiscard]] rpl::producer<Data::Attachment> openRequests() const;
+	// Photos and videos to show in the viewer, with the others shown
+	// here to go through.
+	[[nodiscard]] rpl::producer<Data::MediaGallery> openRequests() const;
 
 protected:
 	int resizeGetHeight(int newWidth) override;
@@ -65,7 +66,7 @@ private:
 	base::flat_map<int64, Thumbnail> _thumbnails;
 	int _selected = -1;
 	int _pressed = -1;
-	rpl::event_stream<Data::Attachment> _openRequests;
+	rpl::event_stream<Data::MediaGallery> _openRequests;
 
 };
 

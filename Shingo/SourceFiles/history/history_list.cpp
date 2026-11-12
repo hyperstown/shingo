@@ -12,6 +12,7 @@
 #include "ui/blurhash.h"
 #include "ui/emoji_config.h"
 #include "ui/format.h"
+#include "ui/grouped_layout.h"
 #include "ui/masked_image.h"
 #include "ui/painter.h"
 #include "ui/userpic.h"
@@ -50,6 +51,10 @@ constexpr auto kSpinnerPeriod = crl::time(1200);
 
 // Blurred previews are decoded this small and scaled up.
 constexpr auto kBlurSize = 32;
+
+// An album shows this many tiles, the last saying how many more there
+// are, like Telegram's albums of at most 10.
+constexpr auto kAlbumMaxTiles = 10;
 
 // A message we jump to blinks for this long.
 constexpr auto kHighlightDuration = crl::time(1500);
@@ -154,6 +159,16 @@ const auto kReadMoreUrl = u"internal:read_more"_q;
 			std::max(size.height(), st::minPhotoSize));
 	}
 	return size;
+}
+
+// Photos and videos shown together as an album: two or more of them.
+[[nodiscard]] bool IsAlbumTile(const Data::Attachment &attachment) {
+	return attachment.shownInline()
+		&& (attachment.kind != Data::AttachmentKind::Sticker);
+}
+
+[[nodiscard]] int AlbumCount(const std::vector<Data::Attachment> &list) {
+	return int(ranges::count_if(list, IsAlbumTile));
 }
 
 [[nodiscard]] int QuoteHeight() {
@@ -408,7 +423,7 @@ rpl::producer<int> ListWidget::heightAddedAbove() const {
 	return _heightAddedAbove.events();
 }
 
-rpl::producer<Data::Attachment> ListWidget::mediaOpenRequests() const {
+rpl::producer<Data::MediaGallery> ListWidget::mediaOpenRequests() const {
 	return _mediaOpenRequests.events();
 }
 
@@ -811,8 +826,17 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 			std::min(nameWidth, textMax) + padding.left() + padding.right());
 	}
 	auto hasVisual = false;
+	const auto album = (AlbumCount(element.data.attachments) > 1);
+	if (album) {
+		hasVisual = true;
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(st::maxMediaSize, bubbleMax));
+	}
 	for (const auto &media : element.media) {
-		if (media.data.shownInline()) {
+		if (album && IsAlbumTile(media.data)) {
+			continue;
+		} else if (media.data.shownInline()) {
 			hasVisual = true;
 			bubbleWidth = std::max(
 				bubbleWidth,
@@ -894,7 +918,49 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 		y += st::msgMediaNameSkip;
 	}
 	auto first = true;
+	auto albumDone = false;
+	element.albumMore = 0;
 	for (auto &media : element.media) {
+		if (album && IsAlbumTile(media.data)) {
+			if (albumDone) {
+				continue;
+			}
+			// Telegram's album layout, all tiles at once.
+			albumDone = true;
+			if (!first) {
+				y += st::msgMediaSkip;
+			}
+			first = false;
+			auto tiles = std::vector<not_null<Media*>>();
+			for (auto &tile : element.media) {
+				if (IsAlbumTile(tile.data)) {
+					if (int(tiles.size()) < kAlbumMaxTiles) {
+						tiles.push_back(&tile);
+					} else {
+						tile.rect = QRect();
+						++element.albumMore;
+					}
+				}
+			}
+			auto sizes = ranges::views::all(
+				tiles
+			) | ranges::views::transform([](not_null<Media*> tile) {
+				const auto size = tile->data.dimensions;
+				return size.isEmpty() ? QSize(1, 1) : size;
+			}) | ranges::to_vector;
+			const auto layout = Ui::LayoutMediaGroup(
+				sizes,
+				bubbleWidth,
+				st::historyAlbumMinWidth,
+				st::historyAlbumSkip);
+			auto bottom = 0;
+			for (auto i = 0, count = int(tiles.size()); i != count; ++i) {
+				tiles[i]->rect = layout[i].geometry.translated(0, y);
+				bottom = std::max(bottom, layout[i].geometry.bottom() + 1);
+			}
+			y += bottom;
+			continue;
+		}
 		if (!first && media.data.shownInline()) {
 			y += st::msgMediaSkip;
 		}
@@ -1330,12 +1396,37 @@ auto ListWidget::media(Hit hit) const -> const Media * {
 	return &_elements[hit.element].media[hit.media];
 }
 
+// The photos and videos of its message ready to show, from it.
+Data::MediaGallery ListWidget::albumOf(
+		const Data::Attachment &attachment) const {
+	auto result = Data::MediaGallery{ .items = { attachment } };
+	for (const auto &element : _elements) {
+		const auto &list = element.data.attachments;
+		if (!ranges::contains(list, attachment.id, &Data::Attachment::id)) {
+			continue;
+		}
+		result.items.clear();
+		for (const auto &item : list) {
+			if (item.shownInline()
+				&& item.state == Data::AttachmentState::Ready
+				&& !item.path.isEmpty()) {
+				if (item.id == attachment.id) {
+					result.index = int(result.items.size());
+				}
+				result.items.push_back(item);
+			}
+		}
+		break;
+	}
+	return result;
+}
+
 void ListWidget::activate(const Data::Attachment &attachment) {
 	using State = Data::AttachmentState;
 	switch (attachment.state) {
 	case State::Ready:
 		if (attachment.shownInline()) {
-			_mediaOpenRequests.fire_copy(attachment);
+			_mediaOpenRequests.fire(albumOf(attachment));
 		} else if (!attachment.path.isEmpty()) {
 			::Media::OpenFile(attachment.path, attachment.fileName);
 		}
@@ -1568,7 +1659,7 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			paintService(p, *i);
 		} else {
 			for (const auto &media : i->media) {
-				if (media.data.shownInline()) {
+				if (media.data.shownInline() && !media.rect.isEmpty()) {
 					requestImage(media.data);
 				}
 				if (::Media::Prober::Wanted(media.data)) {
@@ -2430,6 +2521,9 @@ void ListWidget::paintVisual(
 		QPainter &p,
 		const Element &element,
 		const Media &media) const {
+	if (media.rect.isEmpty()) {
+		return;
+	}
 	const auto rect = media.rect.translated(element.bubble.topLeft());
 	const auto id = media.data.id;
 	const auto i = _images.find(id);
@@ -2475,6 +2569,24 @@ void ListWidget::paintVisual(
 	}
 	if (media.data.video()) {
 		paintVideoInfo(p, element, media);
+	}
+	// "+3" over the last tile of an album that has more.
+	if (element.albumMore > 0) {
+		auto lastTile = (const Media*)nullptr;
+		for (const auto &tile : element.media) {
+			if (IsAlbumTile(tile.data) && !tile.rect.isEmpty()) {
+				lastTile = &tile;
+			}
+		}
+		if (lastTile == &media) {
+			p.fillRect(rect, st::msgDateImgBg);
+			p.setFont(st::historyAlbumMoreFont);
+			p.setPen(st::msgDateImgFg);
+			p.drawText(
+				rect,
+				u"+%1"_q.arg(element.albumMore),
+				QTextOption(Qt::AlignCenter));
+		}
 	}
 }
 
@@ -2903,7 +3015,14 @@ void ListWidget::paintDate(Painter &p, const Element &element) const {
 		const auto &pillPadding = st::msgDateImgPadding;
 		const auto statusWidth = outgoing ? StatusWidth() : 0;
 		const auto contentWidth = font->width(element.time) + statusWidth;
-		const auto media = element.media.back().rect.translated(bubble.topLeft());
+		// An album's last tile shown, before those it leaves out.
+		auto last = element.media.back().rect;
+		for (const auto &media : element.media) {
+			if (!media.rect.isEmpty()) {
+				last = media.rect;
+			}
+		}
+		const auto media = last.translated(bubble.topLeft());
 		const auto pill = QRect(
 			media.x() + media.width() - st::msgDateImgDelta
 				- contentWidth - 2 * pillPadding.x(),

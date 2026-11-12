@@ -21,15 +21,16 @@ class IconButton;
 
 namespace Media {
 
-// A photo or video shown over the whole window. Closes on Escape or a
-// click beside it, and deletes itself when closed. A video plays with
-// controls under it; a GIF loops without them.
+// Photos and videos shown over the whole window, one at a time with
+// arrows to the others of the album or list they're in. Closes on Escape
+// or a click beside them, and deletes itself when closed. A video plays
+// with controls under it; a GIF loops without them.
 class Viewer final : public Ui::RpWidget, public base::has_weak_ptr {
 public:
 	Viewer(
 		QWidget *parent,
 		not_null<Data::Session*> session,
-		const Data::Attachment &attachment);
+		Data::MediaGallery gallery);
 	~Viewer();
 
 	void close();
@@ -42,6 +43,8 @@ protected:
 	void mouseReleaseEvent(QMouseEvent *e) override;
 
 private:
+	void showItem(int index);
+	void clearPlayer();
 	void load();
 	void play(QByteArray data);
 	void save();
@@ -58,7 +61,11 @@ private:
 	[[nodiscard]] QRect seekRect() const;
 
 	const not_null<Data::Session*> _session;
-	const Data::Attachment _attachment;
+	const std::vector<Data::Attachment> _items;
+	int _index = 0;
+	Data::Attachment _attachment;
+	// Tells files read for an item no longer shown.
+	int _generation = 0;
 	// The photo, or the video's frame as it plays.
 	QImage _image;
 	// The player goes first, before what it plays from and to.
@@ -75,8 +82,10 @@ private:
 	bool _closing = false;
 	not_null<Ui::IconButton*> _save;
 	not_null<Ui::IconButton*> _close;
-	Ui::IconButton *_play = nullptr;
-	Ui::IconButton *_mute = nullptr;
+	not_null<Ui::IconButton*> _previous;
+	not_null<Ui::IconButton*> _next;
+	not_null<Ui::IconButton*> _play;
+	not_null<Ui::IconButton*> _mute;
 
 };
 

@@ -36,7 +36,7 @@ public:
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// "Message" on someone's profile.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
-	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
+	[[nodiscard]] rpl::producer<Data::MediaGallery> mediaOpenRequests() const;
 	// Color on the open chat's profile.
 	[[nodiscard]] rpl::producer<> chatColorRequests() const;
 
@@ -69,7 +69,7 @@ private:
 
 	rpl::event_stream<> _closeRequests;
 	rpl::event_stream<QString> _chatRequests;
-	rpl::event_stream<Data::Attachment> _mediaOpenRequests;
+	rpl::event_stream<Data::MediaGallery> _mediaOpenRequests;
 	rpl::event_stream<> _chatColorRequests;
 
 };

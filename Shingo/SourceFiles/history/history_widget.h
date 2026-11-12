@@ -75,7 +75,7 @@ public:
 	// A mention was clicked: the person's id.
 	[[nodiscard]] rpl::producer<QString> profileRequests() const;
 	void setInfoShown(bool shown);
-	void showMedia(const Data::Attachment &attachment);
+	void showMedia(Data::MediaGallery gallery);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

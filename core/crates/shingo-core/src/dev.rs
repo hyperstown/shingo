@@ -603,6 +603,51 @@ fn seed_voice_and_video(store: &Store, us: &str, now: u64) -> Result<(), StoreEr
         (bob, 16 * MINUTE, video, true),
         (bob, 13 * MINUTE, audio(AttachmentKind::Voice, None, &short_file, short.mp3.len(), Some(short.waveform), Some(short.duration)), false),
     ];
+    // Albums: three photos of different shapes, and twelve, of which the
+    // chat shows ten.
+    let shapes = [(800usize, 560usize), (560, 800), (600, 600)];
+    let mut photos = Vec::new();
+    for (index, (width, height)) in shapes.iter().enumerate() {
+        let file = store.write_file(
+            "attachments",
+            &format!("dev-album-{index}.ppm"),
+            &picture_ppm(*width, *height),
+        )?;
+        photos.push(NewAttachment {
+            kind: AttachmentKind::Image,
+            content_type: "image/jpeg".into(),
+            file_name: None,
+            size: (width * height * 3) as u64,
+            width: *width as u32,
+            height: *height as u32,
+            blur_hash: Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into()),
+            pointer: Some(vec![0]),
+            plaintext_hash: None,
+            file: Some(file),
+            state: AttachmentState::Ready,
+            waveform: None,
+            duration: None,
+        });
+    }
+    let many: Vec<NewAttachment> = (0..12).map(|i| photos[i % 3].clone()).collect();
+    for (ago, album) in [(12 * MINUTE, &photos), (11 * MINUTE, &many)] {
+        store.insert_message(&NewMessage {
+            conversation_id: bob,
+            author: bob,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: false,
+            body: "",
+            status: MessageStatus::Delivered,
+            attachments: album,
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?;
+    }
     for (author, ago, attachment, viewed) in messages {
         let message = store.insert_message(&NewMessage {
             conversation_id: bob,

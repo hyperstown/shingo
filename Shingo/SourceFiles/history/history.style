@@ -117,6 +117,9 @@ msgStickerSize: 224px;
 historyPhotoBubbleMinWidth: 200px;
 msgMediaNameSkip: 5px;
 msgMediaSkip: 2px;
+historyAlbumSkip: 2px;
+historyAlbumMinWidth: 100px;
+historyAlbumMoreFont: font(24px semibold);
 msgDateImgDelta: 4px;
 msgDateImgPadding: point(8px, 2px);
 

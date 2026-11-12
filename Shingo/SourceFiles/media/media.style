@@ -21,6 +21,33 @@ mediaviewSave: IconButton(mediaviewButton) {
 	iconOver: icon {{ "history_file_download", mediaviewControlFg }};
 }
 mediaviewPadding: margins(24px, 64px, 24px, 24px);
+mediaviewPrevious: IconButton(mediaviewButton) {
+	width: 72px;
+	height: 120px;
+	icon: icon {
+		{ "mediaview/next_shadow-flip_horizontal", windowShadowFg },
+		{ "mediaview/next-flip_horizontal", mediaviewControlFg },
+	};
+	iconOver: icon {
+		{ "mediaview/next_shadow-flip_horizontal", windowShadowFg },
+		{ "mediaview/next-flip_horizontal", mediaviewControlFg },
+	};
+	rippleAreaPosition: point(4px, 32px);
+	rippleAreaSize: 56px;
+}
+mediaviewNext: IconButton(mediaviewPrevious) {
+	icon: icon {
+		{ "mediaview/next_shadow", windowShadowFg },
+		{ "mediaview/next", mediaviewControlFg },
+	};
+	iconOver: icon {
+		{ "mediaview/next_shadow", windowShadowFg },
+		{ "mediaview/next", mediaviewControlFg },
+	};
+	rippleAreaPosition: point(12px, 32px);
+}
+mediaviewCounterFont: font(14px semibold);
+mediaviewCounterPosition: point(24px, 34px);
 
 // A video's controls, under it.
 mediaviewControlsSize: size(480px, 56px);

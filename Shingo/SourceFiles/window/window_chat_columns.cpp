@@ -42,8 +42,8 @@ ChatColumns::ChatColumns(
 		toggleInfo();
 	}, lifetime());
 	_info->mediaOpenRequests(
-	) | rpl::on_next([=](const Data::Attachment &attachment) {
-		_history->showMedia(attachment);
+	) | rpl::on_next([=](Data::MediaGallery gallery) {
+		_history->showMedia(std::move(gallery));
 	}, lifetime());
 	_info->chatColorRequests(
 	) | rpl::on_next([=] {

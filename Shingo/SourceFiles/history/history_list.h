@@ -47,7 +47,7 @@ public:
 	[[nodiscard]] rpl::producer<int> heightAddedAbove() const;
 
 	// A downloaded photo, video or sticker the user clicked.
-	[[nodiscard]] rpl::producer<Data::Attachment> mediaOpenRequests() const;
+	[[nodiscard]] rpl::producer<Data::MediaGallery> mediaOpenRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> editRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> deleteRequests() const;
 	[[nodiscard]] rpl::producer<Data::Message> replyRequests() const;
@@ -139,6 +139,8 @@ private:
 		// A lone sticker is shown without a bubble.
 		bool sticker = false;
 		std::vector<Media> media;
+		// Album tiles beyond those shown, counted on the last one.
+		int albumMore = 0;
 		int top = 0;
 		int bottom = 0;
 		QRect bubble;
@@ -194,6 +196,8 @@ private:
 	[[nodiscard]] Hit hitTest(QPoint point) const;
 	[[nodiscard]] const Media *media(Hit hit) const;
 	void activate(const Data::Attachment &attachment);
+	[[nodiscard]] Data::MediaGallery albumOf(
+		const Data::Attachment &attachment) const;
 	void activate(const Hit &hit);
 	// Shows more of a long text.
 	void readMore(int index);
@@ -341,7 +345,7 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
 	rpl::event_stream<int> _heightAddedAbove;
-	rpl::event_stream<Data::Attachment> _mediaOpenRequests;
+	rpl::event_stream<Data::MediaGallery> _mediaOpenRequests;
 	rpl::event_stream<Data::Message> _editRequests;
 	rpl::event_stream<Data::Message> _deleteRequests;
 	rpl::event_stream<Data::Message> _replyRequests;

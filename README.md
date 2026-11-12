@@ -46,8 +46,11 @@ Early. Implemented so far:
 - Photos, videos, stickers and files: photos, stickers, videos and audio
   up to 20 MB download as they arrive, the rest when clicked; sending
   them from the attach button's menu (Photo or video, Document, Music,
-  like Telegram's), by pasting or by dropping them on the chat; a viewer
-  for photos and videos, which play there with a seek bar
+  like Telegram's), by pasting or by dropping them on the chat; several
+  photos and videos in a message show as an album, laid out like
+  Telegram's (ten tiles, the last saying how many more); a viewer for
+  photos and videos, which play there with a seek bar, going through an
+  album or a chat's shared media with the arrows
 - Voice messages and audio files play in the chat, like Signal-Desktop's:
   the waveform (click it to seek), the time left, 1×, 1.5×, 2× and 0.5×
   speed, a dot on the ones you haven't played, and the next voice message
