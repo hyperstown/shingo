@@ -1015,6 +1015,17 @@ impl<'a> Importer<'a> {
         if let Some((new, backup_poll)) = poll {
             self.poll(id, &new, backup_poll, item.date_sent)?;
         }
+        if !deleted {
+            for revision in &item.revisions {
+                if let Some(Item::StandardMessage(message)) = &revision.item
+                    && let Some(text) = &message.text
+                {
+                    let ranges = body_ranges(text, message.long_text.is_some());
+                    self.store
+                        .insert_revision(id, revision.date_sent, &text.body, &ranges)?;
+                }
+            }
+        }
         let mut reactions = reactions.to_vec();
         reactions.sort_by_key(|reaction| reaction.sort_order);
         for reaction in reactions {
@@ -1617,6 +1628,13 @@ pub(crate) mod tests {
         let mut expected = [(alice.as_str(), &[0][..]), (us.as_str(), &[1][..])];
         expected.sort();
         assert_eq!(votes, expected);
+        let history: Vec<String> = store
+            .edit_history(messages[2].id)
+            .unwrap()
+            .into_iter()
+            .map(|revision| revision.body)
+            .collect();
+        assert_eq!(history, ["fixed", "fxed"]);
         let first = &messages[0];
         assert_eq!(first.body_ranges[0].style, Some(TextStyle::Bold));
         assert_eq!(first.reactions[0].emoji, "👍");

@@ -355,6 +355,17 @@ struct Message {
 	std::optional<Poll> poll;
 };
 
+// An edited message's versions, the newest first.
+struct EditHistory {
+	int64 messageId = 0;
+	struct Revision {
+		uint64 sentAt = 0;
+		QString body;
+		std::vector<BodyRange> bodyRanges;
+	};
+	std::vector<Revision> revisions;
+};
+
 // One recipient's receipts for one of our messages, in milliseconds.
 struct Receipt {
 	QString recipient;

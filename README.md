@@ -95,7 +95,8 @@ Early. Implemented so far:
   shows its preview over the field, and a link added gets one; forwards
   take the preview along
 - Editing your messages and deleting messages, for everyone or just for
-  you (on all your devices); messages that failed to send just disappear
+  you (on all your devices); messages that failed to send just disappear.
+  Edit history in an edited message's menu shows what it said before
 - Disappearing messages: timers set on either side apply here, messages
   disappear on time (counting from when you read them), and you can set
   a chat's timer from the chat info or the composer's timer button
@@ -201,7 +202,7 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: edit history, group avatars when creating a group, shared contacts, view-once media, stories.
+Not yet: group avatars when creating a group, shared contacts, view-once media, stories.
 
 ## Building
 

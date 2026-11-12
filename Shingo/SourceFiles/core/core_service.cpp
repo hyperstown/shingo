@@ -653,6 +653,19 @@ void Service::handleEvent(const QCborMap &event) {
 		});
 	} else if (type == u"group_created"_q) {
 		_groupCreated.fire(event[u"conversation_id"_q].toString());
+	} else if (type == u"edit_history"_q) {
+		auto history = Data::EditHistory{
+			.messageId = event[u"message_id"_q].toInteger(),
+		};
+		for (const auto &item : event[u"revisions"_q].toArray()) {
+			const auto revision = item.toMap();
+			history.revisions.push_back({
+				.sentAt = uint64(revision[u"sent_at"_q].toInteger()),
+				.body = revision[u"body"_q].toString(),
+				.bodyRanges = ParseRanges(revision[u"body_ranges"_q].toArray()),
+			});
+		}
+		_editHistoryLoaded.fire(std::move(history));
 	} else if (type == u"group_joined"_q) {
 		_groupJoined.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"group_link"_q) {
@@ -1183,6 +1196,13 @@ void Service::setAttachmentMedia(
 	send(map);
 }
 
+void Service::loadEditHistory(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"load_edit_history"_q },
+		{ u"message_id"_q, messageId },
+	});
+}
+
 void Service::markViewed(int64 messageId) {
 	send(QCborMap{
 		{ u"type"_q, u"mark_viewed"_q },
@@ -1615,6 +1635,11 @@ rpl::producer<Data::ExportResult> Service::exportResults() const {
 
 rpl::producer<QString> Service::groupCreated() const {
 	return _groupCreated.events();
+}
+
+auto Service::editHistoryLoaded() const
+-> rpl::producer<Data::EditHistory> {
+	return _editHistoryLoaded.events();
 }
 
 rpl::producer<QString> Service::groupJoined() const {

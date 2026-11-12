@@ -15,6 +15,7 @@
 #include "history/history_choose_theme.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
+#include "history/history_edit_history_box.h"
 #include "history/history_mentions.h"
 #include "history/history_poll_box.h"
 #include "history/history_voice_record.h"
@@ -1536,6 +1537,10 @@ void Widget::createList() {
 	_list->pollVotesRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		_showBox(Box(PollVotesBox, _session, message));
+	}, _list->lifetime());
+	_list->editHistoryRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		_showBox(Box(EditHistoryBox, _session, message));
 	}, _list->lifetime());
 	_list->reactionPickerRequests(
 	) | rpl::on_next([=](const ListWidget::ReactionPickerRequest &request) {

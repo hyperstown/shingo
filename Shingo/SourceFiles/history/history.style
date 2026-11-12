@@ -278,6 +278,7 @@ historyMenuIconFile: icon {{ "menu/file", menuIconColor }};
 historyMenuIconSaveAs: icon {{ "menu/download", menuIconColor }};
 historyMenuIconCopy: icon {{ "menu/copy", menuIconColor }};
 historyMenuIconEdit: icon {{ "menu/edit", menuIconColor }};
+historyMenuIconEditHistory: icon {{ "menu/edited_status", menuIconColor }};
 historyMenuIconDelete: icon {{ "menu/delete", menuIconColor }};
 historyMenuSeparator: MenuSeparator(defaultMenuSeparator) {
 	padding: margins(0px, 4px, 0px, 4px);

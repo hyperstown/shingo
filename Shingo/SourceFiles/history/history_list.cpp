@@ -465,6 +465,10 @@ rpl::producer<Data::Message> ListWidget::pollVotesRequests() const {
 	return _pollVotesRequests.events();
 }
 
+rpl::producer<Data::Message> ListWidget::editHistoryRequests() const {
+	return _editHistoryRequests.events();
+}
+
 rpl::producer<int> ListWidget::scrollToRequests() const {
 	return _scrollToRequests.events();
 }
@@ -1633,6 +1637,11 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		_menu->addAction(u"Edit"_q, [=] {
 			_editRequests.fire_copy(message);
 		}, &st::historyMenuIconEdit);
+	}
+	if (message.edited && !message.deleted) {
+		_menu->addAction(u"Edit history"_q, [=] {
+			_editHistoryRequests.fire_copy(message);
+		}, &st::historyMenuIconEditHistory);
 	}
 	if (const auto &poll = message.poll) {
 		if (!poll->votes.empty()) {

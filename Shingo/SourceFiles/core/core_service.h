@@ -237,6 +237,8 @@ public:
 		const Data::AttachmentMedia &media);
 	// We played a voice message.
 	void markViewed(int64 messageId);
+	// Answered with editHistoryLoaded().
+	void loadEditHistory(int64 messageId);
 	// In every chat, or only in `conversationId`.
 	void searchMessages(
 		const QString &query,
@@ -352,6 +354,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::ExportResult> exportResults() const;
 	[[nodiscard]] rpl::producer<QString> groupCreated() const;
 	[[nodiscard]] rpl::producer<QString> groupJoined() const;
+	[[nodiscard]] auto editHistoryLoaded() const
+		-> rpl::producer<Data::EditHistory>;
 	[[nodiscard]] rpl::producer<Data::GroupLink> groupLinks() const;
 	// What the network says about calls, for the calls library: the
 	// call_signal, call_signal_sent, ice_servers, call_opaque,
@@ -404,6 +408,7 @@ private:
 	rpl::event_stream<Data::ExportResult> _exportResults;
 	rpl::event_stream<QString> _groupCreated;
 	rpl::event_stream<QString> _groupJoined;
+	rpl::event_stream<Data::EditHistory> _editHistoryLoaded;
 	rpl::event_stream<Data::GroupLink> _groupLinks;
 	rpl::event_stream<QCborMap> _callEvents;
 	rpl::event_stream<std::vector<Data::CallRecord>> _callsLoaded;

@@ -434,6 +434,10 @@ pub enum Command {
     MarkViewed {
         message_id: i64,
     },
+    /// Answered with `EditHistory`.
+    LoadEditHistory {
+        message_id: i64,
+    },
     /// Answered with `SearchResults`. Searches every chat, or only
     /// `conversation_id`.
     SearchMessages {
@@ -773,6 +777,11 @@ pub enum Event {
     },
     /// We joined a group through its link, or asked to.
     GroupJoined { conversation_id: String },
+    /// An edited message's versions, the newest first.
+    EditHistory {
+        message_id: i64,
+        revisions: Vec<messages::Revision>,
+    },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
@@ -5339,6 +5348,17 @@ impl Core {
             }
             Command::EndPoll { message_id } => {
                 self.runtime.spawn(self.shared.clone().end_poll(message_id));
+            }
+            Command::LoadEditHistory { message_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || {
+                    shared.push_result(shared.store.edit_history(message_id), |revisions| {
+                        Event::EditHistory {
+                            message_id,
+                            revisions,
+                        }
+                    });
+                });
             }
             Command::MarkViewed { message_id } => {
                 self.runtime

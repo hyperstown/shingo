@@ -35,7 +35,7 @@ people, in stages:
   which is slow in big groups), and group send endorsements, so members
   whose profile key we don't have get sealed messages too instead of
   unsealed ones.
-- Edit history, a group's avatar when creating it.
+- A group's avatar when creating it.
 
 ## Not code
 

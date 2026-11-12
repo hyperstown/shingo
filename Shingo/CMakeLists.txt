@@ -111,6 +111,8 @@ PRIVATE
     history/history_chat_actions.h
     history/history_choose_theme.cpp
     history/history_choose_theme.h
+    history/history_edit_history_box.cpp
+    history/history_edit_history_box.h
     history/history_forward_box.cpp
     history/history_forward_box.h
     history/history_list.cpp

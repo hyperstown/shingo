@@ -62,6 +62,7 @@ public:
 	[[nodiscard]] rpl::producer<bool> callRequests() const;
 	// "View votes" under a poll.
 	[[nodiscard]] rpl::producer<Data::Message> pollVotesRequests() const;
+	[[nodiscard]] rpl::producer<Data::Message> editHistoryRequests() const;
 	// The button for any emoji in a message's reactions was clicked.
 	struct ReactionPickerRequest {
 		int64 messageId = 0;
@@ -365,6 +366,7 @@ private:
 	rpl::event_stream<Data::Message> _forwardRequests;
 	rpl::event_stream<bool> _callRequests;
 	rpl::event_stream<Data::Message> _pollVotesRequests;
+	rpl::event_stream<Data::Message> _editHistoryRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;
 	rpl::event_stream<int> _keepScrollRequests;

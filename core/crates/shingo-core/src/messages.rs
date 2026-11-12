@@ -210,6 +210,14 @@ pub struct NewQuote {
     pub file_name: Option<String>,
 }
 
+/// One version of an edited message.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Revision {
+    pub sent_at: u64,
+    pub body: String,
+    pub body_ranges: Vec<BodyRange>,
+}
+
 /// A message the chat list's search found.
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchResult {
@@ -1631,6 +1639,13 @@ impl Store {
         ranges: &[BodyRange],
         edited_at: u64,
     ) -> Result<()> {
+        // What it said until now stays in its history.
+        self.connection().execute(
+            "INSERT OR IGNORE INTO message_revisions (message_id, sent_at, body, body_ranges)
+             SELECT id, COALESCE(edited_at, sent_at), body, body_ranges
+             FROM messages WHERE id = ?1",
+            [id],
+        )?;
         self.connection().execute(
             "UPDATE messages
              SET body = ?2, body_ranges = ?3, edited_at = ?4, edit_count = edit_count + 1,
@@ -1645,6 +1660,45 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// An earlier version of an edited message, from the phone's history.
+    pub fn insert_revision(
+        &self,
+        message_id: i64,
+        sent_at: u64,
+        body: &str,
+        ranges: &[BodyRange],
+    ) -> Result<()> {
+        self.connection().execute(
+            "INSERT OR IGNORE INTO message_revisions (message_id, sent_at, body, body_ranges)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![message_id, sent_at as i64, body, ranges_column(ranges)?],
+        )?;
+        Ok(())
+    }
+
+    /// A message's versions, Signal-Desktop's edit history: what it says
+    /// now, then what it said before, newest first.
+    pub fn edit_history(&self, id: i64) -> Result<Vec<Revision>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT COALESCE(edited_at, sent_at), body, body_ranges FROM messages
+             WHERE id = ?1 AND deleted = 0
+             UNION ALL
+             SELECT * FROM (SELECT sent_at, body, body_ranges FROM message_revisions
+                WHERE message_id = ?1 ORDER BY sent_at DESC)",
+        )?;
+        let rows = statement.query_map([id], |row| {
+            let body = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+            let ranges = crate::text::fitting(&body, ranges_from_column(row.get(2)?));
+            Ok(Revision {
+                sent_at: row.get::<_, i64>(0)? as u64,
+                body,
+                body_ranges: ranges,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Marks a message whose body says what it has that we can't show.
@@ -1663,6 +1717,8 @@ impl Store {
         )?;
         self.connection()
             .execute("DELETE FROM polls WHERE message_id = ?1", [id])?;
+        self.connection()
+            .execute("DELETE FROM message_revisions WHERE message_id = ?1", [id])?;
         Ok(())
     }
 
@@ -2783,6 +2839,25 @@ mod tests {
         // And goes with the message.
         store.delete_message(video.id).unwrap();
         assert!(!std::path::Path::new(&thumbnail).exists());
+    }
+
+    #[test]
+    fn edits_keep_what_was_said_before() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let stored = store.insert_message(&message("them", 100, "helo")).unwrap().unwrap();
+        store.edit_message(stored.id, "hello", &[], 200).unwrap();
+        store.edit_message(stored.id, "hello there", &[], 300).unwrap();
+        let history = store.edit_history(stored.id).unwrap();
+        let versions: Vec<(u64, &str)> = history
+            .iter()
+            .map(|revision| (revision.sent_at, revision.body.as_str()))
+            .collect();
+        assert_eq!(versions, [(300, "hello there"), (200, "hello"), (100, "helo")]);
+
+        // Deleted for everyone, nothing of it stays.
+        store.mark_deleted(stored.id).unwrap();
+        assert!(store.edit_history(stored.id).unwrap().is_empty());
     }
 
     #[test]

@@ -344,6 +344,14 @@ const MIGRATIONS: &[&str] = &[
         timestamp INTEGER NOT NULL,
         PRIMARY KEY (message_id, voter)
     );",
+    // 31: what edited messages said before, each by when it was sent.
+    "CREATE TABLE message_revisions (
+        message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        sent_at INTEGER NOT NULL,
+        body TEXT,
+        body_ranges TEXT,
+        PRIMARY KEY (message_id, sent_at)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
