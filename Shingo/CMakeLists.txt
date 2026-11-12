@@ -153,6 +153,8 @@ PRIVATE
     intro/intro_transfer.h
     media/media_files.cpp
     media/media_files.h
+    media/media_gif.cpp
+    media/media_gif.h
     media/media_player.cpp
     media/media_player.h
     media/media_prepare.cpp

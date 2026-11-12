@@ -50,7 +50,8 @@ Early. Implemented so far:
   photos and videos in a message show as an album, laid out like
   Telegram's (ten tiles, the last saying how many more); a viewer for
   photos and videos, which play there with a seek bar, going through an
-  album or a chat's shared media with the arrows
+  album or a chat's shared media with the arrows; GIFs loop in the chat
+  while the window has the focus, like Signal-Desktop's
 - Voice messages and audio files play in the chat, like Signal-Desktop's:
   the waveform (click it to seek), the time left, 1×, 1.5×, 2× and 0.5×
   speed, a dot on the ones you haven't played, and the next voice message
@@ -198,10 +199,8 @@ Early. Implemented so far:
   wallpaper behind the messages and notices that let it through, and
   Telegram's zoom level (interface scale, applied after a restart)
 
-Not yet: animated GIFs (they play in the viewer), photo albums laid out
-as a grid, mentioning people from the composer, thumbnails in the replies
-we send, edit history, group avatars when creating a group, managing
-groups, accepting group invites, stories.
+Not yet: thumbnails in the replies we send, edit history, group avatars
+when creating a group, shared contacts, view-once media, stories.
 
 ## Building
 

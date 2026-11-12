@@ -18,6 +18,10 @@ namespace Ui {
 class PopupMenu;
 } // namespace Ui
 
+namespace Media {
+class GifPlayer;
+} // namespace Media
+
 namespace History {
 
 // The messages of one conversation, laid out as bubbles.
@@ -189,6 +193,8 @@ private:
 	void loadOlder();
 
 	void requestImage(const Data::Attachment &attachment);
+	// Plays the GIFs in view while the window is active, stops the rest.
+	void refreshGifs();
 	void requestThumbnail(const QString &path);
 	void showJumpTarget();
 	void imageReady(int64 attachmentId, QImage image);
@@ -326,6 +332,12 @@ private:
 	};
 
 	base::flat_map<int64, QImage> _images;
+	// GIFs playing in view: their player, once read, and latest frame.
+	struct Gif {
+		std::unique_ptr<::Media::GifPlayer> player;
+		QImage frame;
+	};
+	base::flat_map<int64, Gif> _gifs;
 	mutable base::flat_map<int64, Prepared> _prepared;
 	mutable base::flat_map<int64, PreparedPhoto> _previewPhotos;
 	mutable base::flat_map<int64, QImage> _blurs;

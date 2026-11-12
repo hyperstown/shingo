@@ -7,6 +7,7 @@
 #include "history/history_reactions.h"
 #include "history/history_seen_action.h"
 #include "media/media_files.h"
+#include "media/media_gif.h"
 #include "media/media_player.h"
 #include "media/media_probe.h"
 #include "ui/blurhash.h"
@@ -55,6 +56,9 @@ constexpr auto kBlurSize = 32;
 // An album shows this many tiles, the last saying how many more there
 // are, like Telegram's albums of at most 10.
 constexpr auto kAlbumMaxTiles = 10;
+
+// GIFs playing at once, the ones lowest in view first.
+constexpr auto kMaxGifs = 4;
 
 // A message we jump to blinks for this long.
 constexpr auto kHighlightDuration = crl::time(1500);
@@ -410,6 +414,12 @@ ListWidget::ListWidget(
 		relayout();
 	}, lifetime());
 
+	QObject::connect(
+		qGuiApp,
+		&QGuiApplication::focusWindowChanged,
+		this,
+		[=] { refreshGifs(); });
+
 	_loading = true;
 	service->loadMessages(_conversationId, std::nullopt, kPageSize);
 }
@@ -731,6 +741,7 @@ void ListWidget::refreshGrouping() {
 }
 
 void ListWidget::relayout() {
+	crl::on_main(base::make_weak(this), [=] { refreshGifs(); });
 	resizeToWidth(width());
 	updateLoadingAnimation();
 	update();
@@ -1089,6 +1100,68 @@ void ListWidget::setVisibleTopBottom(int top, int bottom) {
 	}
 	if (top < st::historyLoadMoreThreshold) {
 		loadOlder();
+	}
+	if (moved) {
+		refreshGifs();
+	}
+}
+
+void ListWidget::refreshGifs() {
+	auto wanted = std::vector<std::pair<int64, QString>>();
+	for (auto i = _elements.rbegin(); i != _elements.rend(); ++i) {
+		if (i->bottom <= _visibleTop) {
+			break;
+		} else if (i->top >= _visibleBottom) {
+			continue;
+		}
+		for (const auto &media : i->media) {
+			const auto &data = media.data;
+			if (data.kind == Data::AttachmentKind::Gif
+				&& data.state == Data::AttachmentState::Ready
+				&& !data.path.isEmpty()
+				&& !media.rect.isEmpty()
+				&& int(wanted.size()) < kMaxGifs) {
+				wanted.emplace_back(data.id, data.path);
+			}
+		}
+	}
+	for (auto i = begin(_gifs); i != end(_gifs);) {
+		const auto keep = ranges::contains(
+			wanted,
+			i->first,
+			&std::pair<int64, QString>::first);
+		i = keep ? (i + 1) : _gifs.erase(i);
+	}
+	// Like Signal-Desktop, only while the window has the focus.
+	const auto paused = !window()->isActiveWindow();
+	for (const auto &[id, path] : wanted) {
+		if (const auto i = _gifs.find(id); i != end(_gifs)) {
+			if (i->second.player) {
+				i->second.player->setPaused(paused);
+			}
+			continue;
+		}
+		_gifs.emplace(id);
+		crl::async([=, weak = base::make_weak(this)] {
+			auto data = ::Media::ReadFile(path);
+			crl::on_main(weak, [=, data = std::move(data)]() mutable {
+				const auto i = _gifs.find(id);
+				if (i == end(_gifs) || i->second.player || data.isEmpty()) {
+					return;
+				}
+				i->second.player = std::make_unique<::Media::GifPlayer>(
+					std::move(data),
+					crl::guard(weak, [=](QImage frame) {
+						const auto j = _gifs.find(id);
+						if (j != end(_gifs)) {
+							j->second.frame = std::move(frame);
+							_prepared.remove(id);
+							update();
+						}
+					}));
+				i->second.player->setPaused(!window()->isActiveWindow());
+			});
+		});
 	}
 }
 
@@ -2526,8 +2599,13 @@ void ListWidget::paintVisual(
 	}
 	const auto rect = media.rect.translated(element.bubble.topLeft());
 	const auto id = media.data.id;
+	const auto gif = _gifs.find(id);
 	const auto i = _images.find(id);
-	const auto image = (i != end(_images)) ? &i->second : nullptr;
+	const auto image = (gif != end(_gifs) && !gif->second.frame.isNull())
+		? &gif->second.frame
+		: (i != end(_images))
+		? &i->second
+		: nullptr;
 
 	auto source = image;
 	if (!source && !element.sticker) {
@@ -2596,7 +2674,9 @@ void ListWidget::paintVideoInfo(
 		const Media &media) const {
 	const auto rect = media.rect.translated(element.bubble.topLeft());
 	const auto ready = (media.data.state == Data::AttachmentState::Ready);
-	if (ready) {
+	const auto playing = (media.data.kind == Data::AttachmentKind::Gif)
+		&& _gifs.contains(media.data.id);
+	if (ready && !playing) {
 		const auto size = st::msgVideoPlaySize;
 		const auto circle = QRect(
 			rect.x() + (rect.width() - size) / 2,

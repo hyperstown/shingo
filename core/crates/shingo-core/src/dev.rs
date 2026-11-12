@@ -600,7 +600,11 @@ fn seed_voice_and_video(store: &Store, us: &str, now: u64) -> Result<(), StoreEr
         (bob, 19 * MINUTE, audio(AttachmentKind::Voice, None, &long_file, long.mp3.len(), None, None), true),
         (us, 18 * MINUTE, audio(AttachmentKind::Voice, None, &short_file, short.mp3.len(), Some(short.waveform.clone()), Some(short.duration)), true),
         (bob, 17 * MINUTE, audio(AttachmentKind::Audio, Some("trail-song.mp3"), &song_file, song.mp3.len(), None, None), true),
-        (bob, 16 * MINUTE, video, true),
+        (bob, 16 * MINUTE, video.clone(), true),
+        (bob, 15 * MINUTE + 30_000, NewAttachment {
+            kind: AttachmentKind::Gif,
+            ..video
+        }, true),
         (bob, 13 * MINUTE, audio(AttachmentKind::Voice, None, &short_file, short.mp3.len(), Some(short.waveform), Some(short.duration)), false),
     ];
     // Albums: three photos of different shapes, and twelve, of which the
