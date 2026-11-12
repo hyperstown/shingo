@@ -141,6 +141,13 @@ msgAudioSeekHeight: 3px;
 msgAudioSeekSkip: 10px;
 // The play button over a video.
 msgVideoPlaySize: 48px;
+
+// Members to mention over the composer, like Telegram's autocomplete.
+historyMentionHeight: 46px;
+historyMentionPhotoSize: 34px;
+historyMentionPadding: margins(12px, 0px, 12px, 0px);
+historyMentionPhoneSkip: 8px;
+historyMentionsMaxHeight: 230px;
 historyFileDownload: icon {{ "history_file_download", historyFileInIconFg }};
 historyFileCancel: icon {{ "history_file_cancel", historyFileInIconFg }};
 

@@ -39,6 +39,7 @@ namespace History {
 class ChooseTheme;
 class ListWidget;
 class SendButton;
+class MentionsPanel;
 class VoiceRecordBar;
 
 // The right column: one conversation with its composer.
@@ -93,6 +94,7 @@ private:
 	void createList();
 	void setupComposer();
 	void setupEditBar();
+	void setupMentions();
 	void refreshEditBar();
 	void paintLinkPreview(QPainter &p, int width);
 	void setupLinkPreview();
@@ -203,6 +205,9 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	base::unique_qptr<ChatHelpers::EmojiPanel> _emojiPanel;
 	base::unique_qptr<ChatHelpers::EmojiPanel> _reactionPanel;
+	base::unique_qptr<MentionsPanel> _mentions;
+	// How many members the group had when they were last loaded.
+	int _mentionMembers = -1;
 	base::unique_qptr<VoiceRecordBar> _recordBar;
 	base::unique_qptr<ChooseTheme> _chooseTheme;
 	std::optional<QString> _themePreview;

@@ -15,6 +15,7 @@
 #include "history/history_choose_theme.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
+#include "history/history_mentions.h"
 #include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
 #include "media/media_files.h"
@@ -281,6 +282,7 @@ Widget::Widget(
 	setupComposer();
 	setupEditBar();
 	setupLinkPreview();
+	setupMentions();
 
 	_session->service()->conversationCleared(
 	) | rpl::filter([=](const QString &id) {
@@ -693,6 +695,34 @@ void Widget::setupComposer() {
 		return files && sendMimeData(data);
 	});
 	setAcceptDrops(true);
+}
+
+// Group members to mention, from the group's info; again when the group
+// changes how many it has.
+void Widget::setupMentions() {
+	_mentions = base::make_unique_q<MentionsPanel>(this, _session, _field);
+	const auto service = _session->service();
+	service->infoLoaded(
+	) | rpl::filter([=](const Data::ConversationInfo &info) {
+		const auto conversation = _session->conversation(_id);
+		return (info.conversationId == _id)
+			&& conversation
+			&& conversation->group;
+	}) | rpl::on_next([=](const Data::ConversationInfo &info) {
+		_mentionMembers = int(info.members.size());
+		_mentions->setMembers(info.members
+			| ranges::views::transform(&Data::GroupMember::id)
+			| ranges::to_vector);
+	}, lifetime());
+	_session->conversationUpdated(
+	) | rpl::filter([=](const Data::Conversation &conversation) {
+		return (conversation.id == _id)
+			&& conversation.group
+			&& (conversation.members != _mentionMembers);
+	}) | rpl::on_next([=] {
+		_mentionMembers = -1;
+		service->loadInfo(_id);
+	}, lifetime());
 }
 
 void Widget::setupEditBar() {
@@ -1407,6 +1437,13 @@ void Widget::showConversation(const QString &id) {
 	_reactionPanel = nullptr;
 	_recordBar = nullptr;
 	_id = id;
+	_mentions->setMembers({});
+	_mentionMembers = -1;
+	if (const auto conversation = _session->conversation(_id)) {
+		if (conversation->group) {
+			_session->service()->loadInfo(_id);
+		}
+	}
 	setSearchInChat(_searchInChat);
 	const auto shown = !_id.isEmpty();
 	_topBar->setVisible(shown);
@@ -1787,6 +1824,7 @@ void Widget::updateGeometry() {
 		width(),
 		preview);
 	_previewCancel->moveToRight(0, 0);
+	_mentions->moveToBottom(height() - composer - edit - preview, width());
 
 	// The theme panel covers the composer while it's open.
 	auto bottom = composer + edit + preview;

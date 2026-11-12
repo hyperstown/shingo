@@ -115,6 +115,8 @@ PRIVATE
     history/history_forward_box.h
     history/history_list.cpp
     history/history_list.h
+    history/history_mentions.cpp
+    history/history_mentions.h
     history/history_reactions.cpp
     history/history_reactions.h
     history/history_seen_action.cpp

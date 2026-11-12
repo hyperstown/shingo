@@ -56,7 +56,9 @@ Early. Implemented so far:
 - Formatting and mentions: bold, italic, strikethrough, monospace and
   spoilers (click to reveal), @mentions that open the person's profile,
   and clickable links; your own messages take formatting through the
-  usual shortcuts (Ctrl+B, Ctrl+I...), the field's menu or `**markdown**`
+  usual shortcuts (Ctrl+B, Ctrl+I...), the field's menu or `**markdown**`,
+  and in groups "@" lists the members to mention, narrowed down as you
+  type their name or number (Up, Down, Enter or Tab, Escape to close)
 - Replies (click a quote to jump to the original) and forwarding
 - Reactions: the quick reactions you picked on your phone in the message
   menu and any other emoji from its "…" button, reaction pills under
