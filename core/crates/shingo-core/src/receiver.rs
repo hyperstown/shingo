@@ -20,6 +20,7 @@ use crate::disappearing::Timer;
 use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::text;
+use crate::polls::NewPoll;
 use crate::{long_text, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
@@ -226,24 +227,38 @@ struct Content {
     attachments: Vec<NewAttachment>,
     preview: Option<NewLinkPreview>,
     unsupported: bool,
+    /// A poll, whose question is the body.
+    poll: Option<NewPoll>,
 }
 
 fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
-    match unsupported::of_message(message, outgoing) {
-        Some(notice) => Content {
+    if let Some(notice) = unsupported::of_message(message, outgoing) {
+        return Content {
             body: notice.body,
             ranges: notice.ranges,
             attachments: Vec::new(),
             preview: None,
             unsupported: true,
-        },
-        None => Content {
-            body: message.body().to_owned(),
-            ranges: body_ranges(message),
-            attachments: attachments(message),
-            preview: link_preview(message),
+            poll: None,
+        };
+    }
+    if let Some(poll) = message.poll_create.as_ref().and_then(NewPoll::from_proto) {
+        return Content {
+            body: poll.question.clone(),
+            ranges: Vec::new(),
+            attachments: Vec::new(),
+            preview: None,
             unsupported: false,
-        },
+            poll: Some(poll),
+        };
+    }
+    Content {
+        body: message.body().to_owned(),
+        ranges: body_ranges(message),
+        attachments: attachments(message),
+        preview: link_preview(message),
+        unsupported: false,
+        poll: None,
     }
 }
 
@@ -893,6 +908,18 @@ impl Receiver {
                 message.timestamp.unwrap_or(envelope.client_timestamp()),
             );
         }
+        let timestamp = message.timestamp.unwrap_or(envelope.client_timestamp());
+        if let Some(vote) = &message.poll_vote {
+            return self.apply_poll_vote(&conversation_id, &sender.service_id, vote, timestamp, false);
+        }
+        if let Some(terminate) = &message.poll_terminate {
+            return self.apply_poll_terminate(
+                &conversation_id,
+                sender,
+                terminate.target_sent_timestamp(),
+                timestamp,
+            );
+        }
         let sent_at = message.timestamp.unwrap_or(envelope.client_timestamp());
         let mut events = Vec::new();
         let direct = group.is_none();
@@ -945,6 +972,7 @@ impl Receiver {
             link_preview: content.preview.as_ref(),
         })?;
         self.mark_unsupported(&content, &mut stored)?;
+        self.attach_poll(&content, &mut stored)?;
         if let Some(message) = &stored {
             self.store.unarchive_for_message(&conversation_id)?;
             if let Some(guid) = server_guid(envelope) {
@@ -1006,6 +1034,18 @@ impl Receiver {
                 sent.timestamp.or(message.timestamp).unwrap_or_default(),
             );
         }
+        let timestamp = sent.timestamp.or(message.timestamp).unwrap_or_default();
+        if let Some(vote) = &message.poll_vote {
+            return self.apply_poll_vote(&conversation_id, &sender.service_id, vote, timestamp, true);
+        }
+        if let Some(terminate) = &message.poll_terminate {
+            return self.apply_poll_terminate(
+                &conversation_id,
+                sender,
+                terminate.target_sent_timestamp(),
+                timestamp,
+            );
+        }
         if group.is_none()
             && let Some(e164) = sent.destination_e164.as_deref().filter(|e164| !e164.is_empty())
         {
@@ -1055,6 +1095,7 @@ impl Receiver {
             link_preview: content.preview.as_ref(),
         })?;
         self.mark_unsupported(&content, &mut stored)?;
+        self.attach_poll(&content, &mut stored)?;
         self.wanted.expiry.notify_one();
         if stored.is_some() {
             self.store.unarchive_for_message(&conversation_id)?;
@@ -1465,6 +1506,115 @@ impl Receiver {
                 events.push(Event::MessageUpdated { message });
             }
         }
+        Ok(events)
+    }
+
+    fn attach_poll(
+        &self,
+        content: &Content,
+        stored: &mut Option<crate::messages::Message>,
+    ) -> Result<()> {
+        if let (Some(poll), Some(message)) = (&content.poll, stored.as_mut()) {
+            self.store.insert_poll(message.id, poll)?;
+            if let Some(reloaded) = self.store.message(message.id)? {
+                *message = reloaded;
+            }
+        }
+        Ok(())
+    }
+
+    /// Someone's vote, or ours from another device, on a poll in the chat
+    /// it came in. Mirrors Signal-Desktop's `onPollVote`: a group's
+    /// votes come only from its members.
+    fn apply_poll_vote(
+        &self,
+        conversation_id: &str,
+        voter: &str,
+        vote: &proto::data_message::PollVote,
+        timestamp: u64,
+        from_sync: bool,
+    ) -> Result<Vec<Event>> {
+        let Some(author) = parse_service_id(vote.target_author_aci_binary.as_deref(), None) else {
+            return Ok(Vec::new());
+        };
+        if group_conversation(conversation_id)
+            && voter != self.aci.service_id_string()
+            && !self
+                .store
+                .group(conversation_id)?
+                .is_some_and(|group| group.members.iter().any(|member| member == voter))
+        {
+            log::warn!("dropping a poll vote from outside the group");
+            return Ok(Vec::new());
+        }
+        let Some(message_id) = self.store.find_poll(
+            conversation_id,
+            &author.service_id_string(),
+            vote.target_sent_timestamp(),
+        )?
+        else {
+            log::info!("no poll for a vote");
+            return Ok(Vec::new());
+        };
+        let changed = self.store.apply_vote(
+            message_id,
+            &crate::polls::NewVote {
+                voter,
+                options: &vote.option_indexes,
+                count: vote.vote_count(),
+                timestamp,
+                from_sync,
+            },
+        )?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .store
+            .message(message_id)?
+            .map(|message| Event::MessageUpdated { message })
+            .into_iter()
+            .collect())
+    }
+
+    /// A poll's author ended it, leaving a notice; Signal-Desktop's
+    /// `onPollTerminate`.
+    fn apply_poll_terminate(
+        &self,
+        conversation_id: &str,
+        sender: &Sender,
+        target_sent_at: u64,
+        timestamp: u64,
+    ) -> Result<Vec<Event>> {
+        let Some(message_id) =
+            self.store
+                .find_poll(conversation_id, &sender.service_id, target_sent_at)?
+        else {
+            log::info!("no poll of theirs to end");
+            return Ok(Vec::new());
+        };
+        let Some(question) = self.store.end_poll(message_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut events: Vec<Event> = self
+            .store
+            .message(message_id)?
+            .map(|message| Event::MessageUpdated { message })
+            .into_iter()
+            .collect();
+        let notice = self.store.insert_group_change(
+            conversation_id,
+            &sender.service_id,
+            sender.device.into(),
+            timestamp,
+            now_millis(),
+            &groups::GroupChange {
+                actor: Some(sender.service_id.clone()),
+                revision: 0,
+                updates: vec![groups::GroupUpdate::PollEnded { question }],
+            },
+        )?;
+        events.extend(self.message_events(conversation_id, notice)?);
         Ok(events)
     }
 
@@ -2032,6 +2182,112 @@ mod tests {
         // Once she's a contact, what she brought us into is accepted too.
         receiver.store.set_contact_state(&alice_id, true, false, false).unwrap();
         assert!(accepted(&group_id));
+    }
+
+    #[test]
+    fn polls_take_votes_and_end_by_their_author() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let alice_id = alice.aci.service_id_string();
+        let alice_aci = alice.aci;
+        let data = |data: proto::DataMessage| proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                timestamp: Some(data.timestamp.unwrap_or(now)),
+                ..data
+            })),
+            ..Default::default()
+        };
+        let create = data(proto::DataMessage {
+            timestamp: Some(now),
+            poll_create: Some(proto::data_message::PollCreate {
+                question: Some("Lunch?".into()),
+                allow_multiple: Some(false),
+                options: vec!["Pizza".into(), "Sushi".into()],
+            }),
+            required_protocol_version: Some(
+                proto::data_message::ProtocolVersion::Polls as u32,
+            ),
+            ..Default::default()
+        });
+        deliver(&receiver, &our_address, &mut alice, &create, now);
+        let poll = || {
+            let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+            let message = messages.iter().find(|message| message.poll.is_some()).unwrap();
+            (message.id, message.poll.clone().unwrap())
+        };
+        let (id, created) = poll();
+        assert_eq!(created.question, "Lunch?");
+        assert!(!created.ended);
+
+        let vote = |author: Aci, sent_at: u64, options: Vec<u32>, count: u32, at: u64| {
+            data(proto::DataMessage {
+                timestamp: Some(at),
+                poll_vote: Some(proto::data_message::PollVote {
+                    target_author_aci_binary: Some(author.service_id_binary()),
+                    target_sent_timestamp: Some(sent_at),
+                    option_indexes: options,
+                    vote_count: Some(count),
+                }),
+                ..Default::default()
+            })
+        };
+        let first = vote(alice_aci, now, vec![1], 1, now + 1);
+        let events = deliver(&receiver, &our_address, &mut alice, &first, now + 1);
+        assert!(matches!(events.as_slice(), [Event::MessageUpdated { message }] if message.id == id));
+        assert_eq!(poll().1.votes[0].options, [1]);
+        // Two options in a poll of one, or a poll that isn't there, count nothing.
+        let both = vote(alice_aci, now, vec![0, 1], 2, now + 2);
+        deliver(&receiver, &our_address, &mut alice, &both, now + 2);
+        let elsewhere = vote(alice_aci, now + 99, vec![0], 3, now + 3);
+        deliver(&receiver, &our_address, &mut alice, &elsewhere, now + 3);
+        assert_eq!(poll().1.votes[0].options, [1]);
+
+        // Only its author ends a poll: Alice can't end ours.
+        let ours = receiver
+            .store
+            .insert_message(&NewMessage {
+                conversation_id: &alice_id,
+                author: &receiver.aci.service_id_string(),
+                author_device: 1,
+                sent_at: now + 5,
+                received_at: now + 5,
+                outgoing: true,
+                body: "Dinner?",
+                status: MessageStatus::Sent,
+                attachments: &[],
+                quote: None,
+                expire_timer: 0,
+                expires_at: None,
+                body_ranges: &[],
+                link_preview: None,
+            })
+            .unwrap()
+            .unwrap();
+        let dinner = crate::polls::NewPoll::to_send("Dinner?", &["A".into(), "B".into()], false)
+            .unwrap();
+        receiver.store.insert_poll(ours.id, &dinner).unwrap();
+        let end = |sent_at: u64, at: u64| {
+            data(proto::DataMessage {
+                timestamp: Some(at),
+                poll_terminate: Some(proto::data_message::PollTerminate {
+                    target_sent_timestamp: Some(sent_at),
+                }),
+                ..Default::default()
+            })
+        };
+        let not_hers = end(now + 5, now + 6);
+        assert!(deliver(&receiver, &our_address, &mut alice, &not_hers, now + 6).is_empty());
+        let hers = end(now, now + 7);
+        let events = deliver(&receiver, &our_address, &mut alice, &hers, now + 7);
+        assert!(poll().1.ended);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::MessageAdded { message } if message.body.ends_with("ended the poll: Lunch?")
+        )));
+        // Votes after the end don't count.
+        let late = vote(alice_aci, now, vec![0], 9, now + 8);
+        deliver(&receiver, &our_address, &mut alice, &late, now + 8);
+        assert_eq!(poll().1.votes[0].options, [1]);
     }
 
     #[test]

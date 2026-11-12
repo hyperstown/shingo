@@ -1267,6 +1267,7 @@ mod tests {
             link_preview: None,
             unsupported: false,
             viewed: false,
+            poll: None,
         }
     }
 

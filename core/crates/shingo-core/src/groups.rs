@@ -1365,6 +1365,8 @@ pub enum GroupUpdate {
     Terminated,
     /// We made the group, here.
     Created,
+    /// A poll's author ended it, in any chat.
+    PollEnded { question: String },
     /// Not group changes, but notices shown the same way.
     SafetyNumberChanged { member: String },
     Verified {
@@ -1567,6 +1569,9 @@ pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<Strin
         .iter()
         .map(|update| match update {
             GroupUpdate::Created => format!("{} created the group.", by()),
+            GroupUpdate::PollEnded { question } => {
+                format!("{} ended the poll: {question}", by())
+            }
             GroupUpdate::Title { title } if title.is_empty() => {
                 format!("{} removed the group name.", by())
             }

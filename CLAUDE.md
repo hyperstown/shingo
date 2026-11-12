@@ -125,10 +125,15 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   audio file and a short YUV4MPEG2 video, which FFmpeg plays without a
   codec. A played voice message is `messages.viewed`, sent on as
   Signal's viewed receipt and sync.
+- Polls (`polls.rs`) are messages whose body is the question, with a
+  `polls` row and one `poll_votes` row per voter holding their latest
+  vote (Signal-Desktop's voteCount decides which is latest). Votes and
+  endings change the poll message; ending also leaves a notice
+  (`GroupUpdate::PollEnded`, also in 1:1 chats).
 - Attachments at a negative position aren't files of the message: -1
   is a link preview's picture, -2 a long text (`text/x-signal-plain`,
   `long_text.rs`), whose download becomes the body. What Shingo can't
-  show yet (polls, shared contacts, payments, view-once media...) is
+  show yet (shared contacts, payments, view-once media...) is
   stored as a message whose body says what came, flagged `unsupported`
   (`unsupported.rs`), so nothing arrives without a trace.
 - Avatars and attachments are files under the data directory

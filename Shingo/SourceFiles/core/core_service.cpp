@@ -364,6 +364,33 @@ constexpr auto kTextStyles = std::array{
 	return map;
 }
 
+[[nodiscard]] std::optional<Data::Poll> ParsePoll(const QCborValue &value) {
+	if (!value.isMap()) {
+		return std::nullopt;
+	}
+	const auto map = value.toMap();
+	auto result = Data::Poll{
+		.question = map[u"question"_q].toString(),
+		.allowMultiple = map[u"allow_multiple"_q].toBool(),
+		.ended = map[u"ended"_q].toBool(),
+	};
+	for (const auto &option : map[u"options"_q].toArray()) {
+		result.options.push_back(option.toString());
+	}
+	for (const auto &item : map[u"votes"_q].toArray()) {
+		const auto vote = item.toMap();
+		auto options = std::vector<int>();
+		for (const auto &index : vote[u"options"_q].toArray()) {
+			options.push_back(int(index.toInteger()));
+		}
+		result.votes.push_back({
+			.voter = vote[u"voter"_q].toString(),
+			.options = std::move(options),
+		});
+	}
+	return result;
+}
+
 [[nodiscard]] Data::Message ParseMessage(const QCborMap &map) {
 	auto attachments = std::vector<Data::Attachment>();
 	for (const auto &attachment : map[u"attachments"_q].toArray()) {
@@ -391,6 +418,7 @@ constexpr auto kTextStyles = std::array{
 		.linkPreview = ParseLinkPreview(map[u"link_preview"_q]),
 		.unsupported = map[u"unsupported"_q].toBool(),
 		.viewed = map[u"viewed"_q].toBool(),
+		.poll = ParsePoll(map[u"poll"_q]),
 	};
 }
 
@@ -953,6 +981,43 @@ void Service::sendTyping(const QString &conversationId, bool started) {
 		{ u"type"_q, u"send_typing"_q },
 		{ u"conversation_id"_q, conversationId },
 		{ u"started"_q, started },
+	});
+}
+
+void Service::sendPoll(
+		const QString &conversationId,
+		const QString &question,
+		const std::vector<QString> &options,
+		bool allowMultiple) {
+	auto list = QCborArray();
+	for (const auto &option : options) {
+		list.append(option);
+	}
+	send(QCborMap{
+		{ u"type"_q, u"send_poll"_q },
+		{ u"conversation_id"_q, conversationId },
+		{ u"question"_q, question },
+		{ u"options"_q, list },
+		{ u"allow_multiple"_q, allowMultiple },
+	});
+}
+
+void Service::votePoll(int64 messageId, const std::vector<int> &options) {
+	auto list = QCborArray();
+	for (const auto option : options) {
+		list.append(option);
+	}
+	send(QCborMap{
+		{ u"type"_q, u"vote_poll"_q },
+		{ u"message_id"_q, messageId },
+		{ u"options"_q, list },
+	});
+}
+
+void Service::endPoll(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"end_poll"_q },
+		{ u"message_id"_q, messageId },
 	});
 }
 

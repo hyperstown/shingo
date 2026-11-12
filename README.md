@@ -59,6 +59,9 @@ Early. Implemented so far:
   usual shortcuts (Ctrl+B, Ctrl+I...), the field's menu or `**markdown**`,
   and in groups "@" lists the members to mention, narrowed down as you
   type their name or number (Up, Down, Enter or Tab, Escape to close)
+- Polls like Signal-Desktop's: the options with their votes as bars,
+  click to vote (or take it back), View votes for who chose what, and End
+  poll in the menu of yours; Poll in the attach menu of a group sends one
 - Replies (click a quote to jump to the original) and forwarding
 - Reactions: the quick reactions you picked on your phone in the message
   menu and any other emoji from its "…" button, reaction pills under

@@ -142,6 +142,21 @@ msgAudioSeekSkip: 10px;
 // The play button over a video.
 msgVideoPlaySize: 48px;
 
+// A poll in its bubble, like Signal-Desktop's PollMessageContents.
+historyPollWidth: 275px;
+historyPollStatusSkip: 2px;
+historyPollOptionsTop: 14px;
+historyPollOptionSkip: 12px;
+historyPollCheckSize: 18px;
+historyPollCheckSkip: 10px;
+historyPollCheckLine: 2px;
+historyPollCountSkip: 10px;
+historyPollBarTop: 5px;
+historyPollBarHeight: 6px;
+historyPollFooterTop: 10px;
+historyPollFooterHeight: 24px;
+historyPollFieldPadding: margins(22px, 4px, 22px, 8px);
+
 // Members to mention over the composer, like Telegram's autocomplete.
 historyMentionHeight: 46px;
 historyMentionPhotoSize: 34px;
@@ -313,6 +328,8 @@ historyAttach: IconButton(defaultIconButton) {
 // top left one.
 historyAttachMenuPosition: point(10px, -10px);
 historyMenuIconMusic: icon {{ "menu/sound_enable", menuIconColor }};
+historyMenuIconPoll: icon {{ "menu/create_poll", menuIconColor }};
+historyMenuIconPollEnd: icon {{ "menu/cancel", menuIconColor }};
 // The composer's last button: Telegram's send arrow, or a microphone while
 // the field is empty.
 historySendIcon: icon {{ "chat/input_send", historySendIconFg }};

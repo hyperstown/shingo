@@ -28,6 +28,7 @@ mod messages;
 mod net;
 mod outgoing;
 mod profiles;
+mod polls;
 mod proto;
 mod protocol_store;
 mod provisioning;
@@ -399,6 +400,22 @@ pub enum Command {
         description: Option<String>,
         #[serde(default)]
         avatar: Option<String>,
+    },
+    /// Sends a poll, Signal-Desktop's `enqueuePollCreateForSend`.
+    SendPoll {
+        conversation_id: String,
+        question: String,
+        options: Vec<String>,
+        allow_multiple: bool,
+    },
+    /// Our vote in a poll: the options we chose, none to take it back.
+    VotePoll {
+        message_id: i64,
+        options: Vec<u32>,
+    },
+    /// Ends a poll of ours.
+    EndPoll {
+        message_id: i64,
     },
     /// What the UI found out playing an attachment, kept so that it needn't
     /// again.
@@ -1798,7 +1815,7 @@ impl Shared {
                 }
             }
         }
-        self.send_message(conversation_id, body, ranges, uploads, quote, None)
+        self.send_message(conversation_id, body, ranges, uploads, quote, None, None)
             .await;
     }
 
@@ -1865,7 +1882,7 @@ impl Shared {
             },
             data: Some(note.mp3),
         };
-        self.send_message(conversation_id, String::new(), Vec::new(), vec![upload], quote, None)
+        self.send_message(conversation_id, String::new(), Vec::new(), vec![upload], quote, None, None)
             .await;
     }
 
@@ -1908,7 +1925,7 @@ impl Shared {
                 match uploads.and_then(|uploads| Ok((uploads, preview?))) {
                     Ok((uploads, preview)) => {
                         self.clone()
-                            .send_message(conversation_id.clone(), body, ranges, uploads, None, preview)
+                            .send_message(conversation_id.clone(), body, ranges, uploads, None, preview, None)
                             .await;
                     }
                     Err(error) => {
@@ -1947,6 +1964,7 @@ impl Shared {
         uploads: Vec<Upload>,
         quote: Option<i64>,
         preview: Option<PreviewUpload>,
+        poll: Option<polls::NewPoll>,
     ) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             log::error!("can't send before linking");
@@ -2001,6 +2019,21 @@ impl Shared {
                 log::error!("failed to store outgoing message: {error}");
                 return;
             }
+        };
+        let message = match &poll {
+            Some(poll) => match self
+                .store
+                .insert_poll(message.id, poll)
+                .and_then(|()| self.store.message(message.id))
+            {
+                Ok(Some(message)) => message,
+                Ok(None) => return,
+                Err(error) => {
+                    log::error!("failed to store a poll: {error}");
+                    return;
+                }
+            },
+            None => message,
         };
         self.wanted.expiry.notify_one();
         if let Err(error) = self.store.unarchive_for_message(&conversation_id) {
@@ -2064,6 +2097,10 @@ impl Shared {
                             .iter()
                             .map(|preview| link_previews::to_proto(preview, preview_pointer.clone()))
                             .collect(),
+                        poll_create: poll.as_ref().map(polls::NewPoll::to_proto),
+                        required_protocol_version: poll.as_ref().map(|_| {
+                            proto::data_message::ProtocolVersion::Polls as u32
+                        }),
                         ..Default::default()
                     };
                     outgoing
@@ -2820,6 +2857,124 @@ impl Shared {
                 self.push_error(failed);
             }
         }
+    }
+
+    /// Votes in a poll like Signal-Desktop's `enqueuePollVoteForSend`: the
+    /// vote counts here at once, then goes to the chat and our devices.
+    async fn vote_poll(self: Arc<Self>, message_id: i64, options: Vec<u32>) {
+        let (Some(account), Ok(Some(message))) =
+            (self.linked_account(), self.store.message(message_id))
+        else {
+            return;
+        };
+        let Some(author) = ServiceId::parse_from_service_id_string(&message.author) else {
+            return;
+        };
+        let timestamp = now_millis();
+        let count = self.store.our_vote_count(message_id).unwrap_or_default() + 1;
+        let vote = polls::NewVote {
+            voter: &account.aci,
+            options: &options,
+            count,
+            timestamp,
+            from_sync: false,
+        };
+        match self.store.apply_vote(message_id, &vote) {
+            Ok(true) => self.push_message(message_id),
+            Ok(false) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        }
+        let data = proto::DataMessage {
+            poll_vote: Some(proto::data_message::PollVote {
+                target_author_aci_binary: Some(author.service_id_binary()),
+                target_sent_timestamp: Some(message.sent_at),
+                option_indexes: options,
+                vote_count: Some(count),
+            }),
+            ..Default::default()
+        };
+        if let Err(error) = self.send_to_chat(&message.conversation_id, timestamp, data).await {
+            log::warn!("failed to send a poll vote: {error}");
+            self.push_error("Couldn't send your vote.");
+        }
+    }
+
+    /// Ends a poll of ours, Signal-Desktop's `enqueuePollTerminateForSend`,
+    /// with the notice it leaves.
+    async fn end_poll(self: Arc<Self>, message_id: i64) {
+        let (Some(account), Ok(Some(message))) =
+            (self.linked_account(), self.store.message(message_id))
+        else {
+            return;
+        };
+        if !message.outgoing {
+            return;
+        }
+        let question = match self.store.end_poll(message_id) {
+            Ok(Some(question)) => question,
+            Ok(None) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
+        self.push_message(message_id);
+        let timestamp = now_millis();
+        match self.store.insert_group_change(
+            &message.conversation_id,
+            &account.aci,
+            account.device_id,
+            timestamp,
+            timestamp,
+            &groups::GroupChange {
+                actor: Some(account.aci.clone()),
+                revision: 0,
+                updates: vec![groups::GroupUpdate::PollEnded { question }],
+            },
+        ) {
+            Ok(Some(notice)) => self.queue.push(Event::MessageAdded { message: notice }),
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
+        }
+        self.push_conversation(&message.conversation_id);
+        let data = proto::DataMessage {
+            poll_terminate: Some(proto::data_message::PollTerminate {
+                target_sent_timestamp: Some(message.sent_at),
+            }),
+            ..Default::default()
+        };
+        if let Err(error) = self.send_to_chat(&message.conversation_id, timestamp, data).await {
+            log::warn!("failed to end a poll: {error}");
+            self.push_error("Couldn't end the poll.");
+        }
+    }
+
+    /// Sends a message that changes another, like a vote, to everyone in
+    /// the chat and our other devices, with the chat's timer.
+    async fn send_to_chat(
+        &self,
+        conversation_id: &str,
+        timestamp: u64,
+        mut data: proto::DataMessage,
+    ) -> Result<(), SendError> {
+        let outgoing = self
+            .outgoing
+            .lock()
+            .expect("not poisoned")
+            .clone()
+            .ok_or(SendError::Offline)?;
+        let chat = self.chat.read().await.clone().ok_or(SendError::Offline)?;
+        let timer = self.store.conversation_timer(conversation_id)?;
+        data.expire_timer = (timer.seconds > 0).then_some(timer.seconds);
+        data.expire_timer_version = timer.version;
+        let _queue = self.send_queue.lock().await;
+        let destination = self.destination(&chat, conversation_id).await?;
+        outgoing
+            .send(&chat, &destination, timestamp, Outbound::Data(data))
+            .await
     }
 
     fn push_info(&self, conversation_id: &str) {
@@ -4774,7 +4929,7 @@ impl Core {
                 self.runtime.spawn(async move {
                     let preview = preview.and_then(|preview| shared.outgoing_preview(&body, preview));
                     shared
-                        .send_message(conversation_id, body, ranges, Vec::new(), quote, preview)
+                        .send_message(conversation_id, body, ranges, Vec::new(), quote, preview, None)
                         .await;
                 });
             }
@@ -5078,6 +5233,38 @@ impl Core {
                     description,
                     avatar,
                 ));
+            }
+            Command::SendPoll {
+                conversation_id,
+                question,
+                options,
+                allow_multiple,
+            } => {
+                let shared = self.shared.clone();
+                match polls::NewPoll::to_send(&question, &options, allow_multiple) {
+                    Some(poll) => {
+                        self.runtime.spawn(shared.send_message(
+                            conversation_id,
+                            poll.question.clone(),
+                            Vec::new(),
+                            Vec::new(),
+                            None,
+                            None,
+                            Some(poll),
+                        ));
+                    }
+                    None => shared.push_error("A poll needs a question and 2 to 10 options."),
+                }
+            }
+            Command::VotePoll {
+                message_id,
+                options,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().vote_poll(message_id, options));
+            }
+            Command::EndPoll { message_id } => {
+                self.runtime.spawn(self.shared.clone().end_poll(message_id));
             }
             Command::MarkViewed { message_id } => {
                 self.runtime

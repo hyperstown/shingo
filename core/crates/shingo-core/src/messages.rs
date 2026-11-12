@@ -172,6 +172,7 @@ pub struct Message {
     pub unsupported: bool,
     /// A voice message we played, here or on another device.
     pub viewed: bool,
+    pub poll: Option<crate::polls::Poll>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1200,6 +1201,7 @@ impl Store {
             link_preview: None,
             unsupported: false,
             viewed: false,
+            poll: None,
         }))
     }
 
@@ -1339,6 +1341,7 @@ impl Store {
         }
         message.reactions = self.reactions_of(connection, message.id)?;
         message.link_preview = self.link_preview_of(connection, message.id)?;
+        message.poll = self.poll_of(connection, message.id)?;
         Ok(message)
     }
 
@@ -1658,6 +1661,8 @@ impl Store {
             "UPDATE messages SET deleted = 1, body = NULL, data = NULL WHERE id = ?1",
             [id],
         )?;
+        self.connection()
+            .execute("DELETE FROM polls WHERE message_id = ?1", [id])?;
         Ok(())
     }
 
@@ -2073,7 +2078,8 @@ const CONVERSATION_QUERY: &str = concat!(
         c.marked_unread,
         c.blocked, ",
     accepted_sql!(),
-    "
+    ",
+        EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id)
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -2219,9 +2225,14 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             last_activity: row.get::<_, i64>(4)? as u64,
             unread: row.get(6)?,
             preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-            preview_media: row
-                .get::<_, Option<i64>>(13)?
-                .map(|kind| AttachmentKind::from_column(kind).label(row.get::<_, Option<String>>(14).ok().flatten().as_deref())),
+            preview_media: if row.get::<_, bool>(27)? {
+                Some("Poll".to_owned())
+            } else {
+                row.get::<_, Option<i64>>(13)?.map(|kind| {
+                    AttachmentKind::from_column(kind)
+                        .label(row.get::<_, Option<String>>(14).ok().flatten().as_deref())
+                })
+            },
             preview_author: row.get(8)?,
             members: row.get(11)?,
             left: row.get::<_, Option<bool>>(12)? == Some(false),
@@ -2306,6 +2317,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             link_preview: None,
             unsupported: row.get(19)?,
             viewed: row.get(20)?,
+            poll: None,
         },
         quote: match row.get::<_, Option<i64>>(11)? {
             Some(sent_at) => Some(NewQuote {

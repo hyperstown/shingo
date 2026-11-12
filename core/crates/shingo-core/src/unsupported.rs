@@ -1,6 +1,6 @@
-//! Messages with something Shingo can't show yet: polls, shared
-//! contacts, payments, donations, view-once media and whatever a newer
-//! Signal sends. Rather than dropping them, Shingo stores a message that
+//! Messages with something Shingo can't show yet: shared contacts,
+//! payments, donations, view-once media, polls Signal-Desktop would turn
+//! down and whatever a newer Signal sends. Rather than dropping them, Shingo stores a message that
 //! says what came, with what can be read of it, and points to the phone
 //! in italics. The texts follow Signal-Desktop's
 //! (`icu:Poll--preview`, `icu:message--donation--unopened--label`,
@@ -49,7 +49,12 @@ pub fn of_message(message: &proto::DataMessage, outgoing: bool) -> Option<Notice
     } else if message.is_view_once() {
         let first = message.attachments.first();
         return Some(view_once(first.and_then(|first| first.content_type.as_deref())));
-    } else if let Some(poll) = &message.poll_create {
+    } else if let Some(poll) = message
+        .poll_create
+        .as_ref()
+        .filter(|poll| crate::polls::NewPoll::from_proto(poll).is_none())
+    {
+        // One Signal-Desktop would turn down still leaves a trace.
         return Some(poll_notice(poll.question(), poll.options.iter().map(String::as_str)));
     } else if let Some(contact) = message.contact.first() {
         let name = contact.name.clone().unwrap_or_default();

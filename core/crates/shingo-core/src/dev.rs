@@ -847,26 +847,63 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         link_preview: None,
     })?;
 
-    // A poll, which Shingo can only describe.
-    let poll = crate::unsupported::poll_notice("Which day works?", ["Saturday", "Sunday"]);
-    let stored = store.insert_message(&NewMessage {
-        conversation_id: &id,
-        author: carol,
-        author_device: 1,
-        sent_at: now - 5 * MINUTE,
-        received_at: now - 5 * MINUTE,
-        outgoing: false,
-        body: &poll.body,
-        status: MessageStatus::Delivered,
-        attachments: &[],
-        quote: None,
-        expire_timer: 0,
-        expires_at: None,
-        body_ranges: &poll.ranges,
-        link_preview: None,
-    })?;
-    if let Some(message) = stored {
-        store.mark_unsupported(message.id)?;
+    // A poll Alice and Bob voted in, and a poll of ours that ended.
+    let polls = [
+        (carol, 5 * MINUTE, "Which day works?", ["Saturday", "Sunday", "Both"].as_slice(), false),
+        (us, 4 * MINUTE, "Who brings the stove?", ["Me", "Carol", "Nobody, we eat cold"].as_slice(), true),
+    ];
+    for (author, ago, question, options, ended) in polls {
+        let Some(message) = store.insert_message(&NewMessage {
+            conversation_id: &id,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body: question,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?
+        else {
+            continue;
+        };
+        store.insert_poll(
+            message.id,
+            &crate::polls::NewPoll {
+                question: question.into(),
+                options: options.iter().map(|option| (*option).to_owned()).collect(),
+                allow_multiple: !ended,
+            },
+        )?;
+        let votes: [(&str, &[u32]); 3] = if ended {
+            [(alice, &[0]), (bob, &[1]), (carol, &[0])]
+        } else {
+            [(alice, &[0, 1]), (bob, &[1]), (carol, &[])]
+        };
+        for (voter, chosen) in votes {
+            store.apply_vote(
+                message.id,
+                &crate::polls::NewVote {
+                    voter,
+                    options: chosen,
+                    count: 1,
+                    timestamp: now - ago + MINUTE,
+                    from_sync: false,
+                },
+            )?;
+        }
+        if ended {
+            store.end_poll(message.id)?;
+        }
     }
     Ok(())
 }

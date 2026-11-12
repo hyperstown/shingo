@@ -56,6 +56,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::Message> forwardRequests() const;
 	// A call in the chat was clicked: call back, with video if it had it.
 	[[nodiscard]] rpl::producer<bool> callRequests() const;
+	// "View votes" under a poll.
+	[[nodiscard]] rpl::producer<Data::Message> pollVotesRequests() const;
 	// The button for any emoji in a message's reactions was clicked.
 	struct ReactionPickerRequest {
 		int64 messageId = 0;
@@ -107,6 +109,23 @@ private:
 		int titleLines = 0;
 		int descriptionLines = 0; // -1 for all of it.
 	};
+	// A poll in the bubble, like Signal-Desktop's PollMessageContents.
+	struct PollOption {
+		Ui::Text::String text;
+		// The row, relative to the bubble.
+		QRect rect;
+		int votes = 0;
+		bool chosen = false;
+	};
+	struct PollView {
+		Ui::Text::String question;
+		std::vector<PollOption> options;
+		// The block and the "View votes" under it, relative to the bubble.
+		QRect rect;
+		QRect footer;
+		int voters = 0;
+		bool canVote = false;
+	};
 	struct Element {
 		Data::Message data;
 		Ui::Text::String text;
@@ -132,6 +151,7 @@ private:
 		// A call's time and how long it was.
 		QString callStatus;
 		std::optional<Preview> preview;
+		std::optional<PollView> poll;
 	};
 	struct Hit {
 		int element = -1;
@@ -140,6 +160,8 @@ private:
 		int reaction = -1;
 		ClickHandlerPtr link; // In the text.
 		bool call = false;
+		int pollOption = -1;
+		bool pollVotes = false;
 
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
@@ -192,6 +214,10 @@ private:
 		QPoint position,
 		const QColor &color) const;
 	void paintPreview(Painter &p, const Element &element) const;
+	// Lays out the poll's rows within `width`; returns its height.
+	[[nodiscard]] int layoutPoll(PollView &poll, int width) const;
+	void paintPoll(Painter &p, const Element &element) const;
+	void votePoll(const Element &element, int option);
 	void paintPreviewPhoto(
 		QPainter &p,
 		const Data::Attachment &image,
@@ -322,6 +348,7 @@ private:
 	rpl::event_stream<QString> _profileRequests;
 	rpl::event_stream<Data::Message> _forwardRequests;
 	rpl::event_stream<bool> _callRequests;
+	rpl::event_stream<Data::Message> _pollVotesRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;
 	rpl::event_stream<int> _keepScrollRequests;

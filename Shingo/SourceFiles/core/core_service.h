@@ -184,6 +184,15 @@ public:
 	// The disappearing message timer of a 1:1 chat, 0 for off.
 	void setTimer(const QString &conversationId, int seconds);
 	void sendTyping(const QString &conversationId, bool started);
+	void sendPoll(
+		const QString &conversationId,
+		const QString &question,
+		const std::vector<QString> &options,
+		bool allowMultiple);
+	// Our choice in a poll, none to take our vote back.
+	void votePoll(int64 messageId, const std::vector<int> &options);
+	// Ends a poll of ours.
+	void endPoll(int64 messageId);
 	// Leaves a group, or declines being invited to it. The last admin
 	// makes `newAdmin` one first.
 	void leaveGroup(

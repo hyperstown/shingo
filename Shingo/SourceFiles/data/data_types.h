@@ -296,6 +296,21 @@ struct CallLink {
 		const CallLink &) = default;
 };
 
+// Someone's choice in a poll.
+struct PollVote {
+	QString voter;
+	std::vector<int> options;
+};
+
+// A question with options members vote on, until its author ends it.
+struct Poll {
+	QString question;
+	std::vector<QString> options;
+	bool allowMultiple = false;
+	bool ended = false;
+	std::vector<PollVote> votes;
+};
+
 struct Message {
 	int64 id = 0;
 	QString conversationId;
@@ -322,6 +337,8 @@ struct Message {
 	bool unsupported = false;
 	// A voice message we played, here or on another device.
 	bool viewed = false;
+	// The body is its question.
+	std::optional<Poll> poll;
 };
 
 // One recipient's receipts for one of our messages, in milliseconds.

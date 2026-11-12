@@ -16,6 +16,7 @@
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
 #include "history/history_mentions.h"
+#include "history/history_poll_box.h"
 #include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
 #include "media/media_files.h"
@@ -1192,6 +1193,17 @@ void Widget::showAttachMenu() {
 	_menu->addAction(u"Music"_q, [=] {
 		chooseFiles(MusicFilter());
 	}, &st::historyMenuIconMusic);
+	// Signal-Desktop sends polls in groups; in 1:1 chats only behind a
+	// remote flag.
+	const auto conversation = _session->conversation(_id);
+	if (conversation && conversation->group) {
+		const auto id = _id;
+		const auto session = _session;
+		const auto showBox = _showBox;
+		_menu->addAction(u"Poll"_q, [=] {
+			showBox(Box(PollCreateBox, session, id));
+		}, &st::historyMenuIconPoll);
+	}
 	_menu->setForcedOrigin(Ui::PanelAnimation::Origin::BottomLeft);
 	const auto &position = st::historyAttachMenuPosition;
 	_menu->popup(_attach->mapToGlobal(QPoint(
@@ -1504,6 +1516,10 @@ void Widget::createList() {
 	_list->forwardRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		chooseForwardTarget(message);
+	}, _list->lifetime());
+	_list->pollVotesRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		_showBox(Box(PollVotesBox, _session, message));
 	}, _list->lifetime());
 	_list->reactionPickerRequests(
 	) | rpl::on_next([=](const ListWidget::ReactionPickerRequest &request) {

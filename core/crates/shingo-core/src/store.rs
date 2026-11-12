@@ -328,6 +328,22 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (group_id, member)
     );
     UPDATE groups SET revision = -1 WHERE is_member = 1;",
+    // 30: polls, their options as JSON, and each voter's latest vote.
+    "CREATE TABLE polls (
+        message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        options TEXT NOT NULL,
+        allow_multiple INTEGER NOT NULL,
+        ended INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE poll_votes (
+        message_id INTEGER NOT NULL REFERENCES polls (message_id) ON DELETE CASCADE,
+        voter TEXT NOT NULL,
+        options TEXT NOT NULL,
+        vote_count INTEGER NOT NULL,
+        timestamp INTEGER NOT NULL,
+        PRIMARY KEY (message_id, voter)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";

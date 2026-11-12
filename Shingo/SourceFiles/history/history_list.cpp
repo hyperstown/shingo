@@ -436,6 +436,10 @@ rpl::producer<bool> ListWidget::callRequests() const {
 	return _callRequests.events();
 }
 
+rpl::producer<Data::Message> ListWidget::pollVotesRequests() const {
+	return _pollVotesRequests.events();
+}
+
 rpl::producer<int> ListWidget::scrollToRequests() const {
 	return _scrollToRequests.events();
 }
@@ -492,6 +496,7 @@ bool ListWidget::canEdit(const Data::Message &message) const {
 		&& !message.service
 		&& !message.deleted
 		&& !message.unsupported
+		&& !message.poll
 		&& !message.body.isEmpty()
 		&& !voice
 		&& (age <= kEditMaxAge || _session->isSelf(_conversationId));
@@ -537,6 +542,29 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 		result.text.setMarkedText(
 			st::msgTextStyle,
 			Ui::Text::Italic(u"This message was deleted."_q));
+	} else if (const auto &poll = message.poll) {
+		auto view = PollView{
+			.question = Ui::Text::String(st::msgMinWidth),
+		};
+		view.question.setText(st::semiboldTextStyle, poll->question);
+		const auto conversation = _session->conversation(message.conversationId);
+		view.canVote = !poll->ended && conversation && !conversation->left;
+		for (const auto &option : poll->options) {
+			auto row = PollOption{ .text = Ui::Text::String(st::msgMinWidth) };
+			row.text.setText(st::msgTextStyle, option);
+			view.options.push_back(std::move(row));
+		}
+		for (const auto &vote : poll->votes) {
+			++view.voters;
+			const auto ours = _session->isSelf(vote.voter);
+			for (const auto index : vote.options) {
+				if (index >= 0 && index < int(view.options.size())) {
+					++view.options[index].votes;
+					view.options[index].chosen |= ours;
+				}
+			}
+		}
+		result.poll = std::move(view);
 	} else {
 		auto text = Data::RichText(_session, Data::MessageText(message));
 		const auto limit = _textLimits.find(message.id);
@@ -570,8 +598,8 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 		result.preview = std::move(made);
 	}
 	// With reactions the time goes next to them instead, and with a link
-	// preview under it.
-	if (message.reactions.empty() && !result.preview) {
+	// preview or poll under it.
+	if (message.reactions.empty() && !result.preview && !result.poll) {
 		auto skip = st::msgDateSpace + st::msgDateFont->width(result.time);
 		if (message.outgoing) {
 			skip += StatusWidth();
@@ -840,6 +868,13 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 			bubbleWidth,
 			std::min(natural + padding.left() + padding.right(), bubbleMax));
 	}
+	if (element.poll) {
+		bubbleWidth = std::max(
+			bubbleWidth,
+			std::min(
+				st::historyPollWidth + padding.left() + padding.right(),
+				bubbleMax));
+	}
 
 	auto y = 0;
 	if (showName) {
@@ -897,6 +932,22 @@ void ListWidget::layoutElement(Element &element, int width, int top) const {
 		y = element.textTop
 			+ element.text.countHeight(textWidth)
 			+ padding.bottom();
+	} else if (auto &poll = element.poll) {
+		const auto inner = bubbleWidth - padding.left() - padding.right();
+		const auto top = showName ? (y + st::msgMediaNameSkip) : padding.top();
+		const auto height = layoutPoll(*poll, inner);
+		const auto shift = QPoint(padding.left(), top);
+		poll->rect = QRect(shift, QSize(inner, height));
+		for (auto &option : poll->options) {
+			option.rect.translate(shift);
+		}
+		poll->footer.translate(shift);
+		element.textTop = top;
+		y = top + height + padding.bottom();
+		if (reactions.empty()) {
+			// The time gets a line of its own under the poll.
+			y += st::msgDateFont->height;
+		}
 	} else if (element.media.empty()) {
 		element.textTop = padding.top();
 		y = padding.top() + st::msgDateFont->height + padding.bottom();
@@ -1210,6 +1261,16 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 			return { index, j };
 		}
 	}
+	if (const auto &poll = i->poll) {
+		for (auto j = 0, count = int(poll->options.size()); j != count; ++j) {
+			if (poll->canVote && poll->options[j].rect.contains(local)) {
+				return { .element = index, .pollOption = j };
+			}
+		}
+		if (poll->voters > 0 && poll->footer.contains(local)) {
+			return { .element = index, .pollVotes = true };
+		}
+	}
 	if (i->preview && i->preview->rect.contains(local)) {
 		return { .element = index, .link = i->preview->link };
 	}
@@ -1315,7 +1376,9 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 				|| over.quote
 				|| over.reaction >= 0
 				|| over.link
-				|| over.call)
+				|| over.call
+				|| over.pollOption >= 0
+				|| over.pollVotes)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -1337,6 +1400,10 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		if (const auto &call = _elements[pressed.element].data.call) {
 			_callRequests.fire_copy(call->video);
 		}
+	} else if (pressed.pollOption >= 0) {
+		votePoll(_elements[pressed.element], pressed.pollOption);
+	} else if (pressed.pollVotes) {
+		_pollVotesRequests.fire_copy(_elements[pressed.element].data);
 	} else if (pressed.link) {
 		activate(pressed);
 	} else if (pressed.reaction >= 0) {
@@ -1403,6 +1470,20 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 			_editRequests.fire_copy(message);
 		}, &st::historyMenuIconEdit);
 	}
+	if (const auto &poll = message.poll) {
+		if (!poll->votes.empty()) {
+			_menu->addAction(u"View votes"_q, [=] {
+				_pollVotesRequests.fire_copy(message);
+			}, &st::historyMenuIconPoll);
+		}
+		if (message.outgoing && !poll->ended) {
+			const auto service = _session->service();
+			const auto id = message.id;
+			_menu->addAction(u"End poll"_q, [=] {
+				service->endPoll(id);
+			}, &st::historyMenuIconPollEnd);
+		}
+	}
 	if (!message.body.isEmpty() && !message.deleted) {
 		_menu->addAction(u"Copy Text"_q, [=] {
 			QGuiApplication::clipboard()->setText(Data::PlainText(
@@ -1426,6 +1507,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	}
 	const auto forwardable = !message.deleted
 		&& !message.unsupported
+		&& !message.poll
 		&& (!message.body.isEmpty() || !message.attachments.empty());
 	if (forwardable) {
 		_menu->addAction(u"Forward"_q, [=] {
@@ -1907,6 +1989,9 @@ void ListWidget::paintElement(Painter &p, const Element &element) const {
 	if (element.preview) {
 		paintPreview(p, element);
 	}
+	if (element.poll) {
+		paintPoll(p, element);
+	}
 	paintDate(p, element);
 }
 
@@ -2065,6 +2150,217 @@ void ListWidget::paintPreview(Painter &p, const Element &element) const {
 			preview.photo.translated(rect.topLeft()),
 			color);
 	}
+}
+
+int ListWidget::layoutPoll(PollView &poll, int width) const {
+	const auto lineHeight = st::normalFont->height;
+	auto top = poll.question.countHeight(width)
+		+ st::historyPollStatusSkip
+		+ lineHeight
+		+ st::historyPollOptionsTop;
+	const auto check = poll.canVote
+		? (st::historyPollCheckSize + st::historyPollCheckSkip)
+		: 0;
+	const auto count = st::normalFont->width(u"000"_q) + st::historyPollCountSkip;
+	const auto textWidth = std::max(width - check - count, 1);
+	for (auto &option : poll.options) {
+		const auto text = std::max(
+			option.text.countHeight(textWidth),
+			poll.canVote ? st::historyPollCheckSize : 0);
+		const auto height = text
+			+ st::historyPollBarTop
+			+ st::historyPollBarHeight;
+		option.rect = QRect(0, top, width, height);
+		top += height + st::historyPollOptionSkip;
+	}
+	top += st::historyPollFooterTop - st::historyPollOptionSkip;
+	poll.footer = QRect(0, top, width, st::historyPollFooterHeight);
+	return top + st::historyPollFooterHeight;
+}
+
+void ListWidget::paintPoll(Painter &p, const Element &element) const {
+	const auto &poll = *element.poll;
+	const auto &data = *element.data.poll;
+	const auto outgoing = element.data.outgoing;
+	const auto origin = element.bubble.topLeft();
+	const auto rect = poll.rect.translated(origin);
+	const auto textFg = outgoing
+		? outColor(st::historyTextOutFg, &BubbleColors::text)
+		: st::historyTextInFg->c;
+	const auto secondaryFg = outgoing
+		? outColor(st::msgOutDateFg, &BubbleColors::date)
+		: st::msgInDateFg->c;
+	// The colors of a voice message's waveform.
+	const auto active = outgoing
+		? outColor(st::msgWaveformOutActive, &BubbleColors::fileBg)
+		: st::msgWaveformInActive->c;
+	const auto inactive = !outgoing
+		? st::msgWaveformInInactive->c
+		: _bubbleColors
+		? anim::with_alpha(active, 0.4)
+		: st::msgWaveformOutInactive->c;
+	const auto checkFg = outgoing
+		? outColor(st::historyFileOutIconFg, &BubbleColors::fileFg)
+		: st::historyFileInIconFg->c;
+	const auto palette = !outgoing
+		? &st::historyTextInPalette
+		: _bubbleColors
+		? &_themedPalette
+		: &st::historyTextOutPalette;
+
+	p.setPen(textFg);
+	poll.question.draw(p, {
+		.position = rect.topLeft(),
+		.outerWidth = width(),
+		.availableWidth = rect.width(),
+		.palette = palette,
+	});
+	// Signal-Desktop's status under the question.
+	const auto status = data.ended
+		? u"Poll \u00B7 Final results"_q
+		: data.allowMultiple
+		? u"Poll \u00B7 Select one or more"_q
+		: u"Poll \u00B7 Select one"_q;
+	p.setFont(st::normalFont);
+	p.setPen(secondaryFg);
+	p.drawTextLeft(
+		rect.x(),
+		rect.y() + poll.question.countHeight(rect.width()) + st::historyPollStatusSkip,
+		width(),
+		status);
+
+	const auto drawCheck = [&](QRectF box, QColor color) {
+		auto pen = QPen(color);
+		pen.setWidthF(st::historyPollCheckLine);
+		pen.setCapStyle(Qt::RoundCap);
+		pen.setJoinStyle(Qt::RoundJoin);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+		const auto unit = box.width() / 18.;
+		auto path = QPainterPath();
+		path.moveTo(box.x() + 5 * unit, box.y() + 9.5 * unit);
+		path.lineTo(box.x() + 8 * unit, box.y() + 12.5 * unit);
+		path.lineTo(box.x() + 13.5 * unit, box.y() + 6 * unit);
+		p.drawPath(path);
+	};
+	const auto check = poll.canVote
+		? (st::historyPollCheckSize + st::historyPollCheckSkip)
+		: 0;
+	const auto countWidth = st::normalFont->width(u"000"_q)
+		+ st::historyPollCountSkip;
+	for (const auto &option : poll.options) {
+		const auto row = option.rect.translated(origin);
+		auto hq = PainterHighQualityEnabler(p);
+		if (poll.canVote) {
+			const auto size = st::historyPollCheckSize;
+			const auto line = st::historyPollCheckLine;
+			const auto box = QRectF(row.x(), row.y(), size, size);
+			const auto inner = box.marginsRemoved(
+				{ line / 2., line / 2., line / 2., line / 2. });
+			if (option.chosen) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(active);
+			} else {
+				auto pen = QPen(secondaryFg);
+				pen.setWidthF(line);
+				p.setPen(pen);
+				p.setBrush(Qt::NoBrush);
+			}
+			if (data.allowMultiple) {
+				const auto radius = size / 4.;
+				p.drawRoundedRect(option.chosen ? box : inner, radius, radius);
+			} else {
+				p.drawEllipse(option.chosen ? box : inner);
+			}
+			if (option.chosen) {
+				drawCheck(box, checkFg);
+			}
+		}
+		const auto textWidth = std::max(row.width() - check - countWidth, 1);
+		p.setPen(textFg);
+		option.text.draw(p, {
+			.position = { row.x() + check, row.y() },
+			.outerWidth = width(),
+			.availableWidth = textWidth,
+			.palette = palette,
+		});
+		if (poll.voters > 0) {
+			const auto count = QString::number(option.votes);
+			p.setFont(st::normalFont);
+			p.setPen(secondaryFg);
+			p.drawTextRight(
+				width() - (row.x() + row.width()),
+				row.y(),
+				width(),
+				count);
+			// A finished poll marks what we chose next to its count.
+			if (!poll.canVote && option.chosen) {
+				const auto size = st::normalFont->height;
+				drawCheck(
+					QRectF(
+						row.x() + row.width() - st::normalFont->width(count)
+							- st::historyPollStatusSkip - size,
+						row.y(),
+						size,
+						size),
+					active);
+			}
+		}
+		const auto height = st::historyPollBarHeight;
+		const auto bar = QRectF(
+			row.x() + check,
+			row.y() + row.height() - height,
+			row.width() - check,
+			height);
+		const auto share = (poll.voters > 0)
+			? (option.votes / float64(poll.voters))
+			: 0.;
+		p.setPen(Qt::NoPen);
+		p.setBrush(inactive);
+		p.drawRoundedRect(bar, height / 2., height / 2.);
+		if (share > 0.) {
+			p.setBrush(active);
+			p.drawRoundedRect(
+				QRectF(
+					bar.x(),
+					bar.y(),
+					std::max(bar.width() * share, float64(height)),
+					height),
+				height / 2.,
+				height / 2.);
+		}
+	}
+
+	const auto footer = poll.footer.translated(origin);
+	if (poll.voters > 0) {
+		p.setFont(st::semiboldFont);
+		p.setPen(active);
+		p.drawText(footer, u"View votes"_q, QTextOption(Qt::AlignCenter));
+	} else {
+		p.setFont(st::normalFont);
+		p.setPen(secondaryFg);
+		p.drawText(footer, u"No votes"_q, QTextOption(Qt::AlignCenter));
+	}
+}
+
+// Signal-Desktop's handlePollOptionClicked: one choice replaces another
+// unless the poll takes several, and a chosen one is taken back.
+void ListWidget::votePoll(const Element &element, int option) {
+	const auto &poll = *element.poll;
+	auto chosen = std::vector<int>();
+	for (auto i = 0, count = int(poll.options.size()); i != count; ++i) {
+		if (poll.options[i].chosen) {
+			chosen.push_back(i);
+		}
+	}
+	if (ranges::contains(chosen, option)) {
+		chosen.erase(ranges::remove(chosen, option), end(chosen));
+	} else if (element.data.poll->allowMultiple) {
+		chosen.push_back(option);
+	} else {
+		chosen = { option };
+	}
+	_session->service()->votePoll(element.data.id, chosen);
 }
 
 void ListWidget::paintPreviewPhoto(

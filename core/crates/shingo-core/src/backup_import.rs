@@ -850,6 +850,7 @@ impl<'a> Importer<'a> {
         let mut reactions: &[backups::Reaction] = &[];
         let mut deleted = false;
         let mut notice = None;
+        let mut poll = None;
         match content {
             Item::StandardMessage(message) => {
                 if let Some(text) = &message.text {
@@ -909,12 +910,26 @@ impl<'a> Importer<'a> {
                 notice = Some(contact_notice(contact));
                 reactions = &message.reactions;
             }
-            Item::Poll(poll) => {
-                notice = Some(unsupported::poll_notice(
-                    &poll.question,
-                    poll.options.iter().map(|option| option.option.as_str()),
-                ));
-                reactions = &poll.reactions;
+            Item::Poll(backup_poll) => {
+                let new = crate::polls::NewPoll {
+                    question: backup_poll.question.clone(),
+                    options: backup_poll
+                        .options
+                        .iter()
+                        .map(|option| option.option.clone())
+                        .collect(),
+                    allow_multiple: backup_poll.allow_multiple,
+                };
+                if crate::polls::NewPoll::from_proto(&new.to_proto()).is_some() {
+                    body.clone_from(&new.question);
+                    poll = Some((new, backup_poll));
+                } else {
+                    notice = Some(unsupported::poll_notice(
+                        &backup_poll.question,
+                        backup_poll.options.iter().map(|option| option.option.as_str()),
+                    ));
+                }
+                reactions = &backup_poll.reactions;
             }
             Item::PaymentNotification(payment) => {
                 notice = Some(unsupported::payment(payment.note.as_deref()));
@@ -997,6 +1012,9 @@ impl<'a> Importer<'a> {
         if deleted {
             self.store.mark_deleted(id)?;
         }
+        if let Some((new, backup_poll)) = poll {
+            self.poll(id, &new, backup_poll, item.date_sent)?;
+        }
         let mut reactions = reactions.to_vec();
         reactions.sort_by_key(|reaction| reaction.sort_order);
         for reaction in reactions {
@@ -1006,6 +1024,45 @@ impl<'a> Importer<'a> {
             }
         }
         self.counts.messages += 1;
+        Ok(())
+    }
+
+    /// A poll with who voted for what, as `#fromPoll` reads it: the
+    /// backup lists voters by option, each with how often they voted.
+    fn poll(
+        &self,
+        message_id: i64,
+        new: &crate::polls::NewPoll,
+        poll: &backups::Poll,
+        date: u64,
+    ) -> Result<()> {
+        self.store.insert_poll(message_id, new)?;
+        let mut votes = std::collections::BTreeMap::<String, (Vec<u32>, u32)>::new();
+        for (index, option) in poll.options.iter().enumerate() {
+            for vote in &option.votes {
+                let Some(voter) = self.person(vote.voter_id) else {
+                    continue;
+                };
+                let entry = votes.entry(voter).or_default();
+                entry.0.push(index as u32);
+                entry.1 = entry.1.max(vote.vote_count);
+            }
+        }
+        for (voter, (options, count)) in &votes {
+            self.store.apply_vote(
+                message_id,
+                &crate::polls::NewVote {
+                    voter,
+                    options,
+                    count: *count,
+                    timestamp: date,
+                    from_sync: false,
+                },
+            )?;
+        }
+        if poll.has_ended {
+            self.store.end_poll(message_id)?;
+        }
         Ok(())
     }
 
@@ -1420,14 +1477,26 @@ pub(crate) mod sample {
                 2,
                 now - 4_000,
                 false,
+                // Alice voted for Sushi, then Pizza; we voted for Sushi.
                 Item::Poll(backups::Poll {
                     question: "Lunch?".into(),
-                    options: ["Pizza", "Sushi"]
-                        .map(|option| backups::poll::PollOption {
-                            option: option.into(),
-                            votes: Vec::new(),
-                        })
-                        .into(),
+                    options: vec![
+                        backups::poll::PollOption {
+                            option: "Pizza".into(),
+                            votes: vec![backups::poll::poll_option::PollVote {
+                                voter_id: 2,
+                                vote_count: 2,
+                            }],
+                        },
+                        backups::poll::PollOption {
+                            option: "Sushi".into(),
+                            votes: vec![backups::poll::poll_option::PollVote {
+                                voter_id: 1,
+                                vote_count: 1,
+                            }],
+                        },
+                    ],
+                    has_ended: true,
                     ..Default::default()
                 }),
             ),
@@ -1533,10 +1602,21 @@ pub(crate) mod tests {
                 "fixed",
                 "",
                 "Missed video call",
-                "Poll: Lunch?\n• Pizza\n• Sushi\nShingo can't show polls yet; vote on your phone.",
+                "Lunch?",
             ]
         );
-        assert!(messages[5].unsupported && !messages[0].unsupported);
+        let poll = messages[5].poll.as_ref().unwrap();
+        assert_eq!(poll.options, ["Pizza", "Sushi"]);
+        assert!(poll.ended && !messages[5].unsupported);
+        let mut votes: Vec<(&str, &[u32])> = poll
+            .votes
+            .iter()
+            .map(|vote| (vote.voter.as_str(), vote.options.as_slice()))
+            .collect();
+        votes.sort();
+        let mut expected = [(alice.as_str(), &[0][..]), (us.as_str(), &[1][..])];
+        expected.sort();
+        assert_eq!(votes, expected);
         let first = &messages[0];
         assert_eq!(first.body_ranges[0].style, Some(TextStyle::Bold));
         assert_eq!(first.reactions[0].emoji, "👍");
