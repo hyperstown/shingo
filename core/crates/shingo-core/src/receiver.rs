@@ -544,8 +544,8 @@ impl Receiver {
 
     /// Someone couldn't decrypt a message of ours, like Signal-Desktop's
     /// `onRetryRequest`: their device gets our sender keys again with the
-    /// next message to a group, and a session they lost is started anew.
-    /// Without a log of what we sent, the message itself isn't sent again.
+    /// next message to a group, a session they lost is started anew, and
+    /// the message goes to them again if we still have it.
     async fn handle_retry_request(
         &self,
         store: &ProtocolStore,
@@ -559,6 +559,12 @@ impl Receiver {
         let device = u32::from(sender.device);
         log::info!("a message of ours didn't decrypt for one of someone's devices");
         self.store.forget_sender_key_device(&sender.service_id, device)?;
+        self.wanted
+            .resends
+            .lock()
+            .expect("not poisoned")
+            .push((sender.service_id.clone(), request.timestamp().epoch_millis()));
+        self.wanted.resend.notify_one();
         if let Some(ratchet_key) = request.ratchet_key() {
             let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
             let session = store.load_session(&address).await?;
@@ -2640,8 +2646,11 @@ mod tests {
         // One for another of our devices changes nothing here.
         assert!(receiver.process(&request(OUR_DEVICE + 1).encode_to_vec()).unwrap().is_empty());
         assert_eq!(receiver.store.sender_key_devices("group").unwrap().len(), 1);
+        assert!(receiver.wanted.resends.lock().unwrap().is_empty());
         assert!(receiver.process(&request(OUR_DEVICE).encode_to_vec()).unwrap().is_empty());
         assert!(receiver.store.sender_key_devices("group").unwrap().is_empty());
+        // The message goes again, if we kept it.
+        assert_eq!(*receiver.wanted.resends.lock().unwrap(), [(alice_id.clone(), 900)]);
     }
 
     #[test]

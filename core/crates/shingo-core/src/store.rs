@@ -391,6 +391,22 @@ const MIGRATIONS: &[&str] = &[
         pinned_at INTEGER NOT NULL,
         expires_at INTEGER
     );",
+    // 36: what we sent lately, the Content unpadded, and to whom, to send
+    // again when they couldn't decrypt it.
+    "CREATE TABLE send_log (
+        id INTEGER PRIMARY KEY,
+        timestamp INTEGER NOT NULL,
+        conversation_id TEXT NOT NULL,
+        content BLOB NOT NULL,
+        urgent INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX send_log_by_timestamp ON send_log (timestamp);
+    CREATE TABLE send_log_recipients (
+        log_id INTEGER NOT NULL REFERENCES send_log (id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL,
+        PRIMARY KEY (log_id, recipient)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -766,6 +782,7 @@ impl Store {
              DELETE FROM sender_key_info;
              DELETE FROM sender_key_devices;
              DELETE FROM group_send_endorsements;
+             DELETE FROM send_log;
              DELETE FROM kyber_base_keys;
              DELETE FROM attachments;
              DELETE FROM receipts;

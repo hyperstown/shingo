@@ -112,7 +112,11 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   they run out), after a SenderKeyDistributionMessage to devices that
   lack it (`sender_key_devices`); everyone else, or everyone when that
   fails, gets 1:1 messages, sealed with the member's endorsement when
-  there's no access key. Group state comes from the storage service host via
+  there's no access key. Data messages are kept two weeks in `send_log`
+  (`send_log.rs`, Signal-Desktop's sendLog) and marked resendable: a
+  retry request (DecryptionErrorMessage) makes the device get our
+  sender key again and `Shared::answer_retry_requests` send the
+  message to that person again. Group state comes from the storage service host via
   `groups::fetch`, which needs zkgroup auth credentials. Our changes go
   through `Shared::change_group` (Signal-Desktop's `modifyGroupV2`):
   fetch, build `GroupChange.Actions` from the `groups::*_change`

@@ -28,9 +28,7 @@ people, in stages:
 
 ## Expected in daily use
 
-- Answering a retry request by sending the message again: it needs a
-  log of what we sent, like Signal-Desktop's sendLog. For now the
-  device gets our sender key again with the next message.
+None left; what turns up in daily use goes here.
 
 ## Not code
 

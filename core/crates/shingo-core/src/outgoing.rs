@@ -291,7 +291,10 @@ enum Payload<'a> {
         group_id: &'a [u8],
         token: Option<GroupSendFullToken>,
         online: bool,
+        hint: ContentHint,
     },
+    /// A data message, which we can send again when it doesn't decrypt.
+    Data(&'a [u8]),
     SyncToOurDevices(&'a [u8]),
     /// Dropped by the server for devices that aren't connected.
     Online(&'a [u8]),
@@ -433,10 +436,30 @@ impl Outgoing {
             Destination::Group { master_key, .. } => GroupTarget::of(master_key),
             Destination::Direct(_) => None,
         };
+        // Kept to go again to whoever can't decrypt it, like
+        // Signal-Desktop's insertSentProto.
+        let conversation_id = match (&group, destination) {
+            (Some(group), _) => Some(group.conversation_id.clone()),
+            (None, Destination::Direct(recipient)) => Some(recipient.service_id_string()),
+            (None, Destination::Group { .. }) => None,
+        };
+        if let Some(conversation_id) = conversation_id {
+            let names: Vec<String> = recipients.iter().map(ServiceId::service_id_string).collect();
+            if let Err(error) = self.store.log_sent(
+                timestamp,
+                &conversation_id,
+                &content.encode_to_vec(),
+                true,
+                &names,
+                now_millis(),
+            ) {
+                log::error!("database error: {error}");
+            }
+        }
         let results: Vec<(ServiceId, Result<()>)> = match &group {
             Some(group) => {
                 let delivery = Delivery {
-                    hint: ContentHint::Default,
+                    hint: ContentHint::Resendable,
                     online: false,
                     urgent: true,
                 };
@@ -447,7 +470,7 @@ impl Outgoing {
                 let mut results = Vec::new();
                 for recipient in recipients {
                     let result = self
-                        .send_to(chat, recipient, timestamp, Payload::Message(&padded), true)
+                        .send_to(chat, recipient, timestamp, Payload::Data(&padded), true)
                         .await;
                     results.push((recipient, result));
                 }
@@ -763,6 +786,7 @@ impl Outgoing {
                     group_id: &group.group_id,
                     token,
                     online: delivery.online,
+                    hint: delivery.hint,
                 };
                 async move {
                     let result = self
@@ -1017,6 +1041,7 @@ impl Outgoing {
                     group_id: &group.group_id,
                     token: endorsements.token([member.service_id_string()], &group.secret),
                     online: false,
+                    hint: delivery.hint,
                 };
                 async move {
                     let result = self
@@ -1086,6 +1111,60 @@ impl Outgoing {
         })
         .await
         .expect("sender key encryption does not panic")
+    }
+
+    /// Sends a message we kept again to someone who couldn't decrypt it,
+    /// with its own timestamp and, from a group, our sender key first;
+    /// Signal-Desktop's `onRetryRequest` with
+    /// `maybeAddSenderKeyDistributionMessage`.
+    pub async fn resend(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        recipient: ServiceId,
+        timestamp: u64,
+        sent: crate::send_log::Sent,
+        master_key: Option<&[u8]>,
+    ) -> Result<()> {
+        let mut content = proto::Content::decode(sent.content.as_slice())
+            .map_err(|_| SendError::Server("a kept message doesn't decode".into()))?;
+        let group = master_key.and_then(GroupTarget::of);
+        if let Some(group) = &group
+            && let Some(info) = self.store.sender_key_info(&group.conversation_id)?
+        {
+            let protocol = self.protocol.clone();
+            let store = self.store.clone();
+            let local = self.local_address();
+            let distribution = tokio::task::spawn_blocking(move || {
+                let _lock = store.protocol_lock();
+                futures::executor::block_on(create_sender_key_distribution_message(
+                    &local,
+                    info.distribution_id,
+                    &mut protocol.clone(),
+                    &mut rand::rng(),
+                ))
+            })
+            .await
+            .expect("making a sender key does not panic")?;
+            content.sender_key_distribution_message = Some(distribution.serialized().to_vec());
+        }
+        let padded = pad(&content);
+        let payload = match &group {
+            Some(group) => Payload::Group {
+                plaintext: &padded,
+                group_id: &group.group_id,
+                token: self
+                    .store
+                    .group_endorsements(&group.conversation_id)?
+                    .filter(|endorsements| endorsements.valid(now_millis()))
+                    .and_then(|endorsements| {
+                        endorsements.token([recipient.service_id_string()], &group.secret)
+                    }),
+                online: false,
+                hint: ContentHint::Resendable,
+            },
+            None => Payload::Data(&padded),
+        };
+        self.send_to(chat, recipient, timestamp, payload, sent.urgent).await
     }
 
     /// A group call's message to the group's members in `destination`,
@@ -1469,23 +1548,28 @@ impl Outgoing {
         payload: Payload<'_>,
         urgent: bool,
     ) -> Result<()> {
-        let (plaintext, sync, online, group_id, mut token) = match payload {
-            Payload::Message(plaintext) => (plaintext, false, false, None, None),
+        // Typing doesn't matter if it fails; data messages go again from
+        // the send log when asked to.
+        let (plaintext, sync, online, group_id, mut token, hint) = match payload {
+            Payload::Message(plaintext) => {
+                (plaintext, false, false, None, None, ContentHint::Default)
+            }
+            Payload::Data(plaintext) => {
+                (plaintext, false, false, None, None, ContentHint::Resendable)
+            }
             Payload::Group {
                 plaintext,
                 group_id,
                 token,
                 online,
-            } => (plaintext, false, online, Some(group_id), token),
-            Payload::SyncToOurDevices(plaintext) => (plaintext, true, false, None, None),
-            Payload::Online(plaintext) => (plaintext, false, true, None, None),
-        };
-        // Typing doesn't matter if it fails. Shingo doesn't send messages
-        // again when asked to, so the rest aren't marked resendable.
-        let hint = if online {
-            ContentHint::Implicit
-        } else {
-            ContentHint::Default
+                hint,
+            } => (plaintext, false, online, Some(group_id), token, hint),
+            Payload::SyncToOurDevices(plaintext) => {
+                (plaintext, true, false, None, None, ContentHint::Default)
+            }
+            Payload::Online(plaintext) => {
+                (plaintext, false, true, None, None, ContentHint::Implicit)
+            }
         };
         // Never to our own devices, like Signal-Desktop's getSendOptions.
         let mut sealed = if sync || destination == ServiceId::from(self.aci) {

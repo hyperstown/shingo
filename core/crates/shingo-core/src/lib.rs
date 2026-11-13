@@ -37,6 +37,7 @@ mod provisioning;
 mod receiver;
 mod safety;
 mod sealed_sender;
+mod send_log;
 mod shared_contacts;
 mod sqlcipher;
 mod storage;
@@ -882,6 +883,10 @@ pub(crate) struct Wanted {
     pub own_profile: std::sync::atomic::AtomicBool,
     /// Our device's name, which the phone can change.
     pub device_name: tokio::sync::Notify,
+    /// Messages of ours someone's device couldn't decrypt, as (who, when
+    /// sent), to send again.
+    pub resends: Mutex<Vec<(String, u64)>>,
+    pub resend: tokio::sync::Notify,
 }
 
 struct Shared {
@@ -3423,6 +3428,12 @@ impl Shared {
                 });
                 match deleted {
                     Ok(()) => {
+                        // Never to be sent again on request.
+                        if message.outgoing
+                            && let Err(error) = self.store.forget_sent(message.sent_at)
+                        {
+                            log::error!("database error: {error}");
+                        }
                         self.push_message(id);
                         self.push_conversation(&message.conversation_id);
                         // It's unpinned, if it was.
@@ -4019,6 +4030,54 @@ impl Shared {
             for conversation_id in conversations {
                 self.push_conversation(&conversation_id);
                 self.push_pins(&conversation_id);
+            }
+        }
+    }
+
+    /// Sends again what someone's device couldn't decrypt, when we still
+    /// have it and they're still in its group; Signal-Desktop's
+    /// `onRetryRequest`.
+    async fn answer_retry_requests(self: Arc<Self>) {
+        loop {
+            self.wanted.resend.notified().await;
+            let requests = std::mem::take(&mut *self.wanted.resends.lock().expect("not poisoned"));
+            let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
+                continue;
+            };
+            let Some(chat) = self.chat.read().await.clone() else {
+                continue;
+            };
+            for (requester, timestamp) in requests {
+                let sent = match self.store.sent_to(&requester, timestamp) {
+                    Ok(Some(sent)) => sent,
+                    Ok(None) => {
+                        log::info!("asked to send again a message we no longer have");
+                        continue;
+                    }
+                    Err(error) => {
+                        log::error!("database error: {error}");
+                        continue;
+                    }
+                };
+                let Some(recipient) = ServiceId::parse_from_service_id_string(&requester) else {
+                    continue;
+                };
+                let group = self.store.group(&sent.conversation_id).ok().flatten();
+                if group
+                    .as_ref()
+                    .is_some_and(|group| !group.members.contains(&requester))
+                {
+                    log::info!("not sending a message again to someone who left its group");
+                    continue;
+                }
+                let master_key = group.map(|group| group.master_key);
+                let _queue = self.send_queue.lock().await;
+                if let Err(error) = outgoing
+                    .resend(&chat, recipient, timestamp, sent, master_key.as_deref())
+                    .await
+                {
+                    log::warn!("failed to send a message again: {error}");
+                }
             }
         }
     }
@@ -5035,6 +5094,7 @@ impl Shared {
                 tokio::spawn(shared.clone().sync_contacts()),
                 tokio::spawn(shared.clone().refresh_keys(account.clone())),
                 tokio::spawn(shared.clone().refresh_device_name()),
+                tokio::spawn(shared.clone().answer_retry_requests()),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
@@ -5092,6 +5152,7 @@ impl Core {
         store.erase_expired_view_once(
             messages::now_millis().saturating_sub(view_once::MAX_AGE),
         )?;
+        store.prune_send_log(messages::now_millis().saturating_sub(send_log::MAX_AGE))?;
         let account = Account::load(&store)?;
         // Files kept before Shingo encrypted them; they read as they are
         // until then.
