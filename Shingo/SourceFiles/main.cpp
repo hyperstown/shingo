@@ -1,5 +1,6 @@
 // This file is part of Shingo, a native Signal client.
 #include "core/core_service.h"
+#include "core/flavor.h"
 #include "core/integrations.h"
 #include "core/sandbox.h"
 #include "core/settings.h"
@@ -326,9 +327,9 @@ void ScheduleScreenshot(not_null<QWidget*> window) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-	QCoreApplication::setApplicationName(u"Shingo"_q);
+	QCoreApplication::setApplicationName(Core::DataName());
 	QCoreApplication::setApplicationVersion(u"" SHINGO_VERSION ""_q);
-	QGuiApplication::setDesktopFileName(u"shingo"_q);
+	QGuiApplication::setDesktopFileName(Core::AppId());
 
 	// Like Telegram Desktop by default: whole device pixel ratios, which
 	// our images and icons are made for. On a 125% Wayland screen Qt
@@ -370,8 +371,10 @@ int main(int argc, char *argv[]) {
 		}
 		QMessageBox::critical(
 			nullptr,
-			u"Shingo"_q,
-			u"Shingo couldn't open your data.\n\n%1."_q.arg(error));
+			Core::AppName(),
+			u"%1 couldn't open your data.\n\n%2."_q.arg(
+				Core::AppName(),
+				error));
 		return 1;
 	}
 

@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_launcher.h"
 
+#include "core/flavor.h"
 #include "core/sandbox.h"
 
 #include <QtCore/QDir>
@@ -12,7 +13,6 @@
 namespace Window {
 namespace {
 
-const auto kEntryName = u"shingo.desktop"_q;
 const auto kIconPath = u"icons/hicolor/scalable/apps/shingo.svg"_q;
 
 // Marks the entries we wrote, which we may rewrite.
@@ -42,6 +42,10 @@ const auto kGeneratedKey = u"X-Shingo-Generated=true"_q;
 		if (line.startsWith(u"Exec="_q)) {
 			line = u"Exec="_q
 				+ ExecValue(Core::Sandbox::ExecutablePath());
+		} else if (line.startsWith(u"Name="_q)) {
+			line = u"Name="_q + Core::AppName();
+		} else if (line.startsWith(u"StartupWMClass="_q)) {
+			line = u"StartupWMClass="_q + Core::AppId();
 		}
 	}
 	while (!lines.isEmpty() && lines.back().isEmpty()) {
@@ -63,6 +67,7 @@ void Write(const QString &path, const QByteArray &data) {
 } // namespace
 
 void InstallLauncher() {
+	const auto kEntryName = Core::AppId() + u".desktop"_q;
 	const auto entry = Entry();
 	const auto existing = QStandardPaths::locate(
 		QStandardPaths::ApplicationsLocation,

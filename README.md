@@ -236,15 +236,19 @@ Calls use Signal's [RingRTC](https://github.com/signalapp/ringrtc), whose
 build downloads Signal's prebuilt WebRTC (checked against its checksum)
 into `build/webrtc`.
 
-Run it on the host with `build/Debug/shingo`. Data lives in
-`~/.local/share/Shingo`, the database and files encrypted with a key
-kept in the system keychain (KWallet, GNOME Keyring or another Secret
-Service). Like Telegram Desktop, Shingo writes a
-`shingo.desktop` entry and icon to `~/.local/share` when there is none,
-pointing at wherever it runs from; the taskbar needs the entry for the
-unread count. An installed entry is left alone.
+Run it on the host with `build/Debug/shingo`. What you build yourself is
+Shingo Nightly: its data lives in `~/.local/share/shingo-nightly`, apart
+from a release's in `~/.local/share/Shingo`, so you can try a build
+without touching the account you use day to day. Only
+`scripts/release.sh` makes Shingo itself. The database and files are
+encrypted with a key kept in the system keychain (KWallet, GNOME Keyring
+or another Secret Service). Like Telegram Desktop, Shingo writes a
+`shingo.desktop` entry (`shingo-nightly.desktop` for Nightly) and icon
+to `~/.local/share` when there is none, pointing at wherever it runs
+from; the taskbar needs the entry for the unread count. An installed
+entry is left alone.
 
-To get Shingo into your application launcher with its icon:
+To get Shingo Nightly into your application launcher with its icon:
 
 ```sh
 scripts/build.sh Release

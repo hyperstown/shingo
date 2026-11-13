@@ -2,6 +2,7 @@
 #include "window/window_main_menu.h"
 
 #include "core/core_service.h"
+#include "core/flavor.h"
 #include "window/window_theme.h"
 #include "base/call_delayed.h"
 #include "ui/button_icon.h"
@@ -165,7 +166,7 @@ void MainMenu::setupNightMode() {
 void MainMenu::setupFooter() {
 	const auto app = Ui::CreateChild<Ui::FlatLabel>(
 		this,
-		u"Shingo"_q,
+		Core::AppName(),
 		st::mainMenuAppLabel);
 	const auto version = Ui::CreateChild<Ui::FlatLabel>(
 		this,

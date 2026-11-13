@@ -6,6 +6,7 @@
 #include "contacts/contacts_box.h"
 #include "contacts/new_group_box.h"
 #include "core/core_service.h"
+#include "core/flavor.h"
 #include "core/settings.h"
 #include "info/info_my_profile.h"
 #include "intro/intro_link.h"
@@ -28,7 +29,7 @@ namespace Window {
 MainWindow::MainWindow(not_null<Core::Service*> service)
 : _service(service)
 , _tray(std::make_unique<Tray>(this, [=] { quit(); })) {
-	setTitle(u"Shingo"_q);
+	setTitle(Core::AppName());
 	// Logging out of the desktop has to close us even with the tray.
 	QObject::connect(
 		qApp,
@@ -115,8 +116,8 @@ void MainWindow::quit() {
 
 void MainWindow::setUnreadCount(int count) {
 	setTitle(count
-		? u"Shingo (%1)"_q.arg(count)
-		: u"Shingo"_q);
+		? u"%1 (%2)"_q.arg(Core::AppName()).arg(count)
+		: Core::AppName());
 	_tray->setUnreadCount(count);
 }
 

@@ -3,6 +3,7 @@
 
 #include "base/invoke_queued.h"
 #include "core/core_service.h"
+#include "core/flavor.h"
 #include "core/settings.h"
 #include "data/data_session.h"
 #include "data/data_text.h"
@@ -207,7 +208,7 @@ void Notifications::show(
 	const auto group = conversation && conversation->group;
 	const auto text = MessageText(_session, message);
 	const auto summary = !preview
-		? u"Shingo"_q
+		? Core::AppName()
 		: _session->name(conversationId);
 	auto body = !preview
 		? u"New message"_q
@@ -228,7 +229,7 @@ void Notifications::show(
 		actions << u"inline-reply"_q << u"Reply"_q;
 	}
 	auto hints = QVariantMap{
-		{ u"desktop-entry"_q, u"shingo"_q },
+		{ u"desktop-entry"_q, Core::AppId() },
 		{ u"category"_q, u"im.received"_q },
 		{ u"x-kde-reply-placeholder-text"_q, u"Reply…"_q },
 	};
@@ -254,7 +255,7 @@ void Notifications::show(
 		kPath,
 		kInterface,
 		u"Notify"_q);
-	call << QCoreApplication::applicationName()
+	call << Core::AppName()
 		<< ((i != end(_ids)) ? i->second : uint(0))
 		<< QUrl::fromLocalFile(_iconPath).toString()
 		<< summary

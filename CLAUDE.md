@@ -7,15 +7,20 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 
 - Everything builds in podman: `scripts/build.sh` (Debug). Don't install
   build dependencies on the host; add them to `podman/Containerfile`.
+- Builds are Shingo Nightly (`core/flavor.h`): data in
+  `~/.local/share/shingo-nightly`, `shingo-nightly.desktop`, the name in
+  titles and notifications. Only `scripts/release.sh` builds Shingo
+  itself (`-DSHINGO_RELEASE=ON`), with `~/.local/share/Shingo`, so a
+  release and a development build never share an account.
 - Rust tests: `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`;
   the calls library the same way with `-w $PWD/calls` and
   `--target-dir $PWD/build/Debug/calls-cargo` (its test places a real
   call between two endpoints in one process).
 - UI without a phone: seed sample chats (including a group, photos, a
   sticker and files) with
-  `cargo run --example seed --features dev -- <dir>/Shingo` (same podman
+  `cargo run --example seed --features dev -- <dir>/shingo-nightly` (same podman
   invocation), then run the app with `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`.
-  `-- <dir>/Shingo --transfer` instead links freshly with the phone's
+  `-- <dir>/shingo-nightly --transfer` instead links freshly with the phone's
   message history downloaded, which the app imports at startup;
   `--transfer-waiting` stays on the "Syncing messages" screen.
 - Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
@@ -42,7 +47,7 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   PIPEWIRE_REMOTE=/nonexistent` so nothing rings out loud or opens the
   microphone, and don't turn on the camera or screen sharing
   (window coordinates, the title bar is about 32px). UI settings live in
-  `<data dir>/Shingo/settings.ini`.
+  `<data dir>/shingo-nightly/settings.ini`.
 - Reference sources for reading only live in `ref/` (gitignored):
   Signal-Desktop, libsignal, tdesktop. Signal-Desktop is the reference for
   protocol behavior; mirror it and name the file you followed.

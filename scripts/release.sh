@@ -42,11 +42,14 @@ case "${1:-build}" in
 			set -e
 			source /opt/rh/gcc-toolset-14/enable
 			# OpenGL as libGL.so.1, like Qt's own libraries: GLVND's
-			# libOpenGL.so.0 is missing from many installations.
-			[[ -f $dir/build/build.ninja ]] || cmake -S . -B $dir/build -G Ninja \
+			# libOpenGL.so.0 is missing from many installations. Configured
+			# each time, so a build from before is Shingo rather than
+			# Shingo Nightly too.
+			cmake -S . -B $dir/build -G Ninja \
 				-DCMAKE_BUILD_TYPE=Release \
 				-DCMAKE_PREFIX_PATH=\$QT_DIR \
-				-DOpenGL_GL_PREFERENCE=LEGACY
+				-DOpenGL_GL_PREFERENCE=LEGACY \
+				-DSHINGO_RELEASE=ON
 			cmake --build $dir/build
 
 			# The AppDir is made anew each time from the build.

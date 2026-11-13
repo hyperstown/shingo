@@ -2,6 +2,7 @@
 #include "window/window_tray.h"
 
 #include "base/event_filter.h"
+#include "core/flavor.h"
 #include "core/settings.h"
 #include "ui/painter.h"
 
@@ -115,10 +116,10 @@ void Tray::updateShown() {
 void Tray::createIcon() {
 	_icon = std::make_unique<QSystemTrayIcon>();
 	_menu = std::make_unique<QMenu>();
-	_menu->addAction(u"Open Shingo"_q, [=] { Activate(_window); });
+	_menu->addAction(u"Open "_q + Core::AppName(), [=] { Activate(_window); });
 	_menu->addAction(u"Quit"_q, _quit);
 	_icon->setContextMenu(_menu.get());
-	_icon->setToolTip(QCoreApplication::applicationName());
+	_icon->setToolTip(Core::AppName());
 	QObject::connect(
 		_icon.get(),
 		&QSystemTrayIcon::activated,
@@ -171,7 +172,7 @@ void Tray::updateLauncherCount() {
 		kLauncherPath,
 		u"com.canonical.Unity.LauncherEntry"_q,
 		u"Update"_q);
-	signal << u"application://shingo.desktop"_q
+	signal << (u"application://"_q + Core::AppId() + u".desktop"_q)
 		<< QVariantMap{
 			{ u"count"_q, qint64(_unreadCount) },
 			{ u"count-visible"_q, _unreadCount > 0 },

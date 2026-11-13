@@ -88,6 +88,7 @@ PRIVATE
     core/core_api.h
     core/core_service.cpp
     core/core_service.h
+    core/flavor.h
     core/integrations.cpp
     core/integrations.h
     core/sandbox.cpp
@@ -238,6 +239,13 @@ PRIVATE
 
 target_include_directories(Shingo PRIVATE ${src_loc})
 target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}")
+
+# Builds are Shingo Nightly, with data of their own, unless they're a
+# release (scripts/release.sh).
+option(SHINGO_RELEASE "Build Shingo itself rather than Shingo Nightly" OFF)
+if (SHINGO_RELEASE)
+    target_compile_definitions(Shingo PRIVATE SHINGO_RELEASE)
+endif()
 
 # Recording voice messages, call sounds, the camera and the screen.
 find_package(Qt6 COMPONENTS Multimedia REQUIRED)

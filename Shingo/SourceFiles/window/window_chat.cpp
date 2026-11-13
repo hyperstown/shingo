@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "window/window_chat.h"
 
+#include "core/flavor.h"
 #include "data/data_session.h"
 #include "history/history_widget.h"
 #include "window/window_chat_columns.h"
@@ -82,7 +83,7 @@ void ChatWindow::showConversation(const QString &id) {
 
 void ChatWindow::updateTitle() {
 	const auto conversation = _session->conversation(_id);
-	setTitle(conversation ? conversation->title : u"Shingo"_q);
+	setTitle(conversation ? conversation->title : Core::AppName());
 }
 
 void ChatWindow::showBox(object_ptr<Ui::BoxContent> box) {
