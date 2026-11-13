@@ -8,6 +8,7 @@
 #include "window/window_wallpaper.h"
 #include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
+#include "ui/widgets/shadow.h"
 
 namespace Data {
 class Session;
@@ -97,6 +98,7 @@ private:
 	void confirmDeleteChat();
 	void createList();
 	void setupComposer();
+	void setupDock();
 	void setupEditBar();
 	void setupMentions();
 	// What we reply to, with a picture of it for the quote.
@@ -149,7 +151,7 @@ private:
 	[[nodiscard]] Data::FormattedText composedText() const;
 	void updateStatus();
 	void updateRequest();
-	void layoutRequest();
+	void layoutRequest(int width);
 	// Says so when the text is longer than Signal takes.
 	[[nodiscard]] bool tooLong(const Data::FormattedText &text);
 
@@ -183,6 +185,11 @@ private:
 	rpl::event_stream<QString> _chatRequests;
 	not_null<Ui::ScrollArea*> _scroll;
 	ListWidget *_list = nullptr;
+	// The card the composer and the bars over it float on, with its
+	// shadow, over the messages.
+	not_null<Ui::RpWidget*> _dock;
+	Ui::BoxShadow _dockShadow;
+	QRect _card;
 	not_null<Ui::RpWidget*> _composer;
 	not_null<Ui::IconButton*> _attach;
 	not_null<Ui::InputField*> _field;

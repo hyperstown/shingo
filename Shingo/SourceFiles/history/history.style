@@ -188,6 +188,11 @@ historyMentionPhotoSize: 34px;
 historyMentionPadding: margins(12px, 0px, 12px, 0px);
 historyMentionPhoneSkip: 8px;
 historyMentionsMaxHeight: 230px;
+// On its own card over the composer's.
+historyMentionsPadding: 6px;
+historyMentionsSkip: 6px;
+historyMentionsRowMargin: margins(6px, 0px, 6px, 0px);
+historyMentionsRowRadius: 10px;
 historyFileDownload: icon {{ "history_file_download", historyFileInIconFg }};
 historyFileCancel: icon {{ "history_file_cancel", historyFileInIconFg }};
 
@@ -237,6 +242,18 @@ historyComposeField: InputField(defaultInputField) {
 	duration: 100;
 }
 historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+// The composer floats over the bottom of the chat as a rounded card,
+// apart from its edges like a floating panel; the messages go on behind.
+historyComposeDockMargins: margins(10px, 0px, 10px, 10px);
+historyComposeDockRadius: 16px;
+// Between the newest message and the card.
+historyComposeDockSkip: 6px;
+historyComposeDockSeparatorSkip: 16px;
+historyComposeShadow: BoxShadow {
+	blurRadius: 12px;
+	offset: point(0px, 2px);
+	opacity: 0.2;
+}
 // Reactions under a message, and the quick ones in its menu.
 historyReactionPadding: margins(8px, 4px, 9px, 4px);
 historyReactionCountSkip: 5px;

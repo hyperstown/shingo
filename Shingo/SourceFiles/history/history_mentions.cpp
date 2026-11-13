@@ -6,10 +6,12 @@
 #include "data/data_session.h"
 #include "data/data_text.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/scroll_area.h"
+#include "window/window_theme.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
 #include "styles/style_history.h"
@@ -142,13 +144,14 @@ void MentionsPanel::Inner::paintEvent(QPaintEvent *e) {
 	for (auto i = from; i < till; ++i) {
 		const auto &id = shown[i];
 		const auto top = i * height;
-		const auto selected = (i == _panel->_selected);
-		p.fillRect(
-			0,
-			top,
-			width(),
-			height,
-			selected ? st::windowBgOver : st::windowBg);
+		if (i == _panel->_selected) {
+			Ui::PaintPill(
+				p,
+				QRect(0, top, width(), height),
+				st::historyMentionsRowMargin,
+				st::historyMentionsRowRadius,
+				st::windowBgOver);
+		}
 		const auto size = st::historyMentionPhotoSize;
 		const auto &padding = st::historyMentionPadding;
 		const auto name = session->name(id);
@@ -216,7 +219,8 @@ MentionsPanel::MentionsPanel(
 , _session(session)
 , _field(field)
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
-, _inner(_scroll->setOwnedWidget(object_ptr<Inner>(_scroll.get(), this))) {
+, _inner(_scroll->setOwnedWidget(object_ptr<Inner>(_scroll.get(), this)))
+, _shadow(st::historyComposeShadow) {
 	hide();
 	_field->changes(
 	) | rpl::on_next([=] {
@@ -255,9 +259,10 @@ void MentionsPanel::setMembers(std::vector<QString> members) {
 	refresh();
 }
 
-void MentionsPanel::moveToBottom(int bottom, int width) {
+void MentionsPanel::moveToBottom(int bottom, int left, int width) {
 	_bottom = bottom;
-	resize(width, height());
+	_left = left;
+	_cardWidth = width;
 	updateHeight();
 }
 
@@ -292,11 +297,22 @@ void MentionsPanel::refresh() {
 
 void MentionsPanel::updateHeight() {
 	const auto full = int(_shown.size()) * st::historyMentionHeight;
-	const auto line = st::lineWidth;
-	const auto height = std::min(full, st::historyMentionsMaxHeight) + line;
-	setGeometry(0, _bottom - height, width(), height);
-	_scroll->setGeometry(0, line, width(), height - line);
-	_inner->resize(width(), full);
+	const auto padding = st::historyMentionsPadding;
+	const auto height = std::min(full, st::historyMentionsMaxHeight)
+		+ 2 * padding;
+	const auto card = QRect(
+		_left,
+		_bottom - st::historyMentionsSkip - height,
+		_cardWidth,
+		height);
+	const auto extend = _shadow.extend();
+	setGeometry(card.marginsAdded(extend));
+	_scroll->setGeometry(
+		extend.left(),
+		extend.top() + padding,
+		_cardWidth,
+		height - 2 * padding);
+	_inner->resize(_cardWidth, full);
 }
 
 void MentionsPanel::select(int index) {
@@ -361,7 +377,15 @@ bool MentionsPanel::handleKey(not_null<QKeyEvent*> e) {
 
 void MentionsPanel::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	p.fillRect(0, 0, width(), st::lineWidth, st::shadowFg);
+	const auto card = rect().marginsRemoved(_shadow.extend());
+	const auto radius = st::historyComposeDockRadius;
+	_shadow.paint(p, card, radius);
+	Window::Theme::FillRoundedPanel(
+		p,
+		this,
+		card,
+		radius,
+		st::historyComposeAreaBg);
 }
 
 } // namespace History

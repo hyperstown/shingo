@@ -51,6 +51,13 @@ void FillPanel(
 	not_null<QWidget*> widget,
 	QRect clip,
 	const style::color &color);
+// The same for a panel with round corners, smooth at their edges.
+void FillRoundedPanel(
+	QPainter &p,
+	not_null<QWidget*> widget,
+	QRect rect,
+	int radius,
+	const style::color &color);
 // The backdrop of `theme` as big as `size`, null for themes without one.
 [[nodiscard]] QImage BackdropImage(ColorTheme theme, QSize size);
 

@@ -219,6 +219,8 @@ Widget::Widget(
 	_topBar.get(),
 	st::historyTopBarMenu))
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
+, _dock(Ui::CreateChild<Ui::RpWidget>(this))
+, _dockShadow(st::historyComposeShadow)
 , _composer(Ui::CreateChild<Ui::RpWidget>(this))
 , _attach(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historyAttach))
 , _field(Ui::CreateChild<Ui::InputField>(
@@ -286,6 +288,7 @@ Widget::Widget(
 	}, lifetime());
 
 	setupTopBar();
+	setupDock();
 	setupComposer();
 	setupEditBar();
 	setupLinkPreview();
@@ -560,18 +563,27 @@ void Widget::refreshTheme() {
 	}
 }
 
+void Widget::setupDock() {
+	_dock->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_dock->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(_dock);
+		const auto card = _card.translated(-_dock->pos());
+		const auto radius = st::historyComposeDockRadius;
+		_dockShadow.paint(p, card, radius);
+		Window::Theme::FillRoundedPanel(
+			p,
+			_dock,
+			card,
+			radius,
+			st::historyComposeAreaBg);
+	}, _dock->lifetime());
+}
+
 void Widget::setupComposer() {
 	_composer->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_composer);
-		Window::Theme::FillPanel(
-			p,
-			_composer,
-			clip,
-			st::historyComposeAreaBg);
-		if (!_editing && !_replyTo) {
-			p.fillRect(0, 0, _composer->width(), st::lineWidth, st::shadowFg);
-		}
 		const auto conversation = _session->conversation(_id);
 		const auto readOnly = conversation
 			&& !conversation->left
@@ -744,12 +756,15 @@ void Widget::setupEditBar() {
 	) | rpl::on_next([=] {
 		auto p = Painter(_editBar);
 		const auto width = _editBar->width();
-		Window::Theme::FillPanel(
-			p,
-			_editBar,
-			_editBar->rect(),
-			st::historyComposeAreaBg);
-		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
+		if (!_previewBar->isHidden()) {
+			const auto skip = st::historyComposeDockSeparatorSkip;
+			p.fillRect(
+				skip,
+				0,
+				width - 2 * skip,
+				st::lineWidth,
+				st::shadowFg);
+		}
 		const auto message = _editing ? &*_editing : _replyTo ? &*_replyTo : nullptr;
 		if (!message) {
 			return;
@@ -874,12 +889,6 @@ void Widget::setupLinkPreview() {
 	) | rpl::on_next([=] {
 		auto p = Painter(_previewBar);
 		const auto width = _previewBar->width();
-		Window::Theme::FillPanel(
-			p,
-			_previewBar,
-			_previewBar->rect(),
-			st::historyComposeAreaBg);
-		p.fillRect(0, 0, width, st::lineWidth, st::shadowFg);
 		if (_linkPreview) {
 			paintLinkPreview(p, width);
 		}
@@ -1844,13 +1853,13 @@ void Widget::updateRequest() {
 			"accept."_q));
 }
 
-void Widget::layoutRequest() {
+void Widget::layoutRequest(int width) {
 	if (_request->isHidden()) {
 		return;
 	}
 	const auto &padding = st::historyRequestPadding;
 	_requestText->resizeToWidth(
-		std::max(width() - padding.left() - padding.right(), 1));
+		std::max(width - padding.left() - padding.right(), 1));
 	_requestText->moveToLeft(padding.left(), padding.top());
 	const auto buttonsTop = padding.top()
 		+ _requestText->height()
@@ -1861,17 +1870,20 @@ void Widget::layoutRequest() {
 			buttons.push_back(button);
 		}
 	}
+	// Clear of the card's round corners.
+	const auto radius = st::historyComposeDockRadius;
+	const auto inner = std::max(width - 2 * radius, 1);
 	const auto count = int(buttons.size());
 	for (auto i = 0; i != count; ++i) {
-		const auto left = width() * i / count;
-		const auto right = width() * (i + 1) / count;
+		const auto left = radius + inner * i / count;
+		const auto right = radius + inner * (i + 1) / count;
 		buttons[i]->setGeometry(
 			left,
 			buttonsTop,
 			right - left,
 			st::historyUnblock.height);
 	}
-	_request->resize(width(), buttonsTop + st::historyUnblock.height);
+	_request->resize(width, buttonsTop + st::historyUnblock.height);
 }
 
 void Widget::markRead() {
@@ -1935,7 +1947,7 @@ void Widget::send() {
 
 int Widget::composerHeight() const {
 	if (!_request->isHidden()) {
-		return st::lineWidth + _request->height();
+		return _request->height();
 	}
 	const auto &margins = st::historyComposeFieldMargins;
 	return std::max(
@@ -1982,22 +1994,29 @@ void Widget::updateGeometry() {
 	_status->moveToLeft(padding.left() + dots, st::historyTopBarStatusTop);
 	_typingDots->moveToLeft(padding.left(), st::historyTopBarStatusTop);
 
+	// The composer and the bars over it on their floating card.
+	const auto &dock = st::historyComposeDockMargins;
+	const auto radius = st::historyComposeDockRadius;
+	const auto cardLeft = dock.left();
+	const auto cardWidth = std::max(width() - dock.left() - dock.right(), 1);
+	const auto cardBottom = height() - dock.bottom();
 	const auto &margins = st::historyComposeFieldMargins;
 	const auto timer = _timer->isHidden() ? 0 : _timer->width();
 	const auto emoji = _emoji->isHidden() ? 0 : _emoji->width();
 	_field->resizeToWidth(std::max(
-		width()
+		cardWidth
 			- _attach->width()
 			- margins.right()
 			- timer
 			- emoji
 			- _send->width(),
 		1));
-	layoutRequest();
+	layoutRequest(cardWidth);
 	const auto composer = composerHeight();
-	_composer->setGeometry(0, height() - composer, width(), composer);
-	_unblock->setGeometry(0, st::lineWidth, width(), composer - st::lineWidth);
-	_request->moveToLeft(0, st::lineWidth);
+	_composer->setGeometry(cardLeft, cardBottom - composer, cardWidth, composer);
+	// Buttons filling it stay clear of the round corners.
+	_unblock->setGeometry(radius, 0, cardWidth - 2 * radius, composer);
+	_request->moveToLeft(0, 0);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), margins.top());
 	_send->moveToRight(0, composer - _send->height());
@@ -2006,31 +2025,45 @@ void Widget::updateGeometry() {
 		_send->width() + emoji,
 		composer - _timer->height());
 	if (_emojiPanel) {
-		_emojiPanel->moveBottomRight(height() - _send->height(), width());
+		_emojiPanel->moveBottomRight(
+			cardBottom - _send->height(),
+			cardLeft + cardWidth);
 	}
 	if (_recordBar) {
 		_recordBar->updateGeometry();
 	}
 
 	const auto edit = (_editing || _replyTo) ? st::historyReplyHeight : 0;
-	_editBar->setGeometry(0, height() - composer - edit, width(), edit);
+	const auto editTop = cardBottom - composer - edit;
+	_editBar->setGeometry(cardLeft, editTop, cardWidth, edit);
 	_editCancel->moveToRight(0, 0);
 	const auto preview = _linkPreview ? st::historyReplyHeight : 0;
-	_previewBar->setGeometry(
-		0,
-		height() - composer - edit - preview,
-		width(),
-		preview);
+	const auto cardTop = editTop - preview;
+	_previewBar->setGeometry(cardLeft, cardTop, cardWidth, preview);
 	_previewCancel->moveToRight(0, 0);
-	_mentions->moveToBottom(height() - composer - edit - preview, width());
+	_mentions->moveToBottom(cardTop, cardLeft, cardWidth);
+	const auto card = QRect(
+		cardLeft,
+		cardTop,
+		cardWidth,
+		cardBottom - cardTop);
+	if (_card != card) {
+		_card = card;
+		_dock->setGeometry(card.marginsAdded(_dockShadow.extend()));
+		_dock->update();
+	}
+	_dock->setVisible(!_composer->isHidden());
 
-	// The theme panel covers the composer while it's open.
-	auto bottom = composer + edit + preview;
+	// The messages go on behind the card, the newest above it; the theme
+	// panel covers the card while it's open.
+	auto bottom = 0;
+	auto skip = height() - cardTop + st::historyComposeDockSkip;
 	if (const auto panel = _chooseTheme.get()) {
 		panel->resizeToWidth(width());
 		panel->moveToLeft(0, height() - panel->height());
 		panel->raise();
 		bottom = panel->height();
+		skip = 0;
 	}
 	const auto &groupPadding = st::historyGroupCallBarPadding;
 	const auto groupCall = _groupCallBar->isHidden()
@@ -2063,6 +2096,7 @@ void Widget::updateGeometry() {
 		width(),
 		height() - barHeight - groupCall - pinned - bottom);
 	if (_list) {
+		_list->setBottomSkip(skip);
 		_list->resizeToWidth(width());
 		if (wasAtBottom) {
 			_scroll->scrollToY(_scroll->scrollTopMax());

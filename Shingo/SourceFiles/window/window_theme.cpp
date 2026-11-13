@@ -5,6 +5,7 @@
 #include "core/settings.h"
 #include "window/window_chat_theme.h"
 #include "ui/image/image_prepare.h"
+#include "ui/painter.h"
 #include "ui/style/style_core_palette.h"
 #include "ui/style/style_palette_colorizer.h"
 
@@ -573,6 +574,50 @@ void FillPanel(
 		PaintBackdrop(p, widget, clip);
 	}
 	p.fillRect(clip, color);
+}
+
+void FillRoundedPanel(
+		QPainter &p,
+		not_null<QWidget*> widget,
+		QRect rect,
+		int radius,
+		const style::color &color) {
+	if (rect.isEmpty()) {
+		return;
+	} else if (!HasBackdrop()) {
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(color);
+		p.drawRoundedRect(QRectF(rect), radius, radius);
+		return;
+	}
+	// The backdrop's part, cut round with smooth edges.
+	const auto ratio = style::DevicePixelRatio();
+	auto image = QImage(
+		rect.size() * ratio,
+		QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(ratio);
+	image.fill(Qt::transparent);
+	// The mask covers the whole image, so the corners go too.
+	auto mask = QImage(image.size(), QImage::Format_ARGB32_Premultiplied);
+	mask.setDevicePixelRatio(ratio);
+	mask.fill(Qt::transparent);
+	{
+		auto q = QPainter(&mask);
+		auto hq = PainterHighQualityEnabler(q);
+		q.setPen(Qt::NoPen);
+		q.setBrush(Qt::white);
+		q.drawRoundedRect(QRectF(QPoint(), rect.size()), radius, radius);
+	}
+	{
+		auto q = QPainter(&image);
+		q.translate(-rect.topLeft());
+		FillPanel(q, widget, rect, color);
+		q.resetTransform();
+		q.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		q.drawImage(0, 0, mask);
+	}
+	p.drawImage(rect.topLeft(), image);
 }
 
 } // namespace Window::Theme

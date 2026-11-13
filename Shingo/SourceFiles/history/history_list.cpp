@@ -805,13 +805,17 @@ int ListWidget::resizeGetHeight(int newWidth) {
 	return layout(newWidth);
 }
 
+void ListWidget::setBottomSkip(int skip) {
+	_bottomSkip = skip;
+}
+
 int ListWidget::layout(int width) {
 	auto top = st::historyPadding.top();
 	for (auto &element : _elements) {
 		layoutElement(element, width, top);
 		top = element.bottom;
 	}
-	return top + st::historyPadding.bottom();
+	return top + st::historyPadding.bottom() + _bottomSkip;
 }
 
 void ListWidget::layoutElement(Element &element, int width, int top) const {

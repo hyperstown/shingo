@@ -381,7 +381,13 @@ QRect VoiceRecordBar::cancelRect() const {
 
 void VoiceRecordBar::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	Window::Theme::FillPanel(p, this, e->rect(), st::historyComposeAreaBg);
+	// Over the composer on its card, round where the card is.
+	Window::Theme::FillRoundedPanel(
+		p,
+		this,
+		rect(),
+		st::historyComposeDockRadius,
+		st::historyComposeAreaBg);
 
 	const auto row = st::historySend.height;
 	const auto middle = height() - row / 2.;
