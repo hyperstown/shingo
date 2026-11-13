@@ -48,7 +48,7 @@ mod voice;
 
 use text::BodyRange;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -877,6 +877,9 @@ struct Shared {
     outgoing: Mutex<Option<Arc<Outgoing>>>,
     /// Sends go out one at a time, in the order the user wrote them.
     send_queue: tokio::sync::Mutex<()>,
+    /// When each group was last fetched for its send endorsements, so a
+    /// server that sends none isn't asked on every message.
+    endorsements_fetched: Mutex<HashMap<String, u64>>,
     /// The running export's stop flag.
     export: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     /// The message transfer after linking, and its stop flag.
@@ -1619,6 +1622,7 @@ impl Shared {
                 .store
                 .group_endorsements(conversation_id)?
                 .is_some_and(|endorsements| endorsements.valid(now_millis()))
+            && self.endorsements_due(conversation_id)
         {
             // Like Signal-Desktop's maybeCreateGroupSendEndorsementState:
             // endorsements running out come again with the group.
@@ -1646,6 +1650,22 @@ impl Shared {
                 .collect(),
             change: None,
         })
+    }
+
+    /// Whether to fetch a group for its send endorsements now: not again
+    /// within ten minutes.
+    fn endorsements_due(&self, conversation_id: &str) -> bool {
+        const INTERVAL: u64 = 10 * 60 * 1000;
+        let now = now_millis();
+        let mut fetched = self.endorsements_fetched.lock().expect("not poisoned");
+        if fetched
+            .get(conversation_id)
+            .is_some_and(|&at| now.saturating_sub(at) < INTERVAL)
+        {
+            return false;
+        }
+        fetched.insert(conversation_id.to_owned(), now);
+        true
     }
 
     /// Copies a file the user picked into our attachments folder.
@@ -4902,6 +4922,7 @@ impl Core {
             session: Mutex::new(None),
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
+            endorsements_fetched: Mutex::default(),
             export: Mutex::new(None),
             transfer: Mutex::new(None),
             wanted: Arc::default(),
