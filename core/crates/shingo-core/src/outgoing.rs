@@ -1088,6 +1088,48 @@ impl Outgoing {
         .expect("sender key encryption does not panic")
     }
 
+    /// A group call's message to the group's members in `destination`,
+    /// with our sender key like the group's other messages.
+    pub async fn send_call_message_to_group(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: &Destination,
+        message: proto::CallMessage,
+        urgent: bool,
+    ) -> Result<()> {
+        let Destination::Group {
+            master_key,
+            members,
+            ..
+        } = destination
+        else {
+            return Err(SendError::BadRecipient);
+        };
+        let group = GroupTarget::of(master_key).ok_or(SendError::BadRecipient)?;
+        let content = proto::Content {
+            content: Some(proto::content::Content::CallMessage(message)),
+            ..Default::default()
+        };
+        let recipients = members
+            .iter()
+            .copied()
+            .filter(|member| *member != ServiceId::from(self.aci))
+            .collect();
+        let delivery = Delivery {
+            hint: ContentHint::Default,
+            online: false,
+            urgent,
+        };
+        let results = self
+            .send_to_group(chat, &group, recipients, now_millis(), &pad(&content), delivery)
+            .await;
+        // Like a group message, it went if it reached someone.
+        if !results.is_empty() && results.iter().all(|(_, result)| result.is_err()) {
+            return results.into_iter().find_map(|(_, result)| result.err()).map_or(Ok(()), Err);
+        }
+        Ok(())
+    }
+
     /// A 1:1 call's signaling to all of `destination`'s devices, as
     /// Signal-Desktop's sendCallingMessage does.
     pub async fn send_call_message(

@@ -73,7 +73,8 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
 - Group calls: the calls library talks to Signal's call server itself
   (ureq on rustls, `calls/src/http.rs`); the core gives it the members
   and the token from /v2/groups/token. Group call messages
-  (CallMessage.opaque) fan out to each member like other group messages.
+  (CallMessage.opaque) go like other group messages, with our sender
+  key (`Outgoing::send_call_message_to_group`).
 - Call links: the calls library makes and parses their keys
   (`shingo_calls_query`, answered at once) and talks to the call server;
   the core makes the zkgroup presentations, keeps them in `call_links`

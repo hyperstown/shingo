@@ -4321,17 +4321,19 @@ impl Shared {
             return;
         };
         let to_group = group_id.is_some();
-        let mut destinations: Vec<ServiceId> = recipients
+        let destinations: Vec<ServiceId> = recipients
             .iter()
             .filter_map(|recipient| Aci::parse_from_service_id_binary(recipient))
             .map(ServiceId::from)
             .collect();
-        if destinations.is_empty()
-            && let Some(group_id) = group_id
-        {
+        // A group's call messages go like its other messages, with our
+        // sender key, to everyone or to those RingRTC names; Signal-
+        // Desktop's handleSendCallMessageToGroup.
+        let mut group = None;
+        if let Some(group_id) = group_id {
             let conversation_id = groups::conversation_id_of(&group_id);
             match self.destination(&chat, &conversation_id).await {
-                Ok(Destination::Group { members, .. }) => destinations = members,
+                Ok(destination @ Destination::Group { .. }) => group = Some(destination),
                 Ok(Destination::Direct(_)) => {}
                 Err(error) => {
                     log::warn!("no recipients for a group call message: {error}");
@@ -4353,6 +4355,32 @@ impl Shared {
             }),
             ..Default::default()
         };
+        if let Some(Destination::Group {
+            master_key,
+            revision,
+            members,
+            change,
+        }) = group
+        {
+            let recipients = if destinations.is_empty() {
+                members.clone()
+            } else {
+                destinations
+            };
+            let destination = Destination::Group {
+                master_key,
+                revision,
+                members: recipients,
+                change,
+            };
+            if let Err(error) = outgoing
+                .send_call_message_to_group(&chat, &destination, message, urgent)
+                .await
+            {
+                log::warn!("failed to send a group call message: {error}");
+            }
+            return;
+        }
         for destination in destinations {
             if to_group && destination.service_id_string() == us {
                 continue;

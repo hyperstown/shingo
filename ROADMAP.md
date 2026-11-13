@@ -31,8 +31,6 @@ people, in stages:
 - Answering a retry request by sending the message again: it needs a
   log of what we sent, like Signal-Desktop's sendLog. For now the
   device gets our sender key again with the next message.
-- Group call messages (CallMessage.opaque) still go to each member one
-  by one.
 
 ## Not code
 
