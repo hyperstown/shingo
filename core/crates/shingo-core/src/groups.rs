@@ -1385,6 +1385,11 @@ pub enum GroupUpdate {
     Created,
     /// A poll's author ended it, in any chat.
     PollEnded { question: String },
+    /// Someone pinned a message, in any chat.
+    Pinned {
+        target_author: String,
+        target_sent_at: u64,
+    },
     /// Not group changes, but notices shown the same way.
     SafetyNumberChanged { member: String },
     Verified {
@@ -1590,6 +1595,8 @@ pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<Strin
             GroupUpdate::PollEnded { question } => {
                 format!("{} ended the poll: {question}", by())
             }
+            // Signal-Desktop's PinnedMessageNotification.
+            GroupUpdate::Pinned { .. } => format!("{} pinned a message.", by()),
             GroupUpdate::Title { title } if title.is_empty() => {
                 format!("{} removed the group name.", by())
             }

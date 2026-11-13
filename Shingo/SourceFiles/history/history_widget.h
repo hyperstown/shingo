@@ -38,6 +38,7 @@ namespace History {
 
 class ChooseTheme;
 class ListWidget;
+class PinnedBar;
 class SendButton;
 class MentionsPanel;
 class VoiceRecordBar;
@@ -114,6 +115,12 @@ private:
 	void cancelReplying();
 	void chooseForwardTarget(const Data::Message &message);
 	void confirmDelete(const Data::Message &message);
+	void setupPinnedBar();
+	void applyPins(std::vector<Data::PinnedMessage> pins);
+	void choosePinDuration(const Data::Message &message);
+	void confirmUnpin(const Data::Message &message);
+	// In a group, those who may edit its details pin.
+	[[nodiscard]] bool canPin() const;
 	void updateGeometry();
 	void updateTitle();
 	[[nodiscard]] bool canSend() const;
@@ -163,6 +170,9 @@ private:
 	not_null<Ui::FlatLabel*> _groupCallTitle;
 	not_null<Ui::FlatLabel*> _groupCallStatus;
 	not_null<Ui::RoundButton*> _groupCallJoin;
+	not_null<PinnedBar*> _pinnedBar;
+	// The chat's pinned messages, for their menu items.
+	base::flat_set<int64> _pinnedIds;
 	not_null<Ui::IconButton*> _menuToggle;
 	rpl::event_stream<> _infoToggleRequests;
 	rpl::event_stream<> _searchRequests;

@@ -29,6 +29,7 @@ mod messages;
 mod net;
 mod outgoing;
 mod profiles;
+mod pins;
 mod polls;
 mod proto;
 mod protocol_store;
@@ -431,6 +432,18 @@ pub enum Command {
     MessageSharedContact {
         message_id: i64,
     },
+    /// Answered with `PinnedMessages`.
+    LoadPinnedMessages {
+        conversation_id: String,
+    },
+    /// Pins a message for this many seconds, or for good without them.
+    PinMessage {
+        message_id: i64,
+        duration: Option<u32>,
+    },
+    UnpinMessage {
+        message_id: i64,
+    },
     /// What the UI found out playing an attachment, kept so that it needn't
     /// again.
     SetAttachmentMedia {
@@ -796,6 +809,12 @@ pub enum Event {
     EditHistory {
         message_id: i64,
         revisions: Vec<messages::Revision>,
+    },
+    /// A chat's pinned messages, the newest pin first: when asked for,
+    /// and when they change.
+    PinnedMessages {
+        conversation_id: String,
+        pins: Vec<pins::PinnedMessage>,
     },
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
@@ -3156,6 +3175,105 @@ impl Shared {
         }
     }
 
+    /// Pins a message for `pin`'s seconds or for good, or unpins it
+    /// without `pin`, here and for everyone in the chat. Mirrors
+    /// Signal-Desktop's sendPinMessage and sendUnpinMessage; pinning
+    /// leaves a notice.
+    async fn pin_message(self: Arc<Self>, message_id: i64, pin: Option<Option<u32>>) {
+        let (Some(account), Ok(Some(message))) =
+            (self.linked_account(), self.store.message(message_id))
+        else {
+            return;
+        };
+        let conversation_id = message.conversation_id.clone();
+        let allowed = !receiver::group_conversation(&conversation_id)
+            || self
+                .store
+                .member_rights(&conversation_id, &account.aci)
+                .ok()
+                .flatten()
+                .is_some_and(|rights| rights.can_pin);
+        let Some(author) = Aci::parse_from_service_id_string(&message.author)
+            .filter(|_| allowed && !message.service && !message.deleted)
+        else {
+            return;
+        };
+        let timestamp = now_millis();
+        let target_author_aci_binary = Some(author.service_id_binary());
+        let target_sent_timestamp = Some(message.sent_at);
+        let changed = match pin {
+            Some(duration) => {
+                let expires_at = duration.map(|seconds| timestamp + u64::from(seconds) * 1000);
+                self.store
+                    .pin_message(message_id, &conversation_id, timestamp, expires_at)
+                    .and_then(|pinned| {
+                        if pinned {
+                            self.wanted.expiry.notify_one();
+                            let notice = self.store.insert_group_change(
+                                &conversation_id,
+                                &account.aci,
+                                account.device_id,
+                                timestamp,
+                                timestamp,
+                                &groups::GroupChange {
+                                    actor: Some(account.aci.clone()),
+                                    revision: 0,
+                                    updates: vec![groups::GroupUpdate::Pinned {
+                                        target_author: message.author.clone(),
+                                        target_sent_at: message.sent_at,
+                                    }],
+                                },
+                            )?;
+                            if let Some(notice) = notice {
+                                self.queue.push(Event::MessageAdded { message: notice });
+                            }
+                        }
+                        Ok(pinned)
+                    })
+            }
+            None => self.store.unpin_message(message_id),
+        };
+        match changed {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        }
+        self.push_pins(&conversation_id);
+        self.push_conversation(&conversation_id);
+        use proto::data_message::pin_message::PinDuration;
+        let data = match pin {
+            Some(duration) => proto::DataMessage {
+                pin_message: Some(proto::data_message::PinMessage {
+                    target_author_aci_binary,
+                    target_sent_timestamp,
+                    pin_duration: Some(match duration {
+                        Some(seconds) => PinDuration::PinDurationSeconds(seconds),
+                        None => PinDuration::PinDurationForever(true),
+                    }),
+                }),
+                ..Default::default()
+            },
+            None => proto::DataMessage {
+                unpin_message: Some(proto::data_message::UnpinMessage {
+                    target_author_aci_binary,
+                    target_sent_timestamp,
+                }),
+                ..Default::default()
+            },
+        };
+        if let Err(error) = self.send_to_chat(&conversation_id, timestamp, data).await {
+            log::warn!("failed to send a pin: {error}");
+            self.push_error(if pin.is_some() {
+                "Couldn't pin the message for everyone."
+            } else {
+                "Couldn't unpin the message for everyone."
+            });
+        }
+    }
+
     /// Sends a message that changes another, like a vote, to everyone in
     /// the chat and our other devices, with the chat's timer.
     async fn send_to_chat(
@@ -3247,37 +3365,68 @@ impl Shared {
                 self.remove_message(id);
                 continue;
             }
-            let everyone = for_everyone
-                && message.outgoing
-                && !message.service
-                && !message.deleted
-                && now_millis().saturating_sub(message.sent_at) <= DELETE_FOR_EVERYONE_MAX_AGE;
-            if everyone {
+            let age = now_millis().saturating_sub(message.sent_at);
+            let deletable = for_everyone && !message.service && !message.deleted;
+            let everyone = deletable && message.outgoing && age <= DELETE_FOR_EVERYONE_MAX_AGE;
+            // Signal-Desktop's canSendDeleteForEveryone: a group's admins
+            // may delete anyone's message, within a day.
+            let admin = deletable
+                && !message.outgoing
+                && receiver::group_conversation(&message.conversation_id)
+                && age <= pins::ADMIN_DELETE_MAX_AGE
+                && self
+                    .linked_account()
+                    .and_then(|account| {
+                        self.store
+                            .member_rights(&message.conversation_id, &account.aci)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some_and(|rights| rights.admin);
+            if everyone || admin {
                 let Some(chat) = &chat else {
                     self.push_error("Can't delete for everyone while offline.");
                     continue;
                 };
                 let result = async {
                     let destination = self.destination(chat, &message.conversation_id).await?;
-                    let data = proto::DataMessage {
-                        delete: Some(proto::data_message::Delete {
-                            target_sent_timestamp: Some(message.sent_at),
-                        }),
-                        ..Default::default()
+                    let data = if admin {
+                        proto::DataMessage {
+                            admin_delete: Some(proto::data_message::AdminDelete {
+                                target_author_aci_binary: Aci::parse_from_service_id_string(
+                                    &message.author,
+                                )
+                                .map(|aci| aci.service_id_binary()),
+                                target_sent_timestamp: Some(message.sent_at),
+                            }),
+                            ..Default::default()
+                        }
+                    } else {
+                        proto::DataMessage {
+                            delete: Some(proto::data_message::Delete {
+                                target_sent_timestamp: Some(message.sent_at),
+                            }),
+                            ..Default::default()
+                        }
                     };
                     outgoing
                         .send(chat, &destination, now_millis(), Outbound::Data(data))
                         .await
                 }
                 .await;
-                match result.map_err(|error| error.to_string()).and_then(|()| {
-                    self.store
-                        .mark_deleted(id)
-                        .map_err(|error| error.to_string())
-                }) {
+                let deleted = result.map_err(|error| error.to_string()).and_then(|()| {
+                    let deleted = match self.linked_account().filter(|_| admin) {
+                        Some(account) => self.store.mark_deleted_by(id, &account.aci),
+                        None => self.store.mark_deleted(id),
+                    };
+                    deleted.map_err(|error| error.to_string())
+                });
+                match deleted {
                     Ok(()) => {
                         self.push_message(id);
                         self.push_conversation(&message.conversation_id);
+                        // It's unpinned, if it was.
+                        self.push_pins(&message.conversation_id);
                     }
                     Err(error) => {
                         log::error!("failed to delete a message for everyone: {error}");
@@ -3819,9 +3968,10 @@ impl Shared {
             log::error!("database error: {error}");
         }
         loop {
-            let next = match self.store.next_expiry() {
-                Ok(next) => next,
-                Err(error) => {
+            // Pins that run out go the same way.
+            let next = match (self.store.next_expiry(), self.store.next_pin_expiry()) {
+                (Ok(message), Ok(pin)) => message.into_iter().chain(pin).min(),
+                (Err(error), _) | (_, Err(error)) => {
                     log::error!("database error: {error}");
                     None
                 }
@@ -3844,7 +3994,13 @@ impl Shared {
                     continue;
                 }
             };
-            let mut conversations = Vec::new();
+            let mut conversations = match self.store.expire_pins(now_millis()) {
+                Ok(conversations) => conversations,
+                Err(error) => {
+                    log::error!("database error: {error}");
+                    Vec::new()
+                }
+            };
             for message_id in expired {
                 match self.store.delete_message(message_id) {
                     Ok(Some(conversation_id)) => {
@@ -3862,8 +4018,20 @@ impl Shared {
             }
             for conversation_id in conversations {
                 self.push_conversation(&conversation_id);
+                self.push_pins(&conversation_id);
             }
         }
+    }
+
+    /// Tells the UI a chat's pinned messages.
+    fn push_pins(&self, conversation_id: &str) {
+        self.push_result(
+            self.store.pinned_messages(conversation_id, now_millis()),
+            |pins| Event::PinnedMessages {
+                conversation_id: conversation_id.to_owned(),
+                pins,
+            },
+        );
     }
 
     /// Marks a contact's safety number verified or not, and tells our
@@ -5488,6 +5656,21 @@ impl Core {
             }
             Command::EndPoll { message_id } => {
                 self.runtime.spawn(self.shared.clone().end_poll(message_id));
+            }
+            Command::LoadPinnedMessages { conversation_id } => {
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || shared.push_pins(&conversation_id));
+            }
+            Command::PinMessage {
+                message_id,
+                duration,
+            } => {
+                self.runtime
+                    .spawn(self.shared.clone().pin_message(message_id, Some(duration)));
+            }
+            Command::UnpinMessage { message_id } => {
+                self.runtime
+                    .spawn(self.shared.clone().pin_message(message_id, None));
             }
             Command::MessageSharedContact { message_id } => {
                 let shared = self.shared.clone();

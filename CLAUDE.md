@@ -131,6 +131,13 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   audio file and a short YUV4MPEG2 video, which FFmpeg plays without a
   codec. A played voice message is `messages.viewed`, sent on as
   Signal's viewed receipt and sync.
+- Pins and group admins' deletes are in `pins.rs` (Signal-Desktop's
+  `PinnedMessages.preload.ts` and `canDeleteForEveryone.preload.ts`):
+  `pinned_messages` rows that the expiry loop drops when they run out,
+  a `GroupUpdate::Pinned` notice whose `Message.notice_target` the UI
+  jumps to, and `messages.deleted_by` for the admin who deleted a
+  message. The UI asks for a chat's pins with `load_pinned_messages`
+  and gets `pinned_messages` again whenever they change.
 - Polls (`polls.rs`) are messages whose body is the question, with a
   `polls` row and one `poll_votes` row per voter holding their latest
   vote (Signal-Desktop's voteCount decides which is latest). Votes and

@@ -18,6 +18,7 @@
 #include "history/history_list.h"
 #include "history/history_edit_history_box.h"
 #include "history/history_mentions.h"
+#include "history/history_pinned_bar.h"
 #include "history/history_poll_box.h"
 #include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
@@ -76,6 +77,8 @@ constexpr auto kLinkPreviewDelay = crl::time(200);
 // Signal's default limit for deleting a message for everyone, from
 // Signal-Desktop's ts/util/getDeleteMaxAgeMs.dom.ts.
 constexpr auto kDeleteForEveryoneMaxAge = int64(24 * 60 * 60 * 1000);
+// Signal-Desktop's global.pinnedMessageLimit default.
+constexpr auto kMaxPinnedMessages = 3;
 
 // The longest text that goes, Signal-Desktop's
 // MAX_BODY_ATTACHMENT_BYTE_LENGTH from ts/util/longAttachment.std.ts.
@@ -211,6 +214,7 @@ Widget::Widget(
 	_groupCallBar.get(),
 	rpl::single(u"Join"_q),
 	st::historyGroupCallJoin))
+, _pinnedBar(Ui::CreateChild<PinnedBar>(this, session))
 , _menuToggle(Ui::CreateChild<Ui::IconButton>(
 	_topBar.get(),
 	st::historyTopBarMenu))
@@ -306,7 +310,9 @@ Widget::Widget(
 		}
 		updateTitle();
 		markReadIfActive();
+		_pinnedBar->setCanUnpin(canPin());
 	}, lifetime());
+	setupPinnedBar();
 
 	base::install_event_filter(this, window(), [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::WindowActivate) {
@@ -1116,12 +1122,22 @@ void Widget::confirmDelete(const Data::Message &message) {
 		- int64(message.sentAt);
 	const auto conversation = _session->conversation(_id);
 	// Calls are deleted from the call history on our devices only.
-	const auto everyone = message.outgoing
+	const auto ours = message.outgoing
 		&& !never
 		&& !message.deleted
 		&& !message.call
 		&& !_session->isSelf(_id)
 		&& (age <= kDeleteForEveryoneMaxAge);
+	// Signal-Desktop's canSendDeleteForEveryone: a group's admins delete
+	// anyone's message, within a day.
+	const auto admin = !message.outgoing
+		&& !message.deleted
+		&& !message.call
+		&& conversation
+		&& conversation->group
+		&& conversation->admin
+		&& (age <= kDeleteForEveryoneMaxAge);
+	const auto everyone = ours || admin;
 	const auto everyoneLabel = (!conversation || conversation->group)
 		? u"Delete for everyone"_q
 		: u"Also delete for %1"_q.arg(conversation->title);
@@ -1129,6 +1145,10 @@ void Widget::confirmDelete(const Data::Message &message) {
 		? u"This message wasn't sent, so it will just disappear."_q
 		: message.call
 		? u"Are you sure you want to delete this call from the history?"_q
+		: admin
+		? (u"Are you sure you want to delete this message? Deleted for "_q
+			+ u"everyone, group members will see that you deleted it as "_q
+			+ u"an admin."_q)
 		: u"Are you sure you want to delete this message?"_q;
 	const auto service = _session->service();
 	const auto id = message.id;
@@ -1154,6 +1174,79 @@ void Widget::confirmDelete(const Data::Message &message) {
 			service->deleteMessages({ id }, checkbox && checkbox->checked());
 			box->closeBox();
 		}, st::attentionBoxButton);
+		box->addButton(rpl::single(u"Cancel"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+void Widget::setupPinnedBar() {
+	_pinnedBar->hide();
+	_pinnedBar->jumpRequests(
+	) | rpl::on_next([=](int64 messageId) {
+		showMessage(messageId);
+	}, _pinnedBar->lifetime());
+	_pinnedBar->unpinRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		confirmUnpin(message);
+	}, _pinnedBar->lifetime());
+	_session->service()->pinnedMessages(
+	) | rpl::filter([=](const Data::PinnedMessages &pinned) {
+		return (pinned.conversationId == _id);
+	}) | rpl::on_next([=](Data::PinnedMessages pinned) {
+		applyPins(std::move(pinned.pins));
+	}, lifetime());
+}
+
+void Widget::applyPins(std::vector<Data::PinnedMessage> pins) {
+	_pinnedIds.clear();
+	for (const auto &pin : pins) {
+		_pinnedIds.emplace(pin.message.id);
+	}
+	if (_list) {
+		_list->setPinned(_pinnedIds);
+	}
+	const auto shown = !pins.empty() && !_id.isEmpty();
+	_pinnedBar->setPins(std::move(pins));
+	_pinnedBar->setCanUnpin(canPin());
+	if (_pinnedBar->isHidden() == shown) {
+		_pinnedBar->setVisible(shown);
+		updateGeometry();
+	}
+}
+
+bool Widget::canPin() const {
+	const auto conversation = _session->conversation(_id);
+	return conversation && (!conversation->group || conversation->canEdit);
+}
+
+void Widget::choosePinDuration(const Data::Message &message) {
+	const auto service = _session->service();
+	const auto id = message.id;
+	const auto full = int(_pinnedIds.size()) >= kMaxPinnedMessages;
+	_showBox(Box(PinMessageBox, full, [=](int seconds) {
+		service->pinMessage(id, seconds);
+	}));
+}
+
+void Widget::confirmUnpin(const Data::Message &message) {
+	const auto service = _session->service();
+	const auto id = message.id;
+	const auto group = _session->conversation(_id)
+		&& _session->conversation(_id)->group;
+	_showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Unpin message"_q));
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				(group
+					? u"It will be unpinned for the members of this group."_q
+					: u"It will be unpinned for both of you."_q),
+				st::boxLabel));
+		box->addButton(rpl::single(u"Unpin"_q), [=] {
+			service->unpinMessage(id);
+			box->closeBox();
+		});
 		box->addButton(rpl::single(u"Cancel"_q), [=] {
 			box->closeBox();
 		});
@@ -1512,6 +1605,10 @@ void Widget::showConversation(const QString &id) {
 	_scroll->setVisible(shown);
 	_composer->setVisible(shown);
 	_list = nullptr;
+	applyPins({});
+	if (shown) {
+		_session->service()->loadPinnedMessages(_id);
+	}
 	if (!shown) {
 		_scroll->setOwnedWidget(object_ptr<Ui::RpWidget>(_scroll.get()));
 		refreshTheme();
@@ -1539,6 +1636,15 @@ void Widget::createList() {
 		_scroll.get(),
 		_session,
 		_id)).data();
+	_list->setPinned(_pinnedIds);
+	_list->pinRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		choosePinDuration(message);
+	}, _list->lifetime());
+	_list->unpinRequests(
+	) | rpl::on_next([=](const Data::Message &message) {
+		_session->service()->unpinMessage(message.id);
+	}, _list->lifetime());
 	_list->heightValue(
 	) | rpl::combine_previous(
 	) | rpl::on_next([=](int previous, int now) {
@@ -1931,6 +2037,10 @@ void Widget::updateGeometry() {
 		? 0
 		: st::historyGroupCallBarHeight;
 	_groupCallBar->setGeometry(0, barHeight, width(), groupCall);
+	const auto pinned = _pinnedBar->isHidden()
+		? 0
+		: st::historyPinnedBarHeight;
+	_pinnedBar->setGeometry(0, barHeight + groupCall, width(), pinned);
 	_groupCallJoin->moveToRight(
 		groupPadding.right(),
 		(st::historyGroupCallBarHeight - _groupCallJoin->height()) / 2);
@@ -1949,9 +2059,9 @@ void Widget::updateGeometry() {
 	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
 	_scroll->setGeometry(
 		0,
-		barHeight + groupCall,
+		barHeight + groupCall + pinned,
 		width(),
-		height() - barHeight - groupCall - bottom);
+		height() - barHeight - groupCall - pinned - bottom);
 	if (_list) {
 		_list->resizeToWidth(width());
 		if (wasAtBottom) {

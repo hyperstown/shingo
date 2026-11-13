@@ -121,6 +121,8 @@ PRIVATE
     history/history_list.h
     history/history_mentions.cpp
     history/history_mentions.h
+    history/history_pinned_bar.cpp
+    history/history_pinned_bar.h
     history/history_poll_box.cpp
     history/history_poll_box.h
     history/history_reactions.cpp

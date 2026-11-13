@@ -170,6 +170,18 @@ historyContactLineOpacity: 0.3;
 historyViewOnceIcon: icon {{ "chat/audio_once", historyFileInIconFg }};
 historyViewOnceGoneOpacity: 0.5;
 
+historyPinnedBarHeight: 48px;
+historyPinnedBarPadding: margins(24px, 7px, 12px, 7px);
+historyPinnedLineLeft: 14px;
+historyPinnedLineWidth: 2px;
+historyPinnedLineSkip: 2px;
+historyPinnedLineInactiveOpacity: 0.35;
+historyPinnedTitleTop: 6px;
+historyPinnedTextTop: 25px;
+historyPinOptionPadding: margins(22px, 8px, 22px, 8px);
+historyMenuIconPin: icon {{ "menu/pin", menuIconColor }};
+historyMenuIconUnpin: icon {{ "menu/unpin", menuIconColor }};
+
 // Members to mention over the composer, like Telegram's autocomplete.
 historyMentionHeight: 46px;
 historyMentionPhotoSize: 34px;

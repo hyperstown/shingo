@@ -382,6 +382,15 @@ const MIGRATIONS: &[&str] = &[
         registration_id INTEGER NOT NULL,
         PRIMARY KEY (group_id, member, device)
     );",
+    // 35: who deleted a message for everyone when it wasn't its author
+    // (a group admin), and pinned messages.
+    "ALTER TABLE messages ADD COLUMN deleted_by TEXT;
+    CREATE TABLE pinned_messages (
+        message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL,
+        pinned_at INTEGER NOT NULL,
+        expires_at INTEGER
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";

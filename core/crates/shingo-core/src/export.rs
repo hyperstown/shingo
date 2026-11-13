@@ -1270,6 +1270,8 @@ mod tests {
             poll: None,
             contact: None,
             view_once: false,
+            deleted_by: None,
+            notice_target: None,
         }
     }
 

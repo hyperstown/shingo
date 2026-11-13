@@ -22,13 +22,14 @@ use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::text;
 use crate::polls::NewPoll;
+use crate::pins;
 use crate::shared_contacts::SharedContact;
 use crate::store::IdentityKind;
 use crate::view_once;
 use crate::{long_text, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
-    NewQuote,
+    NewQuote, StoredMessage,
 };
 use crate::proto::{self, envelope, receipt_message, sync_message};
 use crate::{Event, Wanted, groups};
@@ -84,7 +85,7 @@ struct Sender {
 }
 
 /// Group call updates only mean something in groups.
-fn group_conversation(conversation_id: &str) -> bool {
+pub(crate) fn group_conversation(conversation_id: &str) -> bool {
     conversation_id.starts_with("group:")
 }
 
@@ -994,6 +995,11 @@ impl Receiver {
                 envelope.server_timestamp(),
             );
         }
+        if let Some(changed) =
+            self.apply_pin_or_admin_delete(&conversation_id, sender, message, envelope)?
+        {
+            return Ok(changed);
+        }
         if let Some(reaction) = &message.reaction {
             return self.apply_reaction(
                 &conversation_id,
@@ -1121,6 +1127,11 @@ impl Receiver {
                 delete.target_sent_timestamp(),
                 envelope.server_timestamp(),
             );
+        }
+        if let Some(changed) =
+            self.apply_pin_or_admin_delete(&conversation_id, sender, message, envelope)?
+        {
+            return Ok(changed);
         }
         if let Some(reaction) = &message.reaction {
             return self.apply_reaction(
@@ -1338,8 +1349,140 @@ impl Receiver {
             log::warn!("dropping a delete for an old message");
             return Ok(Vec::new());
         }
+        let pinned = self.store.unpin_message(message.id)?;
         self.store.mark_deleted(message.id)?;
-        self.updated_message_events(conversation_id, message.id)
+        let mut events = self.updated_message_events(conversation_id, message.id)?;
+        if pinned {
+            events.extend(self.pins_event(conversation_id)?);
+        }
+        Ok(events)
+    }
+
+    /// A group admin's delete, or a pin or unpin, from someone or from us
+    /// on another device. None when the message is none of those.
+    fn apply_pin_or_admin_delete(
+        &self,
+        conversation_id: &str,
+        sender: &Sender,
+        message: &proto::DataMessage,
+        envelope: &proto::Envelope,
+    ) -> Result<Option<Vec<Event>>> {
+        let target = |author: Option<&[u8]>, sent_at: u64| -> Result<Option<StoredMessage>> {
+            let Some(author) = parse_service_id(author, None) else {
+                return Err(ReceiveError::Malformed("target author"));
+            };
+            let Some(found) = self.store.find_message(&author.service_id_string(), sent_at)? else {
+                log::info!("dropping a change to a message we don't have");
+                return Ok(None);
+            };
+            if found.conversation_id != conversation_id || found.service || found.deleted {
+                log::warn!("dropping a change that doesn't match its message");
+                return Ok(None);
+            }
+            Ok(Some(found))
+        };
+        let rights = if group_conversation(conversation_id) {
+            self.store.member_rights(conversation_id, &sender.service_id)?
+        } else {
+            // Anyone in a 1:1 chat.
+            Some(pins::MemberRights {
+                admin: false,
+                can_pin: true,
+            })
+        };
+        if let Some(delete) = &message.admin_delete {
+            // canReceiveDeleteForEveryone: only a group's admins, within
+            // a day and the grace period.
+            let Some(found) = target(
+                delete.target_author_aci_binary.as_deref(),
+                delete.target_sent_timestamp(),
+            )?
+            else {
+                return Ok(Some(Vec::new()));
+            };
+            if !group_conversation(conversation_id) || !rights.is_some_and(|rights| rights.admin) {
+                log::warn!("dropping a delete by someone who isn't an admin");
+                return Ok(Some(Vec::new()));
+            }
+            if envelope.server_timestamp().saturating_sub(found.sent_at) > MAX_REMOTE_CHANGE_AGE {
+                log::warn!("dropping an admin's delete of an old message");
+                return Ok(Some(Vec::new()));
+            }
+            let pinned = self.store.unpin_message(found.id)?;
+            self.store.mark_deleted_by(found.id, &sender.service_id)?;
+            let mut events = self.updated_message_events(conversation_id, found.id)?;
+            if pinned {
+                events.extend(self.pins_event(conversation_id)?);
+            }
+            return Ok(Some(events));
+        }
+        if let Some(pin) = &message.pin_message {
+            let Some(found) =
+                target(pin.target_author_aci_binary.as_deref(), pin.target_sent_timestamp())?
+            else {
+                return Ok(Some(Vec::new()));
+            };
+            if !rights.is_some_and(|rights| rights.can_pin) {
+                log::warn!("dropping a pin by someone who may not pin");
+                return Ok(Some(Vec::new()));
+            }
+            use proto::data_message::pin_message::PinDuration;
+            let now = now_millis();
+            let expires_at = match pin.pin_duration {
+                Some(PinDuration::PinDurationSeconds(seconds)) => {
+                    Some(now + u64::from(seconds) * 1000)
+                }
+                _ => None,
+            };
+            if !self
+                .store
+                .pin_message(found.id, conversation_id, now, expires_at)?
+            {
+                return Ok(Some(Vec::new()));
+            }
+            self.wanted.expiry.notify_one();
+            let notice = self.store.insert_group_change(
+                conversation_id,
+                &sender.service_id,
+                sender.device.into(),
+                message.timestamp.unwrap_or(envelope.client_timestamp()),
+                now,
+                &groups::GroupChange {
+                    actor: Some(sender.service_id.clone()),
+                    revision: 0,
+                    updates: vec![groups::GroupUpdate::Pinned {
+                        target_author: found.author.clone(),
+                        target_sent_at: found.sent_at,
+                    }],
+                },
+            )?;
+            let mut events = self.message_events(conversation_id, notice)?;
+            events.extend(self.pins_event(conversation_id)?);
+            return Ok(Some(events));
+        }
+        if let Some(unpin) = &message.unpin_message {
+            let Some(found) =
+                target(unpin.target_author_aci_binary.as_deref(), unpin.target_sent_timestamp())?
+            else {
+                return Ok(Some(Vec::new()));
+            };
+            if !rights.is_some_and(|rights| rights.can_pin) {
+                log::warn!("dropping an unpin by someone who may not pin");
+                return Ok(Some(Vec::new()));
+            }
+            if !self.store.unpin_message(found.id)? {
+                return Ok(Some(Vec::new()));
+            }
+            return Ok(Some(self.pins_event(conversation_id)?));
+        }
+        Ok(None)
+    }
+
+    fn pins_event(&self, conversation_id: &str) -> Result<Vec<Event>> {
+        Ok(vec![Event::PinnedMessages {
+            conversation_id: conversation_id.to_owned(),
+            pins: self.store.pinned_messages(conversation_id, now_millis())?,
+        }])
     }
 
     /// `reactor` reacted to a message, or took their reaction back.
@@ -2337,6 +2480,125 @@ mod tests {
         // Once she's a contact, what she brought us into is accepted too.
         receiver.store.set_contact_state(&alice_id, true, false, false).unwrap();
         assert!(accepted(&group_id));
+    }
+
+    #[test]
+    fn pins_and_admin_deletes_follow_who_may() {
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let us = our_address.name().to_owned();
+        let insert = |conversation: &str, author: &str, sent_at: u64| {
+            receiver.store.ensure_conversation(conversation, ConversationKind::Direct).unwrap();
+            receiver
+                .store
+                .insert_message(&NewMessage {
+                    conversation_id: conversation,
+                    author,
+                    author_device: 1,
+                    sent_at,
+                    received_at: sent_at,
+                    outgoing: author == us,
+                    body: "hello",
+                    status: MessageStatus::Delivered,
+                    attachments: &[],
+                    quote: None,
+                    expire_timer: 0,
+                    expires_at: None,
+                    body_ranges: &[],
+                    link_preview: None,
+                })
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        let data = |data: proto::DataMessage| proto::Content {
+            content: Some(proto::content::Content::DataMessage(data)),
+            ..Default::default()
+        };
+        let our_aci = Aci::parse_from_service_id_string(&us).unwrap();
+
+        // Alice pins our message in our chat for an hour, then unpins it.
+        let ours = insert(&alice_id, &us, 500);
+        let pin = data(proto::DataMessage {
+            timestamp: Some(1000),
+            pin_message: Some(proto::data_message::PinMessage {
+                target_author_aci_binary: Some(our_aci.service_id_binary()),
+                target_sent_timestamp: Some(500),
+                pin_duration: Some(proto::data_message::pin_message::PinDuration::PinDurationSeconds(3600)),
+            }),
+            ..Default::default()
+        });
+        let events = deliver(&receiver, &our_address, &mut alice, &pin, 1000);
+        let notice = events
+            .iter()
+            .find_map(|event| match event {
+                Event::MessageAdded { message } => Some(message.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(notice.service && notice.body.ends_with("pinned a message."));
+        assert_eq!(notice.notice_target, Some(ours));
+        let pins = |events: &[Event]| {
+            events
+                .iter()
+                .find_map(|event| match event {
+                    Event::PinnedMessages { pins, .. } => Some(pins.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let pinned = pins(&events);
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].message.id, ours);
+        assert!(pinned[0].expires_at.is_some());
+        let unpin = data(proto::DataMessage {
+            timestamp: Some(1100),
+            unpin_message: Some(proto::data_message::UnpinMessage {
+                target_author_aci_binary: Some(our_aci.service_id_binary()),
+                target_sent_timestamp: Some(500),
+            }),
+            ..Default::default()
+        });
+        assert!(pins(&deliver(&receiver, &our_address, &mut alice, &unpin, 1100)).is_empty());
+
+        // In a group, only an admin deletes someone else's message.
+        let master_key = vec![6u8; 32];
+        let secret = groups::secret_params(&master_key).unwrap();
+        let group = groups::conversation_id(&secret);
+        receiver.store.ensure_group(&group, &master_key, 1).unwrap();
+        let carol = Aci::from_uuid_bytes([3; 16]);
+        let carols = insert(&group, &carol.service_id_string(), 2000);
+        let alice_aci = alice.aci;
+        let members = |alice_admin| groups::GroupState {
+            revision: 1,
+            members: [(our_aci, false), (alice_aci, alice_admin), (carol, false)]
+                .map(|(aci, admin)| groups::Member { aci, admin, profile_key: [0; 32] })
+                .into(),
+            ..Default::default()
+        };
+        receiver.store.apply_group_state(&group, &members(false)).unwrap();
+        let delete = |timestamp| {
+            data(proto::DataMessage {
+                timestamp: Some(timestamp),
+                admin_delete: Some(proto::data_message::AdminDelete {
+                    target_author_aci_binary: Some(carol.service_id_binary()),
+                    target_sent_timestamp: Some(2000),
+                }),
+                group_v2: Some(proto::GroupContextV2 {
+                    master_key: Some(master_key.clone()),
+                    revision: Some(1),
+                    group_change: None,
+                }),
+                ..Default::default()
+            })
+        };
+        deliver(&receiver, &our_address, &mut alice, &delete(2100), 2100);
+        assert!(!receiver.store.message(carols).unwrap().unwrap().deleted);
+        receiver.store.apply_group_state(&group, &members(true)).unwrap();
+        deliver(&receiver, &our_address, &mut alice, &delete(2200), 2200);
+        let deleted = receiver.store.message(carols).unwrap().unwrap();
+        assert!(deleted.deleted);
+        assert_eq!(deleted.deleted_by.as_deref(), Some(alice_id.as_str()));
     }
 
     #[test]

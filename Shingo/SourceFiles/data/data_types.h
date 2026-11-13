@@ -378,6 +378,24 @@ struct Message {
 	// A photo or video that opens once; with `viewed`, or without its
 	// attachment, it's gone.
 	bool viewOnce = false;
+	// The group admin who deleted it for everyone, if not its author.
+	QString deletedBy;
+	// For a notice that a message was pinned: that message, 0 without.
+	int64 noticeTarget = 0;
+};
+
+// A chat's pinned message.
+struct PinnedMessage {
+	Message message;
+	uint64 pinnedAt = 0;
+	// When it unpins itself, 0 for never.
+	uint64 expiresAt = 0;
+};
+
+// A chat's pinned messages, the newest pin first.
+struct PinnedMessages {
+	QString conversationId;
+	std::vector<PinnedMessage> pins;
 };
 
 // What a view-once message is called in lists and replies, like

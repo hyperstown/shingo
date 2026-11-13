@@ -75,6 +75,12 @@ Early. Implemented so far:
 - Replies (click a quote to jump to the original; a reply to a photo or
   video sends a picture of it with the quote, like Signal's apps) and
   forwarding
+- Pinned messages: Pin in a message's menu for 24 hours, 7 days, 30 days
+  or for good (in groups, if you may edit the group's details), up to
+  three a chat in a bar over it like Telegram's: click it to go to the
+  message and on to the next pin, the cross unpins
+- Group admins can delete anyone's message for everyone within a day,
+  and messages an admin deleted say who
 - Reactions: the quick reactions you picked on your phone in the message
   menu and any other emoji from its "…" button, reaction pills under
   messages, and who reacted in groups

@@ -833,6 +833,7 @@ impl<'a> Importer<'a> {
         let mut poll = None;
         let mut shared_contact = None;
         let mut view_once = false;
+        let mut deleted_by = None;
         match content {
             Item::StandardMessage(message) => {
                 if let Some(text) = &message.text {
@@ -938,7 +939,11 @@ impl<'a> Importer<'a> {
                 }
                 reactions = &message.reactions;
             }
-            Item::RemoteDeletedMessage(_) | Item::AdminDeletedMessage(_) => deleted = true,
+            Item::RemoteDeletedMessage(_) => deleted = true,
+            Item::AdminDeletedMessage(message) => {
+                deleted = true;
+                deleted_by = self.person(message.admin_id);
+            }
             Item::UpdateMessage(backups::ChatUpdateMessage {
                 update: Some(backups::chat_update_message::Update::IndividualCall(call)),
             }) => {
@@ -1006,7 +1011,19 @@ impl<'a> Importer<'a> {
             id
         };
         if deleted {
-            self.store.mark_deleted(id)?;
+            match &deleted_by {
+                Some(admin) => self.store.mark_deleted_by(id, admin)?,
+                None => self.store.mark_deleted(id)?,
+            }
+        } else if let Some(pin) = &item.pin_details {
+            // Signal-Desktop's import of pinDetails.
+            use backups::chat_item::pin_details::PinExpiry;
+            let expires_at = match pin.pin_expiry {
+                Some(PinExpiry::PinExpiresAtTimestamp(at)) => Some(at),
+                _ => None,
+            };
+            self.store
+                .pin_message(id, &conversation_id, pin.pinned_at_timestamp, expires_at)?;
         }
         if let Some((new, backup_poll)) = poll {
             self.poll(id, &new, backup_poll, item.date_sent)?;
@@ -1204,6 +1221,23 @@ impl<'a> Importer<'a> {
                         updates: vec![update],
                     },
                     false,
+                )
+            }
+            Some(Update::PinMessage(pin)) => {
+                let Some(target_author) = self.person(pin.author_id) else {
+                    self.counts.skipped += 1;
+                    return Ok(());
+                };
+                (
+                    GroupChange {
+                        actor: Some(author.to_owned()),
+                        revision: 0,
+                        updates: vec![GroupUpdate::Pinned {
+                            target_author,
+                            target_sent_at: pin.target_sent_timestamp,
+                        }],
+                    },
+                    true,
                 )
             }
             _ => {

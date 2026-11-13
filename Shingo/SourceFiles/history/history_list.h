@@ -68,6 +68,11 @@ public:
 	[[nodiscard]] rpl::producer<Data::Message> contactChatRequests() const;
 	// A view-once photo or video, downloaded, was clicked.
 	[[nodiscard]] rpl::producer<Data::Message> viewOnceRequests() const;
+	// Pin or Unpin in a message's menu.
+	[[nodiscard]] rpl::producer<Data::Message> pinRequests() const;
+	[[nodiscard]] rpl::producer<Data::Message> unpinRequests() const;
+	// Which messages are pinned, for their menu.
+	void setPinned(base::flat_set<int64> ids);
 	[[nodiscard]] rpl::producer<Data::Message> editHistoryRequests() const;
 	// The button for any emoji in a message's reactions was clicked.
 	struct ReactionPickerRequest {
@@ -193,6 +198,8 @@ private:
 		bool contact = false;
 		bool contactMessage = false;
 		bool viewOnce = false;
+		// A notice that a message was pinned.
+		bool notice = false;
 
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
@@ -401,6 +408,9 @@ private:
 	rpl::event_stream<Data::Message> _contactRequests;
 	rpl::event_stream<Data::Message> _contactChatRequests;
 	rpl::event_stream<Data::Message> _viewOnceRequests;
+	rpl::event_stream<Data::Message> _pinRequests;
+	rpl::event_stream<Data::Message> _unpinRequests;
+	base::flat_set<int64> _pinned;
 	rpl::event_stream<Data::Message> _editHistoryRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
 	rpl::event_stream<int> _scrollToRequests;

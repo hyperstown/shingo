@@ -463,6 +463,8 @@ void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 		.poll = ParsePoll(map[u"poll"_q]),
 		.contact = ParseSharedContact(map[u"contact"_q]),
 		.viewOnce = map[u"view_once"_q].toBool(),
+		.deletedBy = map[u"deleted_by"_q].toString(),
+		.noticeTarget = map[u"notice_target"_q].toInteger(),
 	};
 }
 
@@ -701,6 +703,19 @@ void Service::handleEvent(const QCborMap &event) {
 			});
 		}
 		_editHistoryLoaded.fire(std::move(history));
+	} else if (type == u"pinned_messages"_q) {
+		auto pinned = Data::PinnedMessages{
+			.conversationId = event[u"conversation_id"_q].toString(),
+		};
+		for (const auto &item : event[u"pins"_q].toArray()) {
+			const auto pin = item.toMap();
+			pinned.pins.push_back({
+				.message = ParseMessage(pin[u"message"_q].toMap()),
+				.pinnedAt = uint64(pin[u"pinned_at"_q].toInteger()),
+				.expiresAt = uint64(pin[u"expires_at"_q].toInteger()),
+			});
+		}
+		_pinnedMessages.fire(std::move(pinned));
 	} else if (type == u"group_joined"_q) {
 		_groupJoined.fire(event[u"conversation_id"_q].toString());
 	} else if (type == u"group_link"_q) {
@@ -1245,6 +1260,31 @@ void Service::setAttachmentMedia(
 	send(map);
 }
 
+void Service::loadPinnedMessages(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"load_pinned_messages"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::pinMessage(int64 messageId, int durationSeconds) {
+	auto map = QCborMap{
+		{ u"type"_q, u"pin_message"_q },
+		{ u"message_id"_q, messageId },
+	};
+	if (durationSeconds > 0) {
+		map.insert(u"duration"_q, durationSeconds);
+	}
+	send(map);
+}
+
+void Service::unpinMessage(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"unpin_message"_q },
+		{ u"message_id"_q, messageId },
+	});
+}
+
 void Service::loadEditHistory(int64 messageId) {
 	send(QCborMap{
 		{ u"type"_q, u"load_edit_history"_q },
@@ -1694,6 +1734,11 @@ rpl::producer<QString> Service::groupCreated() const {
 auto Service::editHistoryLoaded() const
 -> rpl::producer<Data::EditHistory> {
 	return _editHistoryLoaded.events();
+}
+
+auto Service::pinnedMessages() const
+-> rpl::producer<Data::PinnedMessages> {
+	return _pinnedMessages.events();
 }
 
 rpl::producer<QString> Service::groupJoined() const {

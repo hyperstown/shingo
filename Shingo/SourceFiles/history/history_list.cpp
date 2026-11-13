@@ -478,6 +478,18 @@ rpl::producer<Data::Message> ListWidget::viewOnceRequests() const {
 	return _viewOnceRequests.events();
 }
 
+rpl::producer<Data::Message> ListWidget::pinRequests() const {
+	return _pinRequests.events();
+}
+
+rpl::producer<Data::Message> ListWidget::unpinRequests() const {
+	return _unpinRequests.events();
+}
+
+void ListWidget::setPinned(base::flat_set<int64> ids) {
+	_pinned = std::move(ids);
+}
+
 rpl::producer<Data::Message> ListWidget::editHistoryRequests() const {
 	return _editHistoryRequests.events();
 }
@@ -588,7 +600,13 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	if (message.deleted) {
 		result.text.setMarkedText(
 			st::msgTextStyle,
-			Ui::Text::Italic(u"This message was deleted."_q));
+			Ui::Text::Italic(message.deletedBy.isEmpty()
+				? u"This message was deleted."_q
+				: _session->isSelf(message.deletedBy)
+				? u"You deleted this message."_q
+				// Signal-Desktop's message--deletedByAdmin.
+				: u"Admin %1 deleted this message."_q.arg(
+					_session->name(message.deletedBy))));
 	} else if (const auto &poll = message.poll) {
 		auto view = PollView{
 			.question = Ui::Text::String(st::msgMinWidth),
@@ -1482,6 +1500,8 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 	const auto index = int(i - begin(_elements));
 	if (i->data.call) {
 		return { .element = index, .call = true };
+	} else if (i->data.service && i->data.noticeTarget) {
+		return { .element = index, .notice = true };
 	}
 	const auto local = point - i->bubble.topLeft();
 	if (i->quoteRect.contains(local)) {
@@ -1652,7 +1672,8 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 				|| over.pollVotes
 				|| over.contact
 				|| over.contactMessage
-				|| over.viewOnce)
+				|| over.viewOnce
+				|| over.notice)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -1684,6 +1705,8 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		_contactChatRequests.fire_copy(_elements[pressed.element].data);
 	} else if (pressed.viewOnce) {
 		clickViewOnce(_elements[pressed.element].data);
+	} else if (pressed.notice) {
+		jumpTo(_elements[pressed.element].data.noticeTarget);
 	} else if (pressed.link) {
 		activate(pressed);
 	} else if (pressed.reaction >= 0) {
@@ -1749,6 +1772,22 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		_menu->addAction(u"Edit"_q, [=] {
 			_editRequests.fire_copy(message);
 		}, &st::historyMenuIconEdit);
+	}
+	// In a group, those who may edit its details pin; Signal-Desktop's
+	// canSenderEditGroupAttributes.
+	const auto conversation = _session->conversation(_conversationId);
+	const auto canPin = !message.deleted
+		&& !failed
+		&& conversation
+		&& (!conversation->group || conversation->canEdit);
+	if (canPin && _pinned.contains(message.id)) {
+		_menu->addAction(u"Unpin"_q, [=] {
+			_unpinRequests.fire_copy(message);
+		}, &st::historyMenuIconUnpin);
+	} else if (canPin) {
+		_menu->addAction(u"Pin"_q, [=] {
+			_pinRequests.fire_copy(message);
+		}, &st::historyMenuIconPin);
 	}
 	if (message.edited && !message.deleted) {
 		_menu->addAction(u"Edit history"_q, [=] {

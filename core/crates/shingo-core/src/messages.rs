@@ -178,6 +178,10 @@ pub struct Message {
     /// A photo or video that can be opened once; with `viewed` or without
     /// attachments it's gone.
     pub view_once: bool,
+    /// The group admin who deleted it for everyone, when not its author.
+    pub deleted_by: Option<String>,
+    /// For a notice that a message was pinned: that message.
+    pub notice_target: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1217,6 +1221,8 @@ impl Store {
             poll: None,
             contact: None,
             view_once: false,
+            deleted_by: None,
+            notice_target: pin_target(&connection, &data)?,
         }))
     }
 
@@ -1349,6 +1355,7 @@ impl Store {
         let mut message = row.message;
         if let Some(data) = row.data {
             message.body = render_service(connection, &self.local_aci(), &data);
+            message.notice_target = pin_target(connection, &data)?;
         }
         message.attachments = self.attachments_of(connection, message.id)?;
         if let Some(quote) = row.quote {
@@ -1745,6 +1752,8 @@ impl Store {
     /// The author deleted the message for everyone: only a notice stays.
     pub fn mark_deleted(&self, id: i64) -> Result<()> {
         self.remove_attachments(id)?;
+        self.connection()
+            .execute("DELETE FROM pinned_messages WHERE message_id = ?1", [id])?;
         self.connection().execute(
             "UPDATE messages SET deleted = 1, body = NULL, data = NULL WHERE id = ?1",
             [id],
@@ -2226,6 +2235,29 @@ impl ConversationRow {
     }
 }
 
+/// The message a pin notice is about, if it's one and we have it.
+fn pin_target(connection: &rusqlite::Connection, data: &str) -> Result<Option<i64>> {
+    let Ok(change) = serde_json::from_str::<GroupChange>(data) else {
+        return Ok(None);
+    };
+    let Some((author, sent_at)) = change.updates.iter().find_map(|update| match update {
+        crate::groups::GroupUpdate::Pinned {
+            target_author,
+            target_sent_at,
+        } => Some((target_author, *target_sent_at)),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    Ok(connection
+        .query_row(
+            "SELECT id FROM messages WHERE author = ?1 AND sent_at = ?2 AND kind = 0",
+            params![author, sent_at as i64],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn group_role(
     store: &Store,
     connection: &rusqlite::Connection,
@@ -2372,7 +2404,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
         quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges,
-        unsupported, viewed, view_once
+        unsupported, viewed, view_once, deleted_by
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -2418,6 +2450,8 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             unsupported: row.get(19)?,
             viewed: row.get(20)?,
             view_once: row.get(21)?,
+            deleted_by: row.get(22)?,
+            notice_target: None,
             poll: None,
             contact: None,
         },

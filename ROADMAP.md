@@ -28,7 +28,6 @@ people, in stages:
 
 ## Expected in daily use
 
-- Group admins' deletes and pinned messages are left out.
 - Answering a retry request by sending the message again: it needs a
   log of what we sent, like Signal-Desktop's sendLog. For now the
   device gets our sender key again with the next message.

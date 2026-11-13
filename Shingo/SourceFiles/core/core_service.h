@@ -243,6 +243,11 @@ public:
 	void markViewed(int64 messageId);
 	// Answered with editHistoryLoaded().
 	void loadEditHistory(int64 messageId);
+	// Answered with pinnedMessages(), which also tells of changes.
+	void loadPinnedMessages(const QString &conversationId);
+	// For this long, or for good with 0.
+	void pinMessage(int64 messageId, int durationSeconds);
+	void unpinMessage(int64 messageId);
 	// In every chat, or only in `conversationId`.
 	void searchMessages(
 		const QString &query,
@@ -362,6 +367,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> groupJoined() const;
 	[[nodiscard]] auto editHistoryLoaded() const
 		-> rpl::producer<Data::EditHistory>;
+	[[nodiscard]] auto pinnedMessages() const
+		-> rpl::producer<Data::PinnedMessages>;
 	[[nodiscard]] rpl::producer<Data::GroupLink> groupLinks() const;
 	// What the network says about calls, for the calls library: the
 	// call_signal, call_signal_sent, ice_servers, call_opaque,
@@ -415,6 +422,7 @@ private:
 	rpl::event_stream<QString> _groupCreated;
 	rpl::event_stream<QString> _groupJoined;
 	rpl::event_stream<Data::EditHistory> _editHistoryLoaded;
+	rpl::event_stream<Data::PinnedMessages> _pinnedMessages;
 	rpl::event_stream<Data::GroupLink> _groupLinks;
 	rpl::event_stream<QCborMap> _callEvents;
 	rpl::event_stream<std::vector<Data::CallRecord>> _callsLoaded;

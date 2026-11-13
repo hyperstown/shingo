@@ -170,6 +170,44 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_reactions(&store, us, now)?;
     seed_contacts(&store, us, now)?;
     seed_view_once(&store, us, now)?;
+    seed_pins(&store, now)?;
+    Ok(())
+}
+
+/// In the climbing group, Alice (an admin) pinned her welcome for good
+/// and Bob's question for a day, and deleted a message of Bob's.
+fn seed_pins(store: &Store, now: u64) -> Result<(), StoreError> {
+    let alice = "00000000-0000-4000-8000-0000000000a1";
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let id = groups::conversation_id(&groups::secret_params(&[1u8; 32]).expect("valid master key"));
+    let pins = [
+        (alice, 2 * HOUR, 110 * MINUTE, None),
+        (bob, 15 * MINUTE, 13 * MINUTE, Some(now + 24 * HOUR)),
+    ];
+    for (author, sent, ago, expires_at) in pins {
+        let Some(message) = store.find_message(author, now - sent)? else {
+            continue;
+        };
+        store.pin_message(message.id, &id, now - ago, expires_at)?;
+        store.insert_group_change(
+            &id,
+            alice,
+            1,
+            now - ago,
+            now - ago,
+            &GroupChange {
+                actor: Some(alice.to_owned()),
+                revision: 0,
+                updates: vec![GroupUpdate::Pinned {
+                    target_author: author.to_owned(),
+                    target_sent_at: now - sent,
+                }],
+            },
+        )?;
+    }
+    if let Some(message) = store.find_message(bob, now - 14 * MINUTE)? {
+        store.mark_deleted_by(message.id, alice)?;
+    }
     Ok(())
 }
 
