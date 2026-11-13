@@ -2223,8 +2223,11 @@ impl Shared {
                         ),
                         _ => None,
                     };
+                    // A poll's question is its body only here: like
+                    // Signal-Desktop's enqueuePollCreateForSend, it goes
+                    // without one, or the phone shows just the text.
                     let data = proto::DataMessage {
-                        body: Some(body).filter(|body| !body.is_empty()),
+                        body: Some(body).filter(|body| !body.is_empty() && poll.is_none()),
                         body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
                         attachments: long_text.into_iter().chain(pointers).collect(),
                         quote: quote.as_ref().map(|quote| proto::data_message::Quote {
