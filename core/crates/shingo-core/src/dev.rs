@@ -944,6 +944,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             link_access: groups::Access::Admin,
             invite_link_password: vec![9; 16],
             announcements_only: false,
+            endorsements: Vec::new(),
         },
     )?;
     store.insert_group_change(

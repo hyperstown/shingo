@@ -360,6 +360,28 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 33: view-once photos and videos; `viewed` says they were opened.
     "ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;",
+    // 34: sending to groups with our sender key: the group send
+    // endorsements from the server (expiration in seconds), our sender
+    // key's distribution for each group and the devices that have it.
+    "CREATE TABLE group_send_endorsements (
+        group_id TEXT NOT NULL,
+        member TEXT NOT NULL,
+        endorsement BLOB NOT NULL,
+        expiration INTEGER NOT NULL,
+        PRIMARY KEY (group_id, member)
+    );
+    CREATE TABLE sender_key_info (
+        group_id TEXT PRIMARY KEY,
+        distribution_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE sender_key_devices (
+        group_id TEXT NOT NULL,
+        member TEXT NOT NULL,
+        device INTEGER NOT NULL,
+        registration_id INTEGER NOT NULL,
+        PRIMARY KEY (group_id, member, device)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -732,6 +754,9 @@ impl Store {
              DELETE FROM sessions;
              DELETE FROM identities;
              DELETE FROM sender_keys;
+             DELETE FROM sender_key_info;
+             DELETE FROM sender_key_devices;
+             DELETE FROM group_send_endorsements;
              DELETE FROM kyber_base_keys;
              DELETE FROM attachments;
              DELETE FROM receipts;

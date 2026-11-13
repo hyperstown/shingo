@@ -104,8 +104,14 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   The server turning one down marks them `sealed_sender` disabled and
   the message goes again unsealed; messages to our own devices are never
   sealed.
-- Group messages fan out to each member as 1:1 messages (no sender keys
-  yet); group state comes from the storage service host via
+- Group messages (`Outgoing::send_to_group`, Signal-Desktop's
+  `sendToGroup.preload.ts`) go with our sender key in one sealed
+  multi-recipient message to members with group send endorsements
+  (`group_send.rs`, kept from each group fetch and fetched again when
+  they run out), after a SenderKeyDistributionMessage to devices that
+  lack it (`sender_key_devices`); everyone else, or everyone when that
+  fails, gets 1:1 messages, sealed with the member's endorsement when
+  there's no access key. Group state comes from the storage service host via
   `groups::fetch`, which needs zkgroup auth credentials. Our changes go
   through `Shared::change_group` (Signal-Desktop's `modifyGroupV2`):
   fetch, build `GroupChange.Actions` from the `groups::*_change`

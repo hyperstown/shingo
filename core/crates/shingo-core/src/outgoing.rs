@@ -1,11 +1,10 @@
 //! Sending messages. Mirrors the 1:1 path of Signal-Desktop's
-//! `ts/textsecure/OutgoingMessage.preload.ts`; group messages go to each
-//! member the same way, like Desktop's fallback when it can't use sender
-//! keys (`sendToGroupViaNormal` in `ts/util/sendToGroup.preload.ts`).
-//!
-//! TODO: messages are sent unsealed. Sealed sender needs a sender
-//! certificate and the recipient's unidentified access key.
+//! `ts/textsecure/OutgoingMessage.preload.ts`. Group messages go to the
+//! members with group send endorsements at once with our sender key, and
+//! to the rest one by one the same way as 1:1 messages, like
+//! `sendToGroupViaSenderKey` in `ts/util/sendToGroup.preload.ts`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -18,16 +17,19 @@ use libsignal_net_chat::api::RequestError;
 use libsignal_bridge_types::net::chat::UnauthenticatedChatConnection;
 use libsignal_net_chat::api::UserBasedAuthorization;
 use libsignal_net_chat::api::messages::{
-    AuthenticatedChatApi as _, MismatchedDeviceError, SealedSendFailure,
-    SingleOutboundSealedSenderMessage, SingleOutboundUnsealedMessage,
-    UnauthenticatedChatApi as _, UnsealedSendFailure, UserBasedSendAuthorization,
+    AuthenticatedChatApi as _, MismatchedDeviceError, MultiRecipientSendAuthorization,
+    MultiRecipientSendFailure, SealedSendFailure, SingleOutboundSealedSenderMessage,
+    SingleOutboundUnsealedMessage, UnauthenticatedChatApi as _, UnsealedSendFailure,
+    UserBasedSendAuthorization,
 };
 use libsignal_protocol::{
-    CiphertextMessage, ContentHint, IdentityKey, KyberPreKeyId, PreKeyBundle, PreKeyId,
-    ProtocolAddress, PublicKey, SenderCertificate, SessionStore as _, SignedPreKeyId, Timestamp,
-    UnidentifiedSenderMessageContent, kem, message_encrypt, process_prekey_bundle,
-    sealed_sender_encrypt_from_usmc,
+    CiphertextMessage, CiphertextMessageType, ContentHint, IdentityKey, KyberPreKeyId,
+    PreKeyBundle, PreKeyId, ProtocolAddress, PublicKey, SenderCertificate, SessionRecord,
+    SessionStore as _, SignedPreKeyId, Timestamp, UnidentifiedSenderMessageContent,
+    create_sender_key_distribution_message, group_encrypt, kem, message_encrypt,
+    process_prekey_bundle, sealed_sender_encrypt_from_usmc, sealed_sender_multi_recipient_encrypt,
 };
+use zkgroup::groups::{GroupSecretParams, GroupSendFullToken};
 use prost::Message as _;
 use rand::Rng as _;
 use serde::Deserialize;
@@ -36,6 +38,7 @@ use crate::account::Account;
 use crate::net::Network;
 use crate::sealed_sender::SealedSender;
 use crate::disappearing::Timer;
+use crate::group_send;
 use crate::link_previews::NewLinkPreview;
 use crate::text::BodyRange;
 use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage, NewQuote};
@@ -44,6 +47,9 @@ use crate::protocol_store::ProtocolStore;
 use crate::store::{IdentityKind, Store, StoreError};
 
 const MAX_ATTEMPTS: usize = 3;
+/// How often a sender key send starts over after fixing what it found,
+/// Signal-Desktop's `MAX_RECURSION`.
+const SENDER_KEY_ATTEMPTS: usize = 10;
 /// Group members sent to at the same time.
 const GROUP_SEND_CONCURRENCY: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,6 +84,65 @@ pub enum SendError {
 type Result<T> = std::result::Result<T, SendError>;
 
 /// Content is padded to a multiple of 160 bytes, ending in 0x80 0x00...
+
+/// What a sealed message tells its recipients besides the content.
+struct SealedHeader {
+    certificate: SenderCertificate,
+    hint: ContentHint,
+    group_id: Vec<u8>,
+}
+
+/// Encrypts `padded` with our sender key for `distribution_id` and seals
+/// it once for all `devices` (member, device, registration id), as the
+/// server's multi-recipient endpoint takes it.
+async fn seal_for_sender_key(
+    protocol: &ProtocolStore,
+    local: &ProtocolAddress,
+    distribution_id: uuid::Uuid,
+    mut devices: Vec<(String, u32, u32)>,
+    padded: &[u8],
+    header: SealedHeader,
+) -> Result<Vec<u8>> {
+    devices.sort();
+    let message = group_encrypt(
+        &mut protocol.clone(),
+        local,
+        distribution_id,
+        padded,
+        &mut rand::rng(),
+    )
+    .await?;
+    let content = UnidentifiedSenderMessageContent::new(
+        CiphertextMessageType::SenderKey,
+        header.certificate,
+        message.serialized().to_vec(),
+        header.hint,
+        Some(header.group_id),
+    )?;
+    let mut addresses = Vec::with_capacity(devices.len());
+    let mut sessions: Vec<SessionRecord> = Vec::with_capacity(devices.len());
+    for (name, device, _) in devices {
+        let device = DeviceId::try_from(device).map_err(|_| SendError::BadRecipient)?;
+        let address = ProtocolAddress::new(name, device);
+        sessions.push(
+            protocol
+                .load_session(&address)
+                .await?
+                .ok_or(SendError::BadRecipient)?,
+        );
+        addresses.push(address);
+    }
+    Ok(sealed_sender_multi_recipient_encrypt(
+        &addresses.iter().collect::<Vec<_>>(),
+        &sessions.iter().collect::<Vec<_>>(),
+        Vec::<ServiceId>::new(),
+        &content,
+        protocol,
+        &mut rand::rng(),
+    )
+    .await?)
+}
+
 fn pad(content: &proto::Content) -> Vec<u8> {
     let mut bytes = content.encode_to_vec();
     bytes.push(0x80);
@@ -197,14 +262,48 @@ pub enum Destination {
     },
 }
 
+/// A group as sending to it needs it.
+struct GroupTarget {
+    conversation_id: String,
+    secret: GroupSecretParams,
+    /// The id sealed messages name.
+    group_id: Vec<u8>,
+}
+
+impl GroupTarget {
+    fn of(master_key: &[u8]) -> Option<Self> {
+        let secret = crate::groups::secret_params(master_key)?;
+        Some(Self {
+            conversation_id: crate::groups::conversation_id(&secret),
+            group_id: secret.get_group_identifier().to_vec(),
+            secret,
+        })
+    }
+}
+
 /// What to send to one account's devices.
 enum Payload<'a> {
     Message(&'a [u8]),
-    /// A message in the group with this id.
-    Group(&'a [u8], &'a [u8]),
+    /// A message in the group with this id, with the member's group send
+    /// token for when there's no access key for them.
+    Group {
+        plaintext: &'a [u8],
+        group_id: &'a [u8],
+        token: Option<GroupSendFullToken>,
+        online: bool,
+    },
     SyncToOurDevices(&'a [u8]),
     /// Dropped by the server for devices that aren't connected.
     Online(&'a [u8]),
+}
+
+/// How a message goes: Signal's content hint, whether it's only for
+/// devices that are connected, and whether it should wake them.
+#[derive(Clone, Copy)]
+struct Delivery {
+    hint: ContentHint,
+    online: bool,
+    urgent: bool,
 }
 
 /// Why a sealed message didn't go.
@@ -330,26 +429,31 @@ impl Outgoing {
             ..Default::default()
         };
         let padded = pad(&content);
-        let group_id = match destination {
-            Destination::Group { master_key, .. } => crate::groups::secret_params(master_key)
-                .map(|secret| secret.get_group_identifier().to_vec()),
+        let group = match destination {
+            Destination::Group { master_key, .. } => GroupTarget::of(master_key),
             Destination::Direct(_) => None,
         };
-        let results: Vec<(ServiceId, Result<()>)> = futures::stream::iter(recipients)
-            .map(|recipient| {
-                let padded = &padded;
-                let payload = match &group_id {
-                    Some(group_id) => Payload::Group(padded, group_id),
-                    None => Payload::Message(padded),
+        let results: Vec<(ServiceId, Result<()>)> = match &group {
+            Some(group) => {
+                let delivery = Delivery {
+                    hint: ContentHint::Default,
+                    online: false,
+                    urgent: true,
                 };
-                async move {
-                    let result = self.send_to(chat, recipient, timestamp, payload, true).await;
-                    (recipient, result)
+                self.send_to_group(chat, group, recipients, timestamp, &padded, delivery)
+                    .await
+            }
+            None => {
+                let mut results = Vec::new();
+                for recipient in recipients {
+                    let result = self
+                        .send_to(chat, recipient, timestamp, Payload::Message(&padded), true)
+                        .await;
+                    results.push((recipient, result));
                 }
-            })
-            .buffer_unordered(GROUP_SEND_CONCURRENCY)
-            .collect()
-            .await;
+                results
+            }
+        };
         let mut delivered = Vec::new();
         let mut first_error = None;
         for (recipient, result) in results {
@@ -567,7 +671,7 @@ impl Outgoing {
     ) -> Result<()> {
         use proto::typing_message::Action;
         let timestamp = now_millis();
-        let (recipients, group_id) = match destination {
+        let (recipients, group) = match destination {
             Destination::Direct(recipient) => (vec![*recipient], None),
             Destination::Group {
                 master_key,
@@ -579,27 +683,409 @@ impl Outgoing {
                     .copied()
                     .filter(|member| *member != ServiceId::from(self.aci))
                     .collect(),
-                crate::groups::secret_params(master_key)
-                    .map(|secret| secret.get_group_identifier().to_vec()),
+                GroupTarget::of(master_key),
             ),
         };
         let content = proto::Content {
             content: Some(proto::content::Content::TypingMessage(proto::TypingMessage {
                 timestamp: Some(timestamp),
                 action: Some(if started { Action::Started } else { Action::Stopped }.into()),
-                group_id,
+                group_id: group.as_ref().map(|group| group.group_id.clone()),
             })),
             ..Default::default()
         };
         let padded = pad(&content);
-        let results: Vec<Result<()>> = futures::stream::iter(recipients)
+        let Some(group) = group else {
+            let mut result = Ok(());
+            for recipient in recipients {
+                result = result.and(
+                    self.send_to(chat, recipient, timestamp, Payload::Online(&padded), false)
+                        .await,
+                );
+            }
+            return result;
+        };
+        let delivery = Delivery {
+            hint: ContentHint::Implicit,
+            online: true,
+            urgent: false,
+        };
+        self.send_to_group(chat, &group, recipients, timestamp, &padded, delivery)
+            .await
+            .into_iter()
+            .map(|(_, result)| result)
+            .collect()
+    }
+
+    /// Sends to a group's members: those with group send endorsements at
+    /// once with our sender key, the rest, or everyone when that fails,
+    /// one by one. Like Signal-Desktop's `sendContentMessageToGroup`.
+    async fn send_to_group(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        group: &GroupTarget,
+        recipients: Vec<ServiceId>,
+        timestamp: u64,
+        padded: &[u8],
+        delivery: Delivery,
+    ) -> Vec<(ServiceId, Result<()>)> {
+        let mut results = match self
+            .send_with_sender_key(chat, group, &recipients, timestamp, padded, delivery)
+            .await
+        {
+            Ok(results) => results,
+            Err(error) => {
+                log::info!("sending to the group one by one: {error}");
+                Vec::new()
+            }
+        };
+        let done: HashSet<ServiceId> = results.iter().map(|(recipient, _)| *recipient).collect();
+        let endorsements = self
+            .store
+            .group_endorsements(&group.conversation_id)
+            .ok()
+            .flatten()
+            .filter(|endorsements| endorsements.valid(now_millis()));
+        let rest: Vec<(ServiceId, Option<GroupSendFullToken>)> = recipients
+            .into_iter()
+            .filter(|recipient| !done.contains(recipient))
             .map(|recipient| {
-                self.send_to(chat, recipient, timestamp, Payload::Online(&padded), false)
+                let token = endorsements.as_ref().and_then(|endorsements| {
+                    endorsements.token([recipient.service_id_string()], &group.secret)
+                });
+                (recipient, token)
+            })
+            .collect();
+        let others: Vec<(ServiceId, Result<()>)> = futures::stream::iter(rest)
+            .map(|(recipient, token)| {
+                let payload = Payload::Group {
+                    plaintext: padded,
+                    group_id: &group.group_id,
+                    token,
+                    online: delivery.online,
+                };
+                async move {
+                    let result = self
+                        .send_to(chat, recipient, timestamp, payload, delivery.urgent)
+                        .await;
+                    (recipient, result)
+                }
             })
             .buffer_unordered(GROUP_SEND_CONCURRENCY)
             .collect()
             .await;
-        results.into_iter().collect()
+        results.extend(others);
+        results
+    }
+
+    /// Sends one sealed message to the devices of every member with a
+    /// group send endorsement, encrypted with our sender key, which goes
+    /// to devices that don't have it first; Signal-Desktop's
+    /// `sendToGroupViaSenderKey`. Returns how it went for those members,
+    /// or why it couldn't be used.
+    async fn send_with_sender_key(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        group: &GroupTarget,
+        recipients: &[ServiceId],
+        timestamp: u64,
+        padded: &[u8],
+        delivery: Delivery,
+    ) -> Result<Vec<(ServiceId, Result<()>)>> {
+        let id = &group.conversation_id;
+        let now = now_millis();
+        let endorsements = self
+            .store
+            .group_endorsements(id)?
+            .filter(|endorsements| endorsements.valid(now))
+            .ok_or_else(|| SendError::Group("no group send endorsements".into()))?;
+        let members: HashSet<String> = self
+            .store
+            .group(id)?
+            .map(|group| group.members.into_iter().collect())
+            .unwrap_or_default();
+        let our_name = self.aci.service_id_string();
+        let our_device = u32::from(self.device_id);
+        for _ in 0..SENDER_KEY_ATTEMPTS {
+            // Our key, made anew after a while.
+            let info = match self.store.sender_key_info(id)? {
+                Some(info)
+                    if now.saturating_sub(info.created_at) < group_send::SENDER_KEY_MAX_AGE =>
+                {
+                    info
+                }
+                old => {
+                    let distribution_id =
+                        old.map_or_else(
+                            || uuid::Builder::from_random_bytes(rand::random()).into_uuid(),
+                            |info| info.distribution_id,
+                        );
+                    self.store
+                        .reset_sender_key(id, distribution_id, &our_name, our_device, now)?;
+                    continue;
+                }
+            };
+
+            // Members it can go to, with their devices, starting sessions
+            // with those we have none with.
+            let mut eligible = Vec::new();
+            let mut devices = Vec::new();
+            for &recipient in recipients {
+                let name = recipient.service_id_string();
+                if !members.contains(&name) || !endorsements.has(&name) {
+                    continue;
+                }
+                let mut found = self.registrations(&name).await?;
+                if found.is_empty() {
+                    match self.fetch_sessions(chat, recipient, None).await {
+                        Ok(()) => found = self.registrations(&name).await?,
+                        Err(SendError::Unregistered) => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                if found.is_empty() {
+                    continue;
+                }
+                eligible.push(recipient);
+                devices.extend(
+                    found
+                        .into_iter()
+                        .map(|(device, registration_id)| (name.clone(), device, registration_id)),
+                );
+            }
+            if eligible.len() < 2 {
+                return Err(SendError::Group("too few members for a sender key".into()));
+            }
+
+            let have_key = self.store.sender_key_devices(id)?;
+            let changes = group_send::device_changes(&have_key, &devices);
+            // Someone left: they mustn't read what comes next.
+            if changes.removed.iter().any(|device| !members.contains(device.member)) {
+                self.store
+                    .reset_sender_key(id, info.distribution_id, &our_name, our_device, now)?;
+                continue;
+            }
+            if !changes.added.is_empty() {
+                self.distribute_sender_key(chat, group, &endorsements, info.distribution_id, &changes.added, delivery)
+                    .await?;
+                self.store.add_sender_key_devices(id, &changes.added)?;
+                continue;
+            }
+            if !changes.removed.is_empty() {
+                let removed: Vec<(&str, u32)> = changes
+                    .removed
+                    .iter()
+                    .map(|device| (device.member, device.device))
+                    .collect();
+                self.store.remove_sender_key_devices(id, &removed)?;
+            }
+
+            let token = endorsements
+                .token(eligible.iter().map(ServiceId::service_id_string), &group.secret)
+                .ok_or_else(|| SendError::Group("no group send token".into()))?;
+            let payload = self
+                .encrypt_for_sender_key(chat, info.distribution_id, &devices, padded, group, delivery.hint)
+                .await?;
+            let connection = self
+                .unauthenticated()
+                .await
+                .map_err(|_| SendError::Server("no unauthenticated connection".into()))?;
+            let sent = connection
+                .as_typed(|chat| {
+                    chat.send_multi_recipient_message(
+                        payload.into(),
+                        Timestamp::from_epoch_millis(timestamp),
+                        MultiRecipientSendAuthorization::Group(token),
+                        delivery.online,
+                        delivery.urgent,
+                    )
+                })
+                .await;
+            match sent {
+                Ok(response) => {
+                    for &gone in &response.unregistered_ids {
+                        self.forget_sessions(gone)?;
+                    }
+                    return Ok(eligible
+                        .into_iter()
+                        .map(|recipient| {
+                            let result = if response.unregistered_ids.contains(&recipient) {
+                                Err(SendError::Unregistered)
+                            } else {
+                                Ok(())
+                            };
+                            (recipient, result)
+                        })
+                        .collect());
+                }
+                Err(RequestError::Other(MultiRecipientSendFailure::MismatchedDevices(mismatches))) => {
+                    for mismatch in mismatches {
+                        // Re-registered or gone devices need our key again.
+                        let name = mismatch.account.service_id_string();
+                        let stale: Vec<(&str, u32)> = mismatch
+                            .stale_devices
+                            .iter()
+                            .chain(&mismatch.extra_devices)
+                            .map(|&device| (name.as_str(), u32::from(device)))
+                            .collect();
+                        self.store.remove_sender_key_devices(id, &stale)?;
+                        self.handle_mismatch(chat, mismatch.account, mismatch).await?;
+                    }
+                }
+                Err(RequestError::Other(MultiRecipientSendFailure::Unauthorized)) => {
+                    return Err(SendError::Group("group send token turned down".into()));
+                }
+                Err(RequestError::Disconnected(_) | RequestError::Timeout) => {
+                    self.unauthenticated.lock().await.take();
+                    return Err(SendError::Server("disconnected".into()));
+                }
+                Err(error) => return Err(SendError::Server(error.to_string())),
+            }
+        }
+        Err(SendError::TooManyRetries)
+    }
+
+    /// The devices we have sessions with for `name`, with their
+    /// registration ids.
+    async fn registrations(&self, name: &str) -> Result<Vec<(u32, u32)>> {
+        let devices = self.store.session_devices(IdentityKind::Aci, name)?;
+        let protocol = self.protocol.clone();
+        let store = self.store.clone();
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(async {
+                let mut result = Vec::with_capacity(devices.len());
+                for device in devices {
+                    let Ok(id) = DeviceId::try_from(device) else {
+                        continue;
+                    };
+                    let session = protocol
+                        .load_session(&ProtocolAddress::new(name.clone(), id))
+                        .await?;
+                    if let Some(session) = session {
+                        result.push((device, session.remote_registration_id()?));
+                    }
+                }
+                Ok(result)
+            })
+        })
+        .await
+        .expect("reading sessions does not panic")
+    }
+
+    /// Gives our sender key to the members whose devices don't have it,
+    /// each in a message of its own, like Signal-Desktop's
+    /// `sendSenderKeyDistributionMessage`.
+    async fn distribute_sender_key(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        group: &GroupTarget,
+        endorsements: &group_send::Endorsements,
+        distribution_id: uuid::Uuid,
+        devices: &[group_send::KeyDevice<'_>],
+        delivery: Delivery,
+    ) -> Result<()> {
+        let protocol = self.protocol.clone();
+        let store = self.store.clone();
+        let local = self.local_address();
+        let message = tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(create_sender_key_distribution_message(
+                &local,
+                distribution_id,
+                &mut protocol.clone(),
+                &mut rand::rng(),
+            ))
+        })
+        .await
+        .expect("making a sender key does not panic")?;
+        let content = proto::Content {
+            sender_key_distribution_message: Some(message.serialized().to_vec()),
+            ..Default::default()
+        };
+        let padded = pad(&content);
+        let members: HashSet<ServiceId> = devices
+            .iter()
+            .filter_map(|device| ServiceId::parse_from_service_id_string(device.member))
+            .collect();
+        let timestamp = now_millis();
+        let results: Vec<(ServiceId, Result<()>)> = futures::stream::iter(members)
+            .map(|member| {
+                let payload = Payload::Group {
+                    plaintext: &padded,
+                    group_id: &group.group_id,
+                    token: endorsements.token([member.service_id_string()], &group.secret),
+                    online: false,
+                };
+                async move {
+                    let result = self
+                        .send_to(chat, member, timestamp, payload, delivery.urgent)
+                        .await;
+                    (member, result)
+                }
+            })
+            .buffer_unordered(GROUP_SEND_CONCURRENCY)
+            .collect()
+            .await;
+        for (member, result) in results {
+            match result {
+                Ok(()) => {}
+                // Gone from Signal: left out from now on.
+                Err(SendError::Unregistered) => self.forget_sessions(member)?,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops our sessions with someone the server says isn't on Signal,
+    /// like Signal-Desktop's `markServiceIdUnregistered`.
+    fn forget_sessions(&self, recipient: ServiceId) -> Result<()> {
+        let name = recipient.service_id_string();
+        let devices = self.store.session_devices(IdentityKind::Aci, &name)?;
+        self.store.delete_sessions(IdentityKind::Aci, &name, &devices)?;
+        Ok(())
+    }
+
+    /// Encrypts with our sender key and seals it once for all `devices`,
+    /// like Signal-Desktop's `encryptForSenderKey`. The certificate leaves
+    /// our number out.
+    async fn encrypt_for_sender_key(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        distribution_id: uuid::Uuid,
+        devices: &[(String, u32, u32)],
+        padded: &[u8],
+        group: &GroupTarget,
+        hint: ContentHint,
+    ) -> Result<Vec<u8>> {
+        let certificate = crate::sealed_sender::certificate(&self.store, chat, false)
+            .await
+            .map_err(|error| SendError::Server(format!("no sender certificate: {error}")))?;
+        let protocol = self.protocol.clone();
+        let store = self.store.clone();
+        let local = self.local_address();
+        let devices = devices.to_vec();
+        let padded = padded.to_vec();
+        let group_id = group.group_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(seal_for_sender_key(
+                &protocol,
+                &local,
+                distribution_id,
+                devices,
+                &padded,
+                SealedHeader {
+                    certificate,
+                    hint,
+                    group_id,
+                },
+            ))
+        })
+        .await
+        .expect("sender key encryption does not panic")
     }
 
     /// A 1:1 call's signaling to all of `destination`'s devices, as
@@ -941,11 +1427,16 @@ impl Outgoing {
         payload: Payload<'_>,
         urgent: bool,
     ) -> Result<()> {
-        let (plaintext, sync, online, group_id) = match payload {
-            Payload::Message(plaintext) => (plaintext, false, false, None),
-            Payload::Group(plaintext, group_id) => (plaintext, false, false, Some(group_id)),
-            Payload::SyncToOurDevices(plaintext) => (plaintext, true, false, None),
-            Payload::Online(plaintext) => (plaintext, false, true, None),
+        let (plaintext, sync, online, group_id, mut token) = match payload {
+            Payload::Message(plaintext) => (plaintext, false, false, None, None),
+            Payload::Group {
+                plaintext,
+                group_id,
+                token,
+                online,
+            } => (plaintext, false, online, Some(group_id), token),
+            Payload::SyncToOurDevices(plaintext) => (plaintext, true, false, None, None),
+            Payload::Online(plaintext) => (plaintext, false, true, None, None),
         };
         // Typing doesn't matter if it fails. Shingo doesn't send messages
         // again when asked to, so the rest aren't marked resendable.
@@ -989,9 +1480,19 @@ impl Outgoing {
                     contents,
                 })
                 .collect();
-            let authorization = sealed
-                .as_ref()
-                .and_then(|(state, profile_key)| state.authorization(profile_key.as_deref()));
+            // Without their access key, a group's members get it sealed
+            // with the group's endorsement for them, like Signal-Desktop's
+            // getSendOptionsForRecipients.
+            let by_token = sealed.as_ref().is_some_and(|(state, profile_key)| {
+                profile_key.is_none() || *state == SealedSender::Disabled
+            }) && token.is_some();
+            let authorization = if by_token {
+                token.clone().map(UserBasedAuthorization::Group)
+            } else {
+                sealed
+                    .as_ref()
+                    .and_then(|(state, profile_key)| state.authorization(profile_key.as_deref()))
+            };
             if let Some(authorization) = authorization {
                 let sent = self
                     .send_sealed(
@@ -1007,6 +1508,11 @@ impl Outgoing {
                     .await;
                 match sent {
                     Ok(()) => return Ok(()),
+                    Err(SealedFailure::Unauthorized) if by_token => {
+                        log::info!("group send token turned down, sending it unsealed");
+                        token = None;
+                        sealed = None;
+                    }
                     Err(SealedFailure::Unauthorized) => {
                         log::info!("sealed message turned down, sending it unsealed");
                         self.store.set_sealed_sender(&name, SealedSender::Disabled)?;
@@ -1496,5 +2002,136 @@ mod tests {
         );
         assert_eq!(usmc.content_hint().unwrap(), ContentHint::Implicit);
         assert_eq!(usmc.group_id().unwrap(), Some(&[9; 32][..]));
+    }
+
+    #[test]
+    fn sender_key_messages_reach_each_member() {
+        use libsignal_protocol::{
+            SealedSenderV2SentMessage, group_decrypt, process_sender_key_distribution_message,
+        };
+
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let our_identity = IdentityKeyPair::generate(&mut rand::rng());
+        let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, our_identity, 1234);
+        let our_aci = Aci::from(uuid::Uuid::from_bytes(rand::random()));
+        let local = ProtocolAddress::new(our_aci.service_id_string(), DeviceId::try_from(2u32).unwrap());
+
+        // Bob and Carol, each with a session from us.
+        let mut members = Vec::new();
+        for registration_id in [77, 88] {
+            let identity = IdentityKeyPair::generate(&mut rand::rng());
+            let aci = Aci::from(uuid::Uuid::from_bytes(rand::random()));
+            let store = InMemSignalProtocolStore::new(identity, registration_id).unwrap();
+            let signed = account::generate_signed_prekey(&identity).unwrap();
+            let kyber = account::generate_last_resort_kyber_prekey(&identity).unwrap();
+            let address = ProtocolAddress::new(aci.service_id_string(), DeviceId::try_from(1u32).unwrap());
+            let bundle = PreKeyBundle::new(
+                registration_id,
+                DeviceId::try_from(1u32).unwrap(),
+                None,
+                signed.id().unwrap(),
+                signed.public_key().unwrap(),
+                signed.signature().unwrap(),
+                kyber.id().unwrap(),
+                kyber.public_key().unwrap(),
+                kyber.signature().unwrap(),
+                *identity.identity_key(),
+            )
+            .unwrap();
+            futures::executor::block_on(process_prekey_bundle(
+                &address,
+                &local,
+                &mut protocol.clone(),
+                &mut protocol.clone(),
+                &bundle,
+                SystemTime::now(),
+                &mut rand::rng(),
+            ))
+            .unwrap();
+            members.push((aci, address, store));
+        }
+
+        // They get our key first.
+        let distribution_id = uuid::Uuid::from_bytes([5; 16]);
+        let distribution = futures::executor::block_on(create_sender_key_distribution_message(
+            &local,
+            distribution_id,
+            &mut protocol.clone(),
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        for (_, _, store) in &mut members {
+            futures::executor::block_on(process_sender_key_distribution_message(
+                &local,
+                &distribution,
+                &mut store.sender_key_store,
+            ))
+            .unwrap();
+        }
+
+        let trust_root = KeyPair::generate(&mut rand::rng());
+        let server_key = KeyPair::generate(&mut rand::rng());
+        let server_certificate =
+            ServerCertificate::new(1, server_key.public_key, &trust_root.private_key, &mut rand::rng())
+                .unwrap();
+        let certificate = SenderCertificate::new(
+            our_aci.service_id_string(),
+            None,
+            *our_identity.public_key(),
+            DeviceId::try_from(2u32).unwrap(),
+            Timestamp::from_epoch_millis(u64::MAX / 2),
+            server_certificate,
+            &server_key.private_key,
+            &mut rand::rng(),
+        )
+        .unwrap();
+        let content = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some("hi all".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let padded = pad(&content);
+        let devices = members
+            .iter()
+            .zip([77, 88])
+            .map(|((aci, _, _), registration_id)| (aci.service_id_string(), 1, registration_id))
+            .collect();
+        let payload = futures::executor::block_on(seal_for_sender_key(
+            &protocol,
+            &local,
+            distribution_id,
+            devices,
+            &padded,
+            SealedHeader {
+                certificate,
+                hint: ContentHint::Default,
+                group_id: vec![9; 32],
+            },
+        ))
+        .unwrap();
+
+        // The server hands each member their part.
+        let sent = SealedSenderV2SentMessage::parse(&payload).unwrap();
+        assert_eq!(sent.recipients.len(), 2);
+        for (aci, _, store) in &mut members {
+            let recipient = &sent.recipients[&ServiceId::from(*aci)];
+            let received = sent.received_message_parts_for_recipient(recipient).as_ref().concat();
+            let usmc = futures::executor::block_on(sealed_sender_decrypt_to_usmc(
+                &received,
+                &store.identity_store,
+            ))
+            .unwrap();
+            assert_eq!(usmc.msg_type().unwrap(), CiphertextMessageType::SenderKey);
+            assert_eq!(usmc.group_id().unwrap(), Some(&[9; 32][..]));
+            let plaintext = futures::executor::block_on(group_decrypt(
+                usmc.contents().unwrap(),
+                &mut store.sender_key_store,
+                &local,
+            ))
+            .unwrap();
+            assert_eq!(plaintext, padded);
+        }
     }
 }

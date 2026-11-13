@@ -6,7 +6,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use libsignal_core::{Aci, DeviceId, ServiceId};
 use libsignal_protocol::{
-    CiphertextMessageType, IdentityKey, IdentityKeyPair, PlaintextContent, PreKeySignalMessage,
+    CiphertextMessageType, DecryptionErrorMessage, IdentityKey, IdentityKeyPair, PlaintextContent,
+    PreKeySignalMessage, SessionStore as _,
     ProtocolAddress,
     PublicKey,
     SenderKeyDistributionMessage, SignalMessage, Timestamp, group_decrypt,
@@ -22,6 +23,7 @@ use crate::safety::VerifiedState;
 use crate::text;
 use crate::polls::NewPoll;
 use crate::shared_contacts::SharedContact;
+use crate::store::IdentityKind;
 use crate::view_once;
 use crate::{long_text, unsupported};
 use crate::messages::{
@@ -525,6 +527,10 @@ impl Receiver {
             )
             .await?;
         }
+        if let Some(proto::content::Content::DecryptionErrorMessage(request)) = &content.content {
+            self.handle_retry_request(&store, &sender, request).await?;
+            return Ok(Vec::new());
+        }
         if let Some(token) = envelope.report_spam_token.as_deref().filter(|token| !token.is_empty())
             && sender.service_id != self.aci.service_id_string()
         {
@@ -533,6 +539,36 @@ impl Receiver {
             self.store.set_report_spam_token(&sender.service_id, token)?;
         }
         self.handle_content(&envelope, &sender, content)
+    }
+
+    /// Someone couldn't decrypt a message of ours, like Signal-Desktop's
+    /// `onRetryRequest`: their device gets our sender keys again with the
+    /// next message to a group, and a session they lost is started anew.
+    /// Without a log of what we sent, the message itself isn't sent again.
+    async fn handle_retry_request(
+        &self,
+        store: &ProtocolStore,
+        sender: &Sender,
+        request: &[u8],
+    ) -> Result<()> {
+        let request = DecryptionErrorMessage::try_from(request)?;
+        if request.device_id() != u32::from(self.device_id) {
+            return Ok(());
+        }
+        let device = u32::from(sender.device);
+        log::info!("a message of ours didn't decrypt for one of someone's devices");
+        self.store.forget_sender_key_device(&sender.service_id, device)?;
+        if let Some(ratchet_key) = request.ratchet_key() {
+            let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
+            let session = store.load_session(&address).await?;
+            if session.is_some_and(|session| {
+                session.current_ratchet_key_matches(ratchet_key).unwrap_or_default()
+            }) {
+                self.store
+                    .delete_sessions(IdentityKind::Aci, &sender.service_id, &[device])?;
+            }
+        }
+        Ok(())
     }
 
     fn handle_content(
@@ -2301,6 +2337,49 @@ mod tests {
         // Once she's a contact, what she brought us into is accepted too.
         receiver.store.set_contact_state(&alice_id, true, false, false).unwrap();
         assert!(accepted(&group_id));
+    }
+
+    #[test]
+    fn retry_requests_send_our_sender_key_again() {
+        use libsignal_protocol::{DecryptionErrorMessage, PlaintextContent};
+
+        let (receiver, our_address, alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let device = crate::group_send::KeyDevice {
+            member: &alice_id,
+            device: 1,
+            registration_id: 5678,
+        };
+        receiver
+            .store
+            .reset_sender_key("group", uuid::Uuid::from_bytes([1; 16]), "us", 2, 0)
+            .unwrap();
+        receiver.store.add_sender_key_devices("group", &[device]).unwrap();
+
+        let request = |our_device| {
+            let error = DecryptionErrorMessage::for_original(
+                &[],
+                CiphertextMessageType::SenderKey,
+                Timestamp::from_epoch_millis(900),
+                our_device,
+            )
+            .unwrap();
+            proto::Envelope {
+                r#type: Some(envelope::Type::PlaintextContent.into()),
+                source_service_id: Some(alice_id.clone()),
+                source_device_id: Some(1),
+                destination_service_id: Some(our_address.name().to_owned()),
+                client_timestamp: Some(1000),
+                server_timestamp: Some(1001),
+                content: Some(PlaintextContent::from(error).serialized().to_vec()),
+                ..Default::default()
+            }
+        };
+        // One for another of our devices changes nothing here.
+        assert!(receiver.process(&request(OUR_DEVICE + 1).encode_to_vec()).unwrap().is_empty());
+        assert_eq!(receiver.store.sender_key_devices("group").unwrap().len(), 1);
+        assert!(receiver.process(&request(OUR_DEVICE).encode_to_vec()).unwrap().is_empty());
+        assert!(receiver.store.sender_key_devices("group").unwrap().is_empty());
     }
 
     #[test]

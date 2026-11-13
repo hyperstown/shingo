@@ -243,6 +243,9 @@ pub struct GroupState {
     pub link_access: Access,
     pub invite_link_password: Vec<u8>,
     pub announcements_only: bool,
+    /// The server's group send endorsements for the members, as it sent
+    /// them; empty when it sent none.
+    pub endorsements: Vec<u8>,
 }
 
 fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState {
@@ -328,6 +331,7 @@ fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState 
         link_access: Access::from_proto(access.add_from_invite_link),
         invite_link_password: group.invite_link_password,
         announcements_only: group.announcements_only,
+        endorsements: Vec::new(),
     }
 }
 
@@ -530,11 +534,13 @@ pub async fn fetch(
         }
         _ => {}
     }
-    let group = proto::GroupResponse::decode(response.body.as_slice())
-        .ok()
-        .and_then(|response| response.group)
-        .ok_or(GroupError::Malformed("group response"))?;
-    Ok(decrypt_state(secret, group))
+    let response = proto::GroupResponse::decode(response.body.as_slice())
+        .map_err(|_| GroupError::Malformed("group response"))?;
+    let group = response.group.ok_or(GroupError::Malformed("group response"))?;
+    Ok(GroupState {
+        endorsements: response.group_send_endorsements_response,
+        ..decrypt_state(secret, group)
+    })
 }
 
 /// What an invite link shows of a group before joining it.
@@ -1801,6 +1807,7 @@ mod tests {
             link_access: Access::Nobody,
             invite_link_password: Vec::new(),
             announcements_only: false,
+            endorsements: Vec::new(),
         };
         let added = [member, invited, banned, new].map(|aci| (ServiceId::from(aci), None));
         let change = add_members_change(&secret, &state, us, &added);

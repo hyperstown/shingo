@@ -19,7 +19,8 @@ Early. Implemented so far:
   group notices and the recent attachments that are still on Signal's
   servers
 - 1:1 and group conversations: receiving (including sealed sender),
-  sending, and messages you send from your phone
+  sending, and messages you send from your phone; group messages go
+  sealed to everyone at once with a sender key, like Signal's apps
 - Groups: names, avatars and members from Signal's group servers, and
   notices for group changes ("Alice added Bob"); creating groups with New
   Group in the side menu, with a photo if you like (people whose profile

@@ -17,6 +17,7 @@ mod database_key;
 mod disappearing;
 mod encoding;
 mod export;
+mod group_send;
 mod groups;
 mod https;
 mod info;
@@ -1524,6 +1525,20 @@ impl Shared {
         match groups::fetch(chat, &self.store, account, &secret).await {
             Ok(state) => {
                 self.store.apply_group_state(id, &state)?;
+                // Like Signal-Desktop's decodeGroupSendEndorsementsResponse.
+                if !state.endorsements.is_empty() {
+                    let members: Vec<Aci> = state.members.iter().map(|member| member.aci).collect();
+                    match group_send::receive_endorsements(
+                        &state.endorsements,
+                        &members,
+                        &secret,
+                        groups::server_public_params(),
+                        now_millis(),
+                    ) {
+                        Some(endorsements) => self.store.set_group_endorsements(id, &endorsements)?,
+                        None => log::warn!("a group's send endorsements didn't verify"),
+                    }
+                }
                 let cached = self.store.avatar_remote(id)?;
                 match (&state.avatar, cached) {
                     (Some(key), Some(cached)) if *key == cached => {}
@@ -1598,6 +1613,22 @@ impl Shared {
             self.refresh_group(chat, &account, conversation_id, &group.master_key)
                 .await
                 .map_err(|error| SendError::Group(error.to_string()))?;
+            self.store.group(conversation_id)?.ok_or(SendError::BadRecipient)?
+        } else if group.is_member
+            && !self
+                .store
+                .group_endorsements(conversation_id)?
+                .is_some_and(|endorsements| endorsements.valid(now_millis()))
+        {
+            // Like Signal-Desktop's maybeCreateGroupSendEndorsementState:
+            // endorsements running out come again with the group.
+            let account = self.account().ok_or(SendError::Offline)?;
+            if let Err(error) = self
+                .refresh_group(chat, &account, conversation_id, &group.master_key)
+                .await
+            {
+                log::warn!("failed to fetch a group for its endorsements: {error}");
+            }
             self.store.group(conversation_id)?.ok_or(SendError::BadRecipient)?
         } else {
             group

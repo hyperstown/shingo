@@ -29,10 +29,11 @@ people, in stages:
 ## Expected in daily use
 
 - Group admins' deletes and pinned messages are left out.
-- Sender keys for messages to groups (they go to each member one by one,
-  which is slow in big groups), and group send endorsements, so members
-  whose profile key we don't have get sealed messages too instead of
-  unsealed ones.
+- Answering a retry request by sending the message again: it needs a
+  log of what we sent, like Signal-Desktop's sendLog. For now the
+  device gets our sender key again with the next message.
+- Group call messages (CallMessage.opaque) still go to each member one
+  by one.
 
 ## Not code
 
