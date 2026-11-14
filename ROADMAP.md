@@ -36,13 +36,14 @@ Everything that talks to Signal's servers or keeps data is checked
 against Signal-Desktop's code and brought in line: endpoints, headers,
 timeouts, retries, queues, what is kept and when it goes. Done so far:
 the HTTPS layer, attachment downloads and how profiles are fetched.
+
+One difference stays on purpose: Shingo names itself `User-Agent:
+Shingo/<version> Linux`, where Desktop sends `Signal-Desktop/<version>
+Linux <release>` and `X-Signal-Agent: OWD`, which would pass Shingo off
+as the official app. It's one place to change if it ever matters.
+
 Still to check:
 
-- How Shingo names itself: Desktop sends `User-Agent:
-  Signal-Desktop/<version> Linux <release>` and `X-Signal-Agent: OWD`
-  (the official desktop app); Shingo sends `Shingo/<version> Linux`.
-  Copying Desktop's would pass Shingo off as the official app, which is
-  a question for Signal's terms.
 - Attachment uploads: upload forms, CDN 2 and 3 (resumable), retries.
 - Sending: retries and backoff, rate limits and captcha challenges,
   unregistered recipients, receipts and syncs.
