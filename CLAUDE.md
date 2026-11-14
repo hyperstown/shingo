@@ -23,7 +23,8 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   `-- <dir>/shingo-nightly --transfer` instead links freshly with the phone's
   message history downloaded, which the app imports at startup;
   `--transfer-waiting` stays on the "Syncing messages" screen.
-- Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`,
+- Offscreen screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png`
+  (`SHINGO_SCREENSHOT_SIZE=1400x800` sizes the window first),
   optionally `SHINGO_SCREENSHOT_CLICK="x,y;r:x,y;menu:Delete;key:Up"` to
   click, open a context menu, pick a menu item or press a key first
   (a single character like `key:a` also types it); `m:x,y` clicks inside

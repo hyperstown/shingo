@@ -277,6 +277,11 @@ void ScheduleScreenshot(not_null<QWidget*> window) {
 	if (path.isEmpty()) {
 		return;
 	}
+	// SHINGO_SCREENSHOT_SIZE=1400x800 sizes the window first.
+	const auto size = qEnvironmentVariable("SHINGO_SCREENSHOT_SIZE").split('x');
+	if (size.size() == 2 && size[0].toInt() > 0 && size[1].toInt() > 0) {
+		window->resize(size[0].toInt(), size[1].toInt());
+	}
 	auto delay = kScreenshotDelay;
 	const auto steps = qEnvironmentVariable("SHINGO_SCREENSHOT_CLICK")
 		.split(';', Qt::SkipEmptyParts);
