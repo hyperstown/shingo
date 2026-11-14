@@ -1889,6 +1889,17 @@ impl Store {
     }
 
     pub(crate) fn remove_attachments(&self, message_id: i64) -> Result<()> {
+        let ids: Vec<i64> = {
+            let connection = self.connection();
+            let mut statement =
+                connection.prepare("SELECT id FROM attachments WHERE message_id = ?1")?;
+            statement
+                .query_map([message_id], |row| row.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for id in ids {
+            let _ = std::fs::remove_file(self.partial_download(id));
+        }
         let files: Vec<String> = {
             let connection = self.connection();
             let mut statement = connection.prepare(
@@ -1937,22 +1948,76 @@ impl Store {
     /// the one queued last, like Signal-Desktop's
     /// `getNextAttachmentDownloadJobs` takes the newest, so new messages
     /// and what the user asked for don't wait behind older ones.
-    pub fn claim_next_download(&self) -> Result<Option<i64>> {
+    /// Ones waiting to try again after failing wait until `now` passes
+    /// their time.
+    pub fn claim_next_download(&self, now: u64) -> Result<Option<(i64, u32)>> {
         Ok(self
             .connection()
             .query_row(
                 "UPDATE attachments SET state = ?2 WHERE id = (
                     SELECT id FROM attachments
                     WHERE state = ?1 AND pointer IS NOT NULL
+                        AND (retry_after IS NULL OR retry_after <= ?3)
                     ORDER BY queued_at DESC, id DESC LIMIT 1)
-                 RETURNING id",
+                 RETURNING id, attempts",
                 params![
                     AttachmentState::Queued.column(),
                     AttachmentState::Downloading.column(),
+                    now as i64,
                 ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Takes attachment `id` to download now, unless it's downloading
+    /// already; returns how often it failed before.
+    pub fn claim_download(&self, id: i64) -> Result<Option<u32>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "UPDATE attachments SET state = ?2
+                 WHERE id = ?1 AND state != ?2 AND pointer IS NOT NULL
+                 RETURNING attempts",
+                params![id, AttachmentState::Downloading.column()],
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// When the next download waiting to try again may.
+    pub fn next_download_retry(&self) -> Result<Option<u64>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT MIN(retry_after) FROM attachments
+                 WHERE state = ?1 AND pointer IS NOT NULL AND retry_after IS NOT NULL",
+                [AttachmentState::Queued.column()],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .map(|at| at as u64))
+    }
+
+    /// A download that failed waits to try again, as Signal-Desktop's
+    /// JobManager has it, or fails for good after its last try. Returns
+    /// whether it's tried again.
+    pub fn retry_download(&self, id: i64, attempts: u32, now: u64) -> Result<bool> {
+        let attempts = attempts + 1;
+        if attempts >= crate::attachments::DOWNLOAD_ATTEMPTS {
+            self.set_attachment_state(id, AttachmentState::Failed)?;
+            return Ok(false);
+        }
+        let wait = crate::attachments::download_backoff(attempts).as_millis() as u64;
+        self.connection().execute(
+            "UPDATE attachments SET state = ?2, attempts = ?3, retry_after = ?4 WHERE id = ?1",
+            params![
+                id,
+                AttachmentState::Queued.column(),
+                attempts,
+                (now + wait) as i64,
+            ],
+        )?;
+        Ok(true)
     }
 
     /// Downloads that were going when they stopped, as when the session
@@ -2020,10 +2085,12 @@ impl Store {
     /// Queues a download the user asked for; returns the message to update.
     pub fn queue_download(&self, id: i64) -> Result<Option<i64>> {
         let connection = self.connection();
-        // Queued now, it goes before what was waiting.
+        // Queued now, it goes before what was waiting, and gets all its
+        // tries again.
         let changed = connection.execute(
-            "UPDATE attachments SET state = ?2, queued_at = ?5
-             WHERE id = ?1 AND pointer IS NOT NULL AND state IN (?3, ?4)",
+            "UPDATE attachments SET state = ?2, queued_at = ?5, attempts = 0, retry_after = NULL
+             WHERE id = ?1 AND pointer IS NOT NULL
+                AND (state IN (?3, ?4) OR (state = ?2 AND retry_after IS NOT NULL))",
             params![
                 id,
                 AttachmentState::Queued.column(),
@@ -2395,8 +2462,12 @@ fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
 }
 
 /// The columns `Store::attachment_from_row` reads, from `attachments a`.
+/// One waiting to try its download again shows as waiting for the user
+/// (Queued is 1, Pending 0), like Signal-Desktop takes its `pending` flag
+/// off between tries.
 pub(crate) const ATTACHMENT_COLUMNS: &str =
-    "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file, a.state,
+    "a.id, a.kind, a.content_type, a.file_name, a.size, a.width, a.height, a.blur_hash, a.file,
+     CASE WHEN a.state = 1 AND a.retry_after IS NOT NULL THEN 0 ELSE a.state END,
      a.waveform, a.duration, a.thumbnail";
 
 /// How many chats can be pinned, Signal-Desktop's
@@ -2962,13 +3033,13 @@ mod tests {
             .unwrap();
 
         // The new photo goes before the history.
-        assert_eq!(store.claim_next_download().unwrap(), Some(new));
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), Some(new));
         // So does one the user clicked.
         store.queue_download(waiting).unwrap();
-        assert_eq!(store.claim_next_download().unwrap(), Some(waiting));
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), Some(waiting));
         // Downloads a session left behind wait again, in their place.
         store.requeue_downloads().unwrap();
-        assert_eq!(store.claim_next_download().unwrap(), Some(waiting));
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), Some(waiting));
 
         // The old one can't be on Signal's servers anymore.
         let stale = store
@@ -2984,9 +3055,40 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(state(ancient), AttachmentState::Pending.column());
-        assert_eq!(store.claim_next_download().unwrap(), Some(new));
-        assert_eq!(store.claim_next_download().unwrap(), Some(recent));
-        assert_eq!(store.claim_next_download().unwrap(), None);
+        store.set_attachment_file(waiting, "attachments/waiting.jpg").unwrap();
+        // A failed try waits its turn: none is due until then.
+        let claimed = store.claim_next_download(now).unwrap().unwrap();
+        assert_eq!(claimed, (new, 0));
+        assert!(store.retry_download(new, 0, now).unwrap());
+        assert_eq!(store.next_download_retry().unwrap(), Some(now + 30_000));
+        assert_eq!(AttachmentState::Queued.column(), 1);
+        assert_eq!(AttachmentState::Pending.column(), 0);
+        let shown = |id: i64| {
+            let message = store
+                .connection()
+                .query_row("SELECT message_id FROM attachments WHERE id = ?1", [id], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap();
+            store.message(message).unwrap().unwrap().attachments[0].state
+        };
+        assert_eq!(shown(new), AttachmentState::Pending);
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), Some(recent));
+        store.requeue_downloads().unwrap();
+        assert_eq!(
+            store.claim_next_download(now + 30_000).unwrap(),
+            Some((new, 1))
+        );
+        // The fifth failure is the last.
+        assert!(!store.retry_download(new, 4, now).unwrap());
+        assert_eq!(state(new), AttachmentState::Failed.column());
+        // Clicked, it gets all its tries again.
+        store.queue_download(new).unwrap();
+        assert_eq!(store.claim_next_download(now).unwrap(), Some((new, 0)));
+        store.requeue_downloads().unwrap();
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), Some(new));
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), Some(recent));
+        assert_eq!(store.claim_next_download(now).unwrap().map(|(id, _)| id), None);
     }
 
     #[test]

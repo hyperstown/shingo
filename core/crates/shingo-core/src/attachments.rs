@@ -23,10 +23,20 @@ pub const TRANSIT_MAX_AGE: u64 = 2 * 30 * 24 * 60 * 60 * 1000;
 const IV_LEN: usize = 16;
 const MAC_LEN: usize = 32;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Signal-Desktop's `_getAttachment`: `DEFAULT_TIMEOUT` for the answer,
+/// then `GET_ATTACHMENT_CHUNK_TIMEOUT` for each piece of it.
+pub const DOWNLOAD_WAITS: https::Waits = https::Waits {
+    answer: Duration::from_secs(30),
+    data: Duration::from_secs(10),
+};
+/// Signal-Desktop's `DEFAULT_RETRY_CONFIG` in AttachmentDownloadManager:
+/// five tries, then 30 seconds, 5 minutes, 50 minutes and at most 6
+/// hours between them.
+pub const DOWNLOAD_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AttachmentError {
-    #[error("the message doesn't say where the attachment is")]
+    #[error("the message doesn't say where the attachment is or how to read it")]
     NoLocation,
     #[error("attachment doesn't decrypt")]
     Decryption,
@@ -39,6 +49,49 @@ pub enum AttachmentError {
 }
 
 type Result<T> = std::result::Result<T, AttachmentError>;
+
+impl AttachmentError {
+    /// Whether trying again can't help, as Signal-Desktop's
+    /// `downloadAttachment` and AttachmentDownloadManager decide: the
+    /// attachment is too big, can't be found from the message, or is gone
+    /// from the CDN (404, or 403 from CDN 0, which means the same there).
+    pub fn is_final(&self, cdn: u32) -> bool {
+        use https::HttpsError::Status;
+        match self {
+            Self::NoLocation | Self::TooLarge => true,
+            Self::Https(Status(status)) => {
+                *status == StatusCode::NOT_FOUND
+                    || (*status == StatusCode::FORBIDDEN && cdn == 0)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// How long to wait before the download's next try, after `attempts`
+/// failed: Signal-Desktop's `exponentialBackoffSleepTime` with
+/// AttachmentDownloadManager's `DEFAULT_RETRY_CONFIG`.
+pub fn download_backoff(attempts: u32) -> Duration {
+    const FIRST: u64 = 30;
+    const MULTIPLIER: u64 = 10;
+    const MAX: u64 = 6 * 60 * 60;
+    let seconds = if attempts <= 1 {
+        FIRST
+    } else {
+        (FIRST / MULTIPLIER)
+            .saturating_mul(MULTIPLIER.saturating_pow(attempts))
+            .min(MAX)
+    };
+    Duration::from_secs(seconds)
+}
+
+/// What an attachment of `size` bytes is on the CDN: the padded
+/// plaintext encrypted, with its IV and MAC; Signal-Desktop's
+/// `getAttachmentCiphertextSize` for the transit tier.
+pub fn ciphertext_size(size: usize) -> usize {
+    let padded = padded_size(padded_size(size));
+    IV_LEN + (1 + padded / 16) * 16 + MAC_LEN
+}
 
 pub(crate) fn cdn_host(cdn: u32) -> &'static str {
     match cdn {
@@ -120,9 +173,14 @@ pub enum Integrity<'a> {
 
 /// Downloads and decrypts the attachment a pointer describes, checked
 /// against its digest, or `plaintext_hash` when it has none.
+/// Downloads an attachment from the transit tier like Signal-Desktop's
+/// `downloadAttachment` (`ts/textsecure/downloadAttachment.preload.ts`):
+/// into `partial`, going on from what an earlier try left there, then
+/// checked and decrypted.
 pub async fn download(
     pointer: &proto::AttachmentPointer,
     plaintext_hash: Option<&[u8]>,
+    partial: &std::path::Path,
 ) -> Result<Vec<u8>> {
     use proto::attachment_pointer::AttachmentIdentifier;
     let key = match &pointer.attachment_identifier {
@@ -130,33 +188,45 @@ pub async fn download(
         Some(AttachmentIdentifier::CdnId(id)) if *id != 0 => id.to_string(),
         _ => return Err(AttachmentError::NoLocation),
     };
+    // The plaintext's hash goes first, as there.
+    let integrity = match (plaintext_hash, pointer.digest.as_deref()) {
+        (Some(hash), _) if !hash.is_empty() => Integrity::PlaintextHash(hash),
+        (_, Some(digest)) if !digest.is_empty() => Integrity::Digest(digest),
+        _ => return Err(AttachmentError::NoLocation),
+    };
+    let keys = pointer.key.as_deref().unwrap_or_default();
+    if keys.is_empty() {
+        return Err(AttachmentError::NoLocation);
+    }
     let size = pointer.size.unwrap_or_default() as usize;
     if size > MAX_SIZE {
         return Err(AttachmentError::TooLarge);
     }
+    let expected = ciphertext_size(size);
+    // What was there in full or more starts over.
+    let have = std::fs::metadata(partial).map_or(0, |metadata| metadata.len());
+    if have >= expected as u64 {
+        let _ = std::fs::remove_file(partial);
+    }
+    if let Some(dir) = partial.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| https::HttpsError::Body(error.to_string()))?;
+    }
     let path = format!("/attachments/{}", encode_component(&key));
-    // Senders pad differently; allow some room beyond ours.
-    let mut request = https::Request::get(
+    https::download_to_file(
         cdn_host(pointer.cdn_number()),
         &path,
-        size + size / 10 + 4096,
-    );
-    request.timeout = UPLOAD_TIMEOUT;
-    let response = https::send(request).await?;
-    if !response.status.is_success() {
-        return Err(https::HttpsError::Status(response.status).into());
-    }
-    let integrity = match (pointer.digest.as_deref(), plaintext_hash) {
-        (Some(digest), _) if !digest.is_empty() => Integrity::Digest(digest),
-        (_, Some(hash)) if !hash.is_empty() => Integrity::PlaintextHash(hash),
-        _ => return Err(AttachmentError::Decryption),
-    };
-    decrypt(
-        pointer.key.as_deref().unwrap_or_default(),
-        integrity,
-        &response.body,
-        size,
+        partial,
+        expected as u64,
+        DOWNLOAD_WAITS,
+        |_, _| {},
     )
+    .await?;
+    let data = std::fs::read(partial)
+        .map_err(|error| https::HttpsError::Body(error.to_string()))?;
+    // Downloaded, it's tried afresh next time.
+    let _ = std::fs::remove_file(partial);
+    decrypt(keys, integrity, &data, size)
 }
 
 /// `data` is IV, AES-256-CBC ciphertext and an HMAC-SHA256 of both, under
@@ -315,6 +385,30 @@ pub async fn upload(chat: &AuthenticatedChatConnection, data: Vec<u8>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_follow_desktops_rules() {
+        // exponentialBackoffSleepTime with DEFAULT_RETRY_CONFIG.
+        let backoff = |attempts| download_backoff(attempts).as_secs();
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(backoff),
+            [30, 5 * 60, 50 * 60, 6 * 60 * 60, 6 * 60 * 60]
+        );
+        // getAttachmentCiphertextSize: IV, AES-CBC of the padded size, MAC.
+        assert_eq!(ciphertext_size(0), 16 + 34 * 16 + 32);
+        assert_eq!(ciphertext_size(1000), 16 + 64 * 16 + 32);
+        // Gone from the CDN, or never findable: no more tries.
+        use https::HttpsError::{Status, Timeout};
+        let error = |error| AttachmentError::Https(error);
+        assert!(error(Status(StatusCode::NOT_FOUND)).is_final(3));
+        assert!(error(Status(StatusCode::FORBIDDEN)).is_final(0));
+        assert!(!error(Status(StatusCode::FORBIDDEN)).is_final(3));
+        assert!(!error(Status(StatusCode::INTERNAL_SERVER_ERROR)).is_final(2));
+        assert!(!error(Timeout).is_final(2));
+        assert!(!AttachmentError::Decryption.is_final(2));
+        assert!(AttachmentError::NoLocation.is_final(2));
+        assert!(AttachmentError::TooLarge.is_final(2));
+    }
 
     #[test]
     fn padded_sizes_match_desktop() {

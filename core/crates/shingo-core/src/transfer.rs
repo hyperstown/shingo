@@ -232,6 +232,7 @@ pub async fn run(
             &target,
             &path,
             MAX_ARCHIVE_SIZE,
+            crate::attachments::DOWNLOAD_WAITS,
             |done, total| progress(Step::Downloading, done, total),
         )
         .await;

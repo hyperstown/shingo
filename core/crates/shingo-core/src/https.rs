@@ -2,6 +2,10 @@
 //! socket: the CDNs and the storage service (which also serves groups).
 //! Uses libsignal's BoringSSL; every Signal host is behind Signal's own CA.
 //! Websites, for link previews, are trusted by the system's authorities.
+//! Follows Signal-Desktop's `_outerAjax` and `_promiseAjax` in
+//! `ts/textsecure/WebAPI.preload.ts`: its timeout, its retries of
+//! requests that got no answer, and its distrust of storage service
+//! replies that don't come from a Signal server.
 
 use std::time::Duration;
 
@@ -12,7 +16,14 @@ use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use libsignal_net_infra::host::Host;
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// Signal-Desktop's `DEFAULT_TIMEOUT`.
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// A request that got no answer goes again, this many tries in all, a
+/// second apart: Signal-Desktop's `_retry`.
+const TRIES: usize = 3;
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// What only a Signal server puts on its replies.
+const SIGNAL_TIMESTAMP: &str = "x-signal-timestamp";
 
 /// CDN 0 holds avatars and stickers.
 pub const CDN0_HOST: &str = "cdn.signal.org";
@@ -29,6 +40,20 @@ pub enum HttpsError {
     TooLarge(usize),
     #[error("timed out")]
     Timeout,
+    /// The answer broke off.
+    #[error("reading the reply: {0}")]
+    Body(String),
+    /// The cloud in front of the storage service can answer by itself,
+    /// so its 403 says nothing about us.
+    #[error("storage service replied {0} without a Signal timestamp")]
+    NotFromSignal(StatusCode),
+}
+
+impl HttpsError {
+    /// No answer came: Signal-Desktop's code -1.
+    fn no_answer(&self) -> bool {
+        matches!(self, Self::Connect(_) | Self::Timeout)
+    }
 }
 
 fn connect_error(error: impl std::fmt::Display) -> HttpsError {
@@ -66,12 +91,41 @@ impl<'a> Request<'a> {
     }
 }
 
-/// Sends one request on a fresh connection. Any status is returned as is.
+/// Sends one request on a fresh connection. Any status is returned as is,
+/// but a 403 from the storage service only when a Signal server sent it.
 pub async fn send(request: Request<'_>) -> Result<Response, HttpsError> {
-    let timeout = request.timeout;
-    tokio::time::timeout(timeout, send_inner(request))
-        .await
-        .map_err(|_| HttpsError::Timeout)?
+    let mut tries = 1;
+    loop {
+        let result = tokio::time::timeout(request.timeout, send_inner(&request))
+            .await
+            .map_err(|_| HttpsError::Timeout)
+            .and_then(|result| result);
+        match result {
+            Err(error) if error.no_answer() && tries < TRIES => {
+                tries += 1;
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+            Ok(response) if request.host == STORAGE_HOST => return checked(response),
+            result => return result,
+        }
+    }
+}
+
+/// Signal-Desktop's check of storage service replies: without the
+/// timestamp header the reply didn't come from Signal, and a 403 then
+/// mustn't make us drop a group.
+fn checked(response: Response) -> Result<Response, HttpsError> {
+    if response.headers.contains_key(SIGNAL_TIMESTAMP) {
+        return Ok(response);
+    }
+    log::error!(
+        "storage service replied {} without {SIGNAL_TIMESTAMP}",
+        response.status
+    );
+    if response.status == StatusCode::FORBIDDEN {
+        return Err(HttpsError::NotFromSignal(response.status));
+    }
+    Ok(response)
 }
 
 /// GETs `path` and fails unless the server replies with success.
@@ -85,7 +139,7 @@ pub async fn download(host: &str, path: &str, max_size: usize) -> Result<Vec<u8>
 
 /// Sends the request and returns the response with its body unread.
 async fn request(
-    request: Request<'_>,
+    request: &Request<'_>,
 ) -> Result<http::Response<hyper::body::Incoming>, HttpsError> {
     let host = request.host;
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(connect_error)?;
@@ -110,15 +164,15 @@ async fn request(
     });
 
     let mut builder = http::Request::builder()
-        .method(request.method)
+        .method(request.method.clone())
         .uri(request.path)
         .header(http::header::HOST, host)
         .header(http::header::USER_AGENT, crate::net::user_agent());
     if let Some(headers) = builder.headers_mut() {
-        headers.extend(request.headers);
+        headers.extend(request.headers.clone());
     }
     let http_request = builder
-        .body(Full::new(request.body))
+        .body(Full::new(request.body.clone()))
         .map_err(connect_error)?;
     sender
         .send_request(http_request)
@@ -126,7 +180,7 @@ async fn request(
         .map_err(connect_error)
 }
 
-async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
+async fn send_inner(request: &Request<'_>) -> Result<Response, HttpsError> {
     let max_size = request.max_response;
     let response = self::request(request).await?;
     let status = response.status();
@@ -138,7 +192,7 @@ async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
             if error.is::<http_body_util::LengthLimitError>() {
                 HttpsError::TooLarge(max_size)
             } else {
-                connect_error(error)
+                HttpsError::Body(error.to_string())
             }
         })?;
     Ok(Response {
@@ -148,28 +202,50 @@ async fn send_inner(request: Request<'_>) -> Result<Response, HttpsError> {
     })
 }
 
+/// How long a download waits for the answer to start, then for each
+/// piece of it.
+#[derive(Clone, Copy)]
+pub struct Waits {
+    pub answer: Duration,
+    pub data: Duration,
+}
+
 /// GETs `path` into the file at `target`, going on from where an earlier
 /// try stopped. `progress` gets the bytes we have and the whole size.
-/// Fails if nothing arrives for a minute, or past `max_size`.
+/// Fails when an answer or its data keep us waiting longer than `waits`
+/// says, or past `max_size`; a request that got no answer goes again,
+/// like Signal-Desktop's `_retry`.
 pub async fn download_to_file(
     host: &str,
     path: &str,
     target: &std::path::Path,
     max_size: u64,
+    waits: Waits,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<(), HttpsError> {
     use std::io::Write as _;
 
-    let io_error = |error: std::io::Error| HttpsError::Connect(error.to_string());
+    let io_error = |error: std::io::Error| HttpsError::Body(error.to_string());
     let have = std::fs::metadata(target).map_or(0, |metadata| metadata.len());
     let mut request = Request::get(host, path, 0);
     if have > 0 {
         let range = HeaderValue::try_from(format!("bytes={have}-")).expect("ASCII");
         request.headers.insert(http::header::RANGE, range);
     }
-    let response = tokio::time::timeout(TIMEOUT, self::request(request))
-        .await
-        .map_err(|_| HttpsError::Timeout)??;
+    let mut tries = 1;
+    let response = loop {
+        let result = tokio::time::timeout(waits.answer, self::request(&request))
+            .await
+            .map_err(|_| HttpsError::Timeout)
+            .and_then(|result| result);
+        match result {
+            Err(error) if error.no_answer() && tries < TRIES => {
+                tries += 1;
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+            result => break result?,
+        }
+    };
     let status = response.status();
     let offset = match status {
         StatusCode::PARTIAL_CONTENT => have,
@@ -200,11 +276,14 @@ pub async fn download_to_file(
     let mut done = offset;
     progress(done, total);
     let mut body = response.into_body();
-    while let Some(frame) = tokio::time::timeout(TIMEOUT, body.frame())
+    while let Some(frame) = tokio::time::timeout(waits.data, body.frame())
         .await
-        .map_err(|_| HttpsError::Timeout)?
+        .map_err(|_| HttpsError::Body("stalled".into()))?
     {
-        let Ok(data) = frame.map_err(connect_error)?.into_data() else {
+        let Ok(data) = frame
+            .map_err(|error| HttpsError::Body(error.to_string()))?
+            .into_data()
+        else {
             continue;
         };
         done += data.len() as u64;
@@ -336,6 +415,38 @@ async fn get_web_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_403s_count_only_from_signal() {
+        let response = |status, signal: bool| Response {
+            status,
+            headers: if signal {
+                HeaderMap::from_iter([(
+                    http::header::HeaderName::from_static(SIGNAL_TIMESTAMP),
+                    HeaderValue::from_static("1700000000000"),
+                )])
+            } else {
+                HeaderMap::new()
+            },
+            body: Vec::new(),
+        };
+        assert!(matches!(
+            checked(response(StatusCode::FORBIDDEN, false)),
+            Err(HttpsError::NotFromSignal(_))
+        ));
+        assert_eq!(
+            checked(response(StatusCode::FORBIDDEN, true)).unwrap().status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            checked(response(StatusCode::OK, false)).unwrap().status,
+            StatusCode::OK
+        );
+        assert!(HttpsError::Timeout.no_answer());
+        assert!(HttpsError::Connect(String::new()).no_answer());
+        assert!(!HttpsError::Body(String::new()).no_answer());
+        assert!(!HttpsError::Status(StatusCode::BAD_GATEWAY).no_answer());
+    }
 
     /// Talks to the real CDN: `cargo test -- --ignored`.
     #[tokio::test]

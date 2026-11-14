@@ -410,9 +410,15 @@ const MIGRATIONS: &[&str] = &[
     // 37: when an attachment was queued for download; the newest go first.
     "ALTER TABLE attachments ADD COLUMN queued_at INTEGER;
     CREATE INDEX attachments_queued ON attachments (state, queued_at);",
+    // 38: how often an attachment's download failed, and when it's tried
+    // again.
+    "ALTER TABLE attachments ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE attachments ADD COLUMN retry_after INTEGER;",
 ];
 
 const AVATARS_DIR: &str = "avatars";
+/// Attachments' ciphertext while it downloads.
+const PARTIAL_DIR: &str = "downloads";
 pub(crate) const ATTACHMENTS_DIR: &str = "attachments";
 
 pub struct Store {
@@ -601,6 +607,41 @@ impl Store {
             }
         }
         count
+    }
+
+    /// Where a download of attachment `id` collects its ciphertext until
+    /// it's whole, so a later try can go on from there.
+    pub(crate) fn partial_download(&self, id: i64) -> PathBuf {
+        self.dir.join(PARTIAL_DIR).join(id.to_string())
+    }
+
+    /// Partial downloads of attachments no longer waiting to download.
+    pub fn prune_partial_downloads(&self) -> Result<()> {
+        let Ok(entries) = std::fs::read_dir(self.dir.join(PARTIAL_DIR)) else {
+            return Ok(());
+        };
+        let waiting: std::collections::HashSet<i64> = {
+            let connection = self.connection();
+            let mut statement = connection.prepare(
+                "SELECT id FROM attachments WHERE state IN (?1, ?2)",
+            )?;
+            statement
+                .query_map(
+                    params![
+                        crate::messages::AttachmentState::Queued.column(),
+                        crate::messages::AttachmentState::Downloading.column(),
+                    ],
+                    |row| row.get(0),
+                )?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_str().and_then(|name| name.parse::<i64>().ok());
+            if !id.is_some_and(|id| waiting.contains(&id)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn remove_file(&self, name: &str) {

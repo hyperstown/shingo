@@ -3625,7 +3625,11 @@ impl Shared {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    shared.download_attachment(id).await;
+                    match shared.store.claim_download(id) {
+                        Ok(Some(attempts)) => shared.download_attachment(id, attempts).await,
+                        Ok(None) => {}
+                        Err(error) => log::error!("database error: {error}"),
+                    }
                     let done = done.fetch_add(1, Ordering::Relaxed) + 1;
                     shared.queue.push(progress(ExportStep::Downloading, done, total));
                 })
@@ -4841,8 +4845,9 @@ impl Shared {
     }
 
     async fn apply_contacts(&self, pointer: &[u8]) {
+        let partial = self.store.partial_download(0);
         let downloaded = match proto::AttachmentPointer::decode(pointer) {
-            Ok(pointer) => attachments::download(&pointer, None)
+            Ok(pointer) => attachments::download(&pointer, None, &partial)
                 .await
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
@@ -4964,21 +4969,29 @@ impl Shared {
         }
     }
 
-    /// Downloads queued attachments a few at a time, the newest queued
-    /// first and going on as each finishes, so a new message's photo
-    /// doesn't wait behind older ones; Signal-Desktop's
-    /// AttachmentDownloadManager.
+    /// Downloads queued attachments like Signal-Desktop's
+    /// AttachmentDownloadManager (`ts/jobs/AttachmentDownloadManager.preload.ts`):
+    /// a few at a time, the newest queued first and going on as each
+    /// finishes, so a new message's photo doesn't wait behind older ones;
+    /// failed ones wait to try again.
     async fn download_attachments(self: Arc<Self>) {
-        const PARALLEL: usize = 3;
+        /// Signal-Desktop's `MAX_CONCURRENT_JOBS`.
+        const PARALLEL: usize = 6;
         // A session that ended stopped what it was downloading.
-        if let Err(error) = self.store.requeue_downloads() {
+        if let Err(error) = self
+            .store
+            .requeue_downloads()
+            .and_then(|()| self.store.prune_partial_downloads())
+        {
             log::error!("database error: {error}");
         }
         let mut running = futures::stream::FuturesUnordered::new();
         loop {
             while running.len() < PARALLEL && !self.quitting() {
-                match self.store.claim_next_download() {
-                    Ok(Some(id)) => running.push(self.download_attachment(id)),
+                match self.store.claim_next_download(now_millis()) {
+                    Ok(Some((id, attempts))) => {
+                        running.push(self.download_attachment(id, attempts));
+                    }
                     Ok(None) => break,
                     Err(error) => {
                         log::error!("database error: {error}");
@@ -4986,14 +4999,27 @@ impl Shared {
                     }
                 }
             }
+            // Wakes for something newly queued, which may go before what's
+            // waiting, or when a failed one may try again.
+            let retry = self.store.next_download_retry().ok().flatten();
+            let wait = retry.map(|at| std::time::Duration::from_millis(at.saturating_sub(now_millis())));
+            let retry_due = async {
+                match wait {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
+            };
             if running.is_empty() {
-                self.wanted.attachments.notified().await;
+                tokio::select! {
+                    () = self.wanted.attachments.notified() => {}
+                    () = retry_due => {}
+                }
                 continue;
             }
-            // Something newly queued may go before what's waiting.
             tokio::select! {
                 _ = running.next() => {}
                 () = self.wanted.attachments.notified() => {}
+                () = retry_due => {}
             }
         }
     }
@@ -5002,8 +5028,9 @@ impl Shared {
         self.quitting.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Downloads an attachment marked downloading.
-    async fn download_attachment(&self, id: i64) {
+    /// Downloads an attachment marked downloading, after `attempts`
+    /// failed tries.
+    async fn download_attachment(&self, id: i64, attempts: u32) {
         let download = match self.store.attachment_download(id) {
             Ok(Some(download)) => download,
             Ok(None) => return,
@@ -5013,11 +5040,24 @@ impl Shared {
             }
         };
         self.push_message(download.message_id);
+        let partial = self.store.partial_download(id);
+        // Whether trying again could help, as Signal-Desktop decides.
+        let mut retry = true;
         let result = match proto::AttachmentPointer::decode(download.pointer.as_slice()) {
-            Ok(pointer) => attachments::download(&pointer, download.plaintext_hash.as_deref())
-                .await
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
+            Ok(pointer) => attachments::download(
+                &pointer,
+                download.plaintext_hash.as_deref(),
+                &partial,
+            )
+            .await
+            .map_err(|error| {
+                retry = !error.is_final(pointer.cdn_number());
+                error.to_string()
+            }),
+            Err(error) => {
+                retry = false;
+                Err(error.to_string())
+            }
         };
         let stored = result.and_then(|data| {
             let name = format!(
@@ -5043,8 +5083,12 @@ impl Shared {
             // Shutting down cuts downloads off; they go on next time.
             let failed = if self.quitting() {
                 self.store.requeue_download(id)
+            } else if retry {
+                log::info!("failed to download an attachment, try {}: {error}", attempts + 1);
+                self.store.retry_download(id, attempts, now_millis()).map(|_| ())
             } else {
                 log::warn!("failed to download an attachment: {error}");
+                let _ = std::fs::remove_file(&partial);
                 self.store.set_attachment_state(id, AttachmentState::Failed)
             };
             if let Err(error) = failed {

@@ -171,12 +171,18 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   yet (payments, donations...) is stored as a message whose body says
   what came, flagged `unsupported` (`unsupported.rs`), so nothing
   arrives without a trace.
-- Attachments download three at a time, the one queued last first
-  (`Store::claim_next_download`, Signal-Desktop's
-  AttachmentDownloadManager), so a new message's photo or one the user
-  clicked never waits behind a transferred history's backlog. Ones
-  older than `attachments::TRANSIT_MAX_AGE` can't be on Signal's
-  servers and aren't queued (taken out at startup and after a transfer).
+- Attachments download like Signal-Desktop's AttachmentDownloadManager:
+  six at a time, the one queued last first (`Store::claim_next_download`),
+  so a new message's photo or one the user clicked never waits behind a
+  transferred history's backlog; into `downloads/<id>` so a later try
+  resumes; 404 (403 on CDN 0) is final, other failures try again after
+  30 s, 5 min, 50 min and 6 h, then fail, and show as clickable while
+  they wait. Ones older than `attachments::TRANSIT_MAX_AGE` can't be on
+  Signal's servers and aren't queued (taken out at startup and after a
+  transfer).
+- `https.rs` follows Desktop's `_outerAjax`: a 30 s timeout, requests
+  that got no answer tried three times a second apart, and a storage
+  service 403 trusted only with `x-signal-timestamp` on it.
 - Avatars and attachments are files under the data directory
   (`avatars/`, `attachments/`), referenced from the database by relative
   path and encrypted under a key derived from the database key
