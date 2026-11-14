@@ -17,9 +17,13 @@ namespace History {
 
 // The quick reactions as Signal-Desktop's getPreferredReactionEmoji makes
 // them: the ones picked on the phone, with the defaults where a slot
-// isn't an emoji.
+// isn't an emoji. With the setting on, the ones we reacted with last go
+// first, and the preferred ones fill the rest.
 [[nodiscard]] std::vector<QString> QuickReactions(
 	const std::vector<QString> &preferred);
+
+// We reacted with `emoji`, which goes first among the recent ones.
+void RememberReaction(const QString &emoji);
 
 // The quick reactions at the top of a message's context menu, with ours
 // highlighted, like Signal's: after them comes our reaction if it isn't

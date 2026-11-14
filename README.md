@@ -81,9 +81,10 @@ Early. Implemented so far:
   message and on to the next pin, the cross unpins
 - Group admins can delete anyone's message for everyone within a day,
   and messages an admin deleted say who
-- Reactions: the quick reactions you picked on your phone in the message
-  menu and any other emoji from its "…" button, reaction pills under
-  messages, and who reacted in groups
+- Reactions: quick reactions in the message menu, the ones you used last
+  first and then those you picked on your phone (Settings > Chat
+  Settings turns the recent ones off), any other emoji from its "…"
+  button, reaction pills under messages, and who reacted in groups
 - Telegram's emoji panel by the composer: recent emoji, every emoji by
   category, search and skin tones (held or right-clicked)
 - Spell checking like Telegram's (its lib_spellcheck with Hunspell):

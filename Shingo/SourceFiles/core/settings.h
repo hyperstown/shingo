@@ -127,6 +127,14 @@ void SetEmojiVariantsSetting(const QStringList &list);
 [[nodiscard]] bool BlurSetting();
 void SetBlurSetting(bool enabled);
 
+// The quick reactions in a message's menu start with the ones we used
+// last, Telegram-like; off, they're Signal's preferred ones from the phone.
+[[nodiscard]] bool RecentReactionsSetting();
+void SetRecentReactionsSetting(bool enabled);
+// The emoji we reacted with, the latest first.
+[[nodiscard]] QStringList UsedReactionsSetting();
+void SetUsedReactionsSetting(const QStringList &list);
+
 // Fetching previews of links we write from their websites, like
 // Signal's "Generate link previews". Received previews always show.
 [[nodiscard]] bool LinkPreviewsSetting();

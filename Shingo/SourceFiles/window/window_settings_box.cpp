@@ -303,8 +303,18 @@ void ChatPage(
 		not_null<Ui::GenericBox*> box,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	SetupPage(box, u"Chat Settings"_q);
+	AddSection(box, u"Reactions"_q, true);
+	AddToggle(
+		box,
+		u"Recently used reactions"_q,
+		Core::RecentReactionsSetting(),
+		Core::SetRecentReactionsSetting);
+	AddAbout(
+		box,
+		u"The reactions in a message's menu start with the ones you used "
+			"last. Off, they're the ones you chose on your phone."_q);
 	// Signal-Desktop's Settings > Chats > Generate link previews.
-	AddSection(box, u"Link previews"_q, true);
+	AddSection(box, u"Link previews"_q);
 	AddToggle(
 		box,
 		u"Generate link previews"_q,

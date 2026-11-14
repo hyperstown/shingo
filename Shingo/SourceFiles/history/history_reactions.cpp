@@ -1,6 +1,7 @@
 // This file is part of Shingo, a native Signal client.
 #include "history/history_reactions.h"
 
+#include "core/settings.h"
 #include "ui/emoji_config.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
@@ -14,6 +15,9 @@
 
 namespace History {
 namespace {
+
+// How many reactions we used are kept.
+constexpr auto kUsedReactionsLimit = 20;
 
 class Strip final : public Ui::Menu::ItemBase {
 public:
@@ -209,18 +213,45 @@ const std::vector<QString> &DefaultReactions() {
 }
 
 std::vector<QString> QuickReactions(const std::vector<QString> &preferred) {
-	auto result = DefaultReactions();
-	for (auto i = 0, count = int(result.size()); i != count; ++i) {
-		if (i >= int(preferred.size())) {
-			break;
-		}
+	const auto valid = [](const QString &emoji) {
 		auto length = 0;
-		const auto &emoji = preferred[i];
-		if (Ui::Emoji::Find(emoji, &length) && length == emoji.size()) {
-			result[i] = emoji;
+		return Ui::Emoji::Find(emoji, &length) && (length == emoji.size());
+	};
+	auto signal = DefaultReactions();
+	for (auto i = 0, count = int(signal.size()); i != count; ++i) {
+		if (i < int(preferred.size()) && valid(preferred[i])) {
+			signal[i] = preferred[i];
 		}
 	}
+	if (!Core::RecentReactionsSetting()) {
+		return signal;
+	}
+	const auto count = int(signal.size());
+	auto result = std::vector<QString>();
+	const auto add = [&](const QString &emoji) {
+		if (int(result.size()) < count
+			&& valid(emoji)
+			&& !ranges::contains(result, emoji)) {
+			result.push_back(emoji);
+		}
+	};
+	for (const auto &emoji : Core::UsedReactionsSetting()) {
+		add(emoji);
+	}
+	for (const auto &emoji : signal) {
+		add(emoji);
+	}
 	return result;
+}
+
+void RememberReaction(const QString &emoji) {
+	auto list = QStringList{ emoji };
+	for (const auto &used : Core::UsedReactionsSetting()) {
+		if (used != emoji && list.size() < kUsedReactionsLimit) {
+			list.push_back(used);
+		}
+	}
+	Core::SetUsedReactionsSetting(list);
 }
 
 base::unique_qptr<Ui::Menu::ItemBase> CreateReactionsStrip(

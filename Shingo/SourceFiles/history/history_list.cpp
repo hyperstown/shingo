@@ -2242,9 +2242,11 @@ void ListWidget::toggleReaction(
 		[&](const Data::Reaction &reaction) {
 			return reaction.chosen && reaction.emoji == emoji;
 		});
-	_session->service()->react(
-		message.id,
-		(chosen != end(message.reactions)) ? QString() : emoji);
+	const auto adding = (chosen == end(message.reactions));
+	if (adding) {
+		RememberReaction(emoji);
+	}
+	_session->service()->react(message.id, adding ? emoji : QString());
 }
 
 void ListWidget::paintElement(Painter &p, const Element &element) const {

@@ -279,6 +279,23 @@ void SetBlurSetting(bool enabled) {
 	Set(u"theme/blur"_q, enabled);
 }
 
+bool RecentReactionsSetting() {
+	return Get(u"chat/recent_reactions"_q, true);
+}
+
+void SetRecentReactionsSetting(bool enabled) {
+	Set(u"chat/recent_reactions"_q, enabled);
+}
+
+QStringList UsedReactionsSetting() {
+	return Settings().value(u"chat/used_reactions"_q).toStringList();
+}
+
+void SetUsedReactionsSetting(const QStringList &list) {
+	Settings().setValue(u"chat/used_reactions"_q, list);
+	Changes().fire({});
+}
+
 bool LinkPreviewsSetting() {
 	return Get(u"chat/link_previews"_q, true);
 }
