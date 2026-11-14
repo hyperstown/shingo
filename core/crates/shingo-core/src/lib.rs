@@ -904,6 +904,8 @@ struct Shared {
     /// When each group was last fetched for its send endorsements, so a
     /// server that sends none isn't asked on every message.
     endorsements_fetched: Mutex<HashMap<String, u64>>,
+    /// Set as Shingo quits, when cut off work isn't a failure.
+    quitting: std::sync::atomic::AtomicBool,
     /// The running export's stop flag.
     export: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     /// The message transfer after linking, and its stop flag.
@@ -4962,28 +4964,45 @@ impl Shared {
         }
     }
 
+    /// Downloads queued attachments a few at a time, the newest queued
+    /// first and going on as each finishes, so a new message's photo
+    /// doesn't wait behind older ones; Signal-Desktop's
+    /// AttachmentDownloadManager.
     async fn download_attachments(self: Arc<Self>) {
         const PARALLEL: usize = 3;
+        // A session that ended stopped what it was downloading.
+        if let Err(error) = self.store.requeue_downloads() {
+            log::error!("database error: {error}");
+        }
+        let mut running = futures::stream::FuturesUnordered::new();
         loop {
-            self.wanted.attachments.notified().await;
-            loop {
-                let queued = match self.store.attachments_to_download() {
-                    Ok(queued) => queued,
+            while running.len() < PARALLEL && !self.quitting() {
+                match self.store.claim_next_download() {
+                    Ok(Some(id)) => running.push(self.download_attachment(id)),
+                    Ok(None) => break,
                     Err(error) => {
                         log::error!("database error: {error}");
                         break;
                     }
-                };
-                if queued.is_empty() {
-                    break;
                 }
-                futures::stream::iter(queued)
-                    .for_each_concurrent(PARALLEL, |id| self.download_attachment(id))
-                    .await;
+            }
+            if running.is_empty() {
+                self.wanted.attachments.notified().await;
+                continue;
+            }
+            // Something newly queued may go before what's waiting.
+            tokio::select! {
+                _ = running.next() => {}
+                () = self.wanted.attachments.notified() => {}
             }
         }
     }
 
+    fn quitting(&self) -> bool {
+        self.quitting.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Downloads an attachment marked downloading.
     async fn download_attachment(&self, id: i64) {
         let download = match self.store.attachment_download(id) {
             Ok(Some(download)) => download,
@@ -4993,10 +5012,6 @@ impl Shared {
                 return;
             }
         };
-        if let Err(error) = self.store.set_attachment_state(id, AttachmentState::Downloading) {
-            log::error!("database error: {error}");
-            return;
-        }
         self.push_message(download.message_id);
         let result = match proto::AttachmentPointer::decode(download.pointer.as_slice()) {
             Ok(pointer) => attachments::download(&pointer, download.plaintext_hash.as_deref())
@@ -5025,9 +5040,18 @@ impl Shared {
             Ok(())
         });
         if let Err(error) = stored {
-            log::warn!("failed to download an attachment: {error}");
-            if let Err(error) = self.store.set_attachment_state(id, AttachmentState::Failed) {
+            // Shutting down cuts downloads off; they go on next time.
+            let failed = if self.quitting() {
+                self.store.requeue_download(id)
+            } else {
+                log::warn!("failed to download an attachment: {error}");
+                self.store.set_attachment_state(id, AttachmentState::Failed)
+            };
+            if let Err(error) = failed {
                 log::error!("database error: {error}");
+            }
+            if self.quitting() {
+                return;
             }
         }
         self.push_message(download.message_id);
@@ -5153,6 +5177,14 @@ impl Core {
             messages::now_millis().saturating_sub(view_once::MAX_AGE),
         )?;
         store.prune_send_log(messages::now_millis().saturating_sub(send_log::MAX_AGE))?;
+        // What waits to download but can't be on Signal's servers anymore,
+        // like most of a transferred history's media, waits for the user.
+        let stale = store.unqueue_stale_downloads(
+            messages::now_millis().saturating_sub(attachments::TRANSIT_MAX_AGE),
+        )?;
+        if stale > 0 {
+            log::info!("{stale} attachments too old to download wait to be asked for");
+        }
         let account = Account::load(&store)?;
         // Files kept before Shingo encrypted them; they read as they are
         // until then.
@@ -5183,6 +5215,7 @@ impl Core {
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
             endorsements_fetched: Mutex::default(),
+            quitting: Default::default(),
             export: Mutex::new(None),
             transfer: Mutex::new(None),
             wanted: Arc::default(),
@@ -6003,6 +6036,9 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        self.shared
+            .quitting
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.cancel_linking();
         if let Some((task, stop)) = self.shared.transfer.lock().expect("not poisoned").take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);

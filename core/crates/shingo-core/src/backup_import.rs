@@ -15,6 +15,7 @@ use rusqlite::params;
 
 use crate::groups::{GroupChange, GroupUpdate};
 use crate::link_previews::{self, NewLinkPreview};
+use crate::attachments;
 use crate::long_text;
 use crate::messages::{
     self, AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment,
@@ -512,7 +513,12 @@ impl<'a> Importer<'a> {
         if !pins.is_empty() {
             self.store.apply_phone_pins(&pins)?;
         }
-        log::info!("imported {:?}", self.counts);
+        // Older attachments are gone from Signal's servers: they're
+        // downloaded only when asked for, which tells so.
+        let stale = self
+            .store
+            .unqueue_stale_downloads(self.now.saturating_sub(attachments::TRANSIT_MAX_AGE))?;
+        log::info!("imported {:?}, {stale} attachments too old to download", self.counts);
         Ok((std::mem::take(&mut self.counts), self.profile.take()))
     }
 

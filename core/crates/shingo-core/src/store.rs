@@ -407,6 +407,9 @@ const MIGRATIONS: &[&str] = &[
         recipient TEXT NOT NULL,
         PRIMARY KEY (log_id, recipient)
     );",
+    // 37: when an attachment was queued for download; the newest go first.
+    "ALTER TABLE attachments ADD COLUMN queued_at INTEGER;
+    CREATE INDEX attachments_queued ON attachments (state, queued_at);",
 ];
 
 const AVATARS_DIR: &str = "avatars";

@@ -630,12 +630,13 @@ pub(crate) fn insert_attachment_row(
     position: i64,
     attachment: &NewAttachment,
 ) -> Result<()> {
+    let queued_at = (attachment.state == AttachmentState::Queued).then(|| now_millis() as i64);
     connection.execute(
         "INSERT INTO attachments
             (message_id, position, kind, content_type, file_name, size,
              width, height, blur_hash, pointer, plaintext_hash, file, state,
-             waveform, duration)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             waveform, duration, queued_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             message_id,
             position,
@@ -652,6 +653,7 @@ pub(crate) fn insert_attachment_row(
             attachment.state.column(),
             attachment.waveform,
             attachment.duration,
+            queued_at,
         ],
     )?;
     Ok(())
@@ -1921,12 +1923,78 @@ impl Store {
     }
 
     /// Attachments waiting in the download queue.
+    /// Every attachment waiting to download, oldest first.
+    #[cfg(test)]
     pub fn attachments_to_download(&self) -> Result<Vec<i64>> {
         let connection = self.connection();
         let mut statement =
             connection.prepare("SELECT id FROM attachments WHERE state = ?1 ORDER BY id")?;
         let rows = statement.query_map([AttachmentState::Queued.column()], |row| row.get(0))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Takes the next attachment to download and marks it downloading:
+    /// the one queued last, like Signal-Desktop's
+    /// `getNextAttachmentDownloadJobs` takes the newest, so new messages
+    /// and what the user asked for don't wait behind older ones.
+    pub fn claim_next_download(&self) -> Result<Option<i64>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "UPDATE attachments SET state = ?2 WHERE id = (
+                    SELECT id FROM attachments
+                    WHERE state = ?1 AND pointer IS NOT NULL
+                    ORDER BY queued_at DESC, id DESC LIMIT 1)
+                 RETURNING id",
+                params![
+                    AttachmentState::Queued.column(),
+                    AttachmentState::Downloading.column(),
+                ],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Downloads that were going when they stopped, as when the session
+    /// ended, wait for their turn again.
+    pub fn requeue_downloads(&self) -> Result<()> {
+        self.connection().execute(
+            "UPDATE attachments SET state = ?2 WHERE state = ?1",
+            params![
+                AttachmentState::Downloading.column(),
+                AttachmentState::Queued.column(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A download that was stopped goes back in the queue where it was.
+    pub fn requeue_download(&self, id: i64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE attachments SET state = ?2 WHERE id = ?1 AND state = ?3",
+            params![
+                id,
+                AttachmentState::Queued.column(),
+                AttachmentState::Downloading.column(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Attachments of messages sent before `before` can't be on Signal's
+    /// servers anymore, so they wait for the user instead of downloading;
+    /// Signal-Desktop leaves such ones out of its queue (`addJob`).
+    pub fn unqueue_stale_downloads(&self, before: u64) -> Result<usize> {
+        Ok(self.connection().execute(
+            "UPDATE attachments SET state = ?2
+             WHERE state = ?1 AND message_id IN (
+                SELECT id FROM messages WHERE sent_at < ?3)",
+            params![
+                AttachmentState::Queued.column(),
+                AttachmentState::Pending.column(),
+                before as i64,
+            ],
+        )?)
     }
 
     pub fn attachment_download(&self, id: i64) -> Result<Option<AttachmentDownload>> {
@@ -1952,14 +2020,16 @@ impl Store {
     /// Queues a download the user asked for; returns the message to update.
     pub fn queue_download(&self, id: i64) -> Result<Option<i64>> {
         let connection = self.connection();
+        // Queued now, it goes before what was waiting.
         let changed = connection.execute(
-            "UPDATE attachments SET state = ?2
+            "UPDATE attachments SET state = ?2, queued_at = ?5
              WHERE id = ?1 AND pointer IS NOT NULL AND state IN (?3, ?4)",
             params![
                 id,
                 AttachmentState::Queued.column(),
                 AttachmentState::Pending.column(),
                 AttachmentState::Failed.column(),
+                now_millis() as i64,
             ],
         )?;
         if changed == 0 {
@@ -2847,6 +2917,76 @@ mod tests {
 
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
+    }
+
+    #[test]
+    fn downloads_go_newest_first() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("group", ConversationKind::Group).unwrap();
+        let photo = |state| NewAttachment {
+            kind: AttachmentKind::Image,
+            content_type: "image/jpeg".into(),
+            file_name: None,
+            size: 1000,
+            width: 640,
+            height: 480,
+            blur_hash: None,
+            pointer: Some(vec![1]),
+            plaintext_hash: None,
+            file: None,
+            state,
+            waveform: None,
+            duration: None,
+        };
+        let now = now_millis();
+        let insert = |sent_at: u64, state| {
+            let attachments = [photo(state)];
+            let mut message = message("group", sent_at, "");
+            message.attachments = &attachments;
+            store.insert_message(&message).unwrap().unwrap().attachments[0].id
+        };
+        // A transferred history's photos, queued a while ago: an old one
+        // and a recent one.
+        let ancient = insert(now - 90 * 24 * 60 * 60 * 1000, AttachmentState::Queued);
+        let recent = insert(now - 24 * 60 * 60 * 1000, AttachmentState::Queued);
+        store
+            .connection()
+            .execute("UPDATE attachments SET queued_at = 1", [])
+            .unwrap();
+        // One the user hasn't asked for, and a new message's photo.
+        let waiting = insert(now - 2 * 24 * 60 * 60 * 1000, AttachmentState::Pending);
+        let new = insert(now, AttachmentState::Queued);
+        store
+            .connection()
+            .execute("UPDATE attachments SET queued_at = 2 WHERE id = ?1", [new])
+            .unwrap();
+
+        // The new photo goes before the history.
+        assert_eq!(store.claim_next_download().unwrap(), Some(new));
+        // So does one the user clicked.
+        store.queue_download(waiting).unwrap();
+        assert_eq!(store.claim_next_download().unwrap(), Some(waiting));
+        // Downloads a session left behind wait again, in their place.
+        store.requeue_downloads().unwrap();
+        assert_eq!(store.claim_next_download().unwrap(), Some(waiting));
+
+        // The old one can't be on Signal's servers anymore.
+        let stale = store
+            .unqueue_stale_downloads(now - crate::attachments::TRANSIT_MAX_AGE)
+            .unwrap();
+        assert_eq!(stale, 1);
+        let state = |id: i64| {
+            store
+                .connection()
+                .query_row("SELECT state FROM attachments WHERE id = ?1", [id], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(state(ancient), AttachmentState::Pending.column());
+        assert_eq!(store.claim_next_download().unwrap(), Some(new));
+        assert_eq!(store.claim_next_download().unwrap(), Some(recent));
+        assert_eq!(store.claim_next_download().unwrap(), None);
     }
 
     #[test]

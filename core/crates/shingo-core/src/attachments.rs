@@ -17,6 +17,9 @@ use crate::proto;
 
 /// Signal's limit for attachments, before padding and encryption.
 pub const MAX_SIZE: usize = 100 * 1024 * 1024;
+/// How long an attachment may still be on Signal's servers: twice the
+/// message queue time, Signal-Desktop's generous bound in `addJob`.
+pub const TRANSIT_MAX_AGE: u64 = 2 * 30 * 24 * 60 * 60 * 1000;
 const IV_LEN: usize = 16;
 const MAC_LEN: usize = 32;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);

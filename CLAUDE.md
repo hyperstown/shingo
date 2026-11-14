@@ -166,6 +166,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   yet (payments, donations...) is stored as a message whose body says
   what came, flagged `unsupported` (`unsupported.rs`), so nothing
   arrives without a trace.
+- Attachments download three at a time, the one queued last first
+  (`Store::claim_next_download`, Signal-Desktop's
+  AttachmentDownloadManager), so a new message's photo or one the user
+  clicked never waits behind a transferred history's backlog. Ones
+  older than `attachments::TRANSIT_MAX_AGE` can't be on Signal's
+  servers and aren't queued (taken out at startup and after a transfer).
 - Avatars and attachments are files under the data directory
   (`avatars/`, `attachments/`), referenced from the database by relative
   path and encrypted under a key derived from the database key
