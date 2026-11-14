@@ -1805,6 +1805,44 @@ impl Outgoing {
         .expect("sealing does not panic")
     }
 
+    /// The unauthenticated connection, for sealed requests like profiles.
+    pub async fn unauthenticated_chat(&self) -> Option<Arc<UnauthenticatedChatConnection>> {
+        self.unauthenticated().await.ok()
+    }
+
+    /// Makes a new unauthenticated connection next time, as this one
+    /// broke.
+    pub async fn reset_unauthenticated(&self) {
+        self.unauthenticated.lock().await.take();
+    }
+
+    /// Keeps the identity key someone's profile has, like Signal-Desktop's
+    /// `updateIdentityKey` (`ts/services/profiles.preload.ts`): a new key
+    /// replaces theirs, with the usual notice, and the session with their
+    /// first device is archived.
+    pub async fn update_identity(&self, aci: Aci, identity: IdentityKey) -> Result<()> {
+        let mut protocol = self.protocol.clone();
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(async {
+                use libsignal_protocol::{IdentityChange, IdentityKeyStore as _};
+                let address =
+                    ProtocolAddress::new(aci.service_id_string(), DeviceId::try_from(1u32).expect("valid"));
+                let change = protocol.save_identity(&address, &identity).await?;
+                if change == IdentityChange::ReplacedExisting
+                    && let Some(mut session) = protocol.load_session(&address).await?
+                {
+                    session.archive_current_state()?;
+                    protocol.store_session(&address, &session).await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+        .expect("saving an identity does not panic")
+    }
+
     /// The connection sealed messages go over.
     async fn unauthenticated(
         &self,

@@ -414,6 +414,11 @@ const MIGRATIONS: &[&str] = &[
     // again.
     "ALTER TABLE attachments ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE attachments ADD COLUMN retry_after INTEGER;",
+    // 39: the last profile key someone's profile decrypted with,
+    // Signal-Desktop's `lastProfile`. Every profile is fetched again,
+    // as failed fetches cleared names that should have stayed.
+    "ALTER TABLE conversations ADD COLUMN last_profile_key BLOB;
+    UPDATE conversations SET profile_fetched_key = NULL;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

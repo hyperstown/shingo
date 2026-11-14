@@ -1187,27 +1187,154 @@ impl Shared {
 
     /// Downloads a profile avatar if its CDN path changed. Returns whether
     /// the stored avatar changed.
-    async fn update_profile_avatar(&self, id: &str, remote: Option<&str>, profile_key: &[u8]) -> bool {
+    /// Downloads a profile avatar if its CDN path changed. Returns whether
+    /// the stored avatar changed, or `None` when it didn't decrypt.
+    async fn update_profile_avatar(
+        &self,
+        id: &str,
+        remote: Option<&str>,
+        profile_key: &[u8],
+    ) -> Option<bool> {
         let cached = self.store.avatar_remote(id).ok().flatten();
         let result = match (remote, cached.as_deref()) {
-            (Some(remote), Some(cached)) if remote == cached => return false,
+            (Some(remote), Some(cached)) if remote == cached => return Some(false),
             (Some(remote), _) => match profiles::download_avatar(remote, profile_key).await {
                 Ok(image) => self.store.set_avatar(id, Some((remote, &image))),
+                Err(profiles::ProfileError::AvatarDecryption) => {
+                    log::warn!("a profile avatar didn't decrypt");
+                    return None;
+                }
                 Err(error) => {
                     log::warn!("failed to download an avatar: {error}");
-                    return false;
+                    return Some(false);
                 }
             },
             (None, Some(_)) => self.store.set_avatar(id, None),
-            (None, None) => return false,
+            (None, None) => return Some(false),
         };
         match result {
-            Ok(()) => true,
+            Ok(()) => Some(true),
             Err(error) => {
                 log::error!("failed to store an avatar: {error}");
-                false
+                Some(false)
             }
         }
+    }
+
+    /// Fetches someone's profile like Signal-Desktop's `doGetProfile`
+    /// (`ts/services/profiles.preload.ts`): sealed with the access key
+    /// their profile key gives; when that's refused, sealed messages to
+    /// them stop and the last key their profile decrypted with asks
+    /// signed in, or no key. What can't be read leaves what we had: a
+    /// profile that isn't found, or a name that doesn't decrypt, never
+    /// clears their name.
+    async fn fetch_profile(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        id: &str,
+        aci: Aci,
+        key: &[u8],
+        last_key: Option<&[u8]>,
+    ) -> Result<(), profiles::ProfileError> {
+        use crate::sealed_sender::SealedSender;
+        use profiles::{ProfileAnswer, ProfileFetch};
+        let offline = || profiles::ProfileError::Server("offline".into());
+        let outgoing = self.outgoing.lock().expect("not poisoned").clone().ok_or_else(offline)?;
+        let unauthenticated = outgoing.unauthenticated_chat().await.ok_or_else(offline)?;
+        let sealed = profiles::request(
+            &*unauthenticated,
+            ProfileFetch {
+                aci,
+                profile_key: Some(key),
+                sealed: true,
+            },
+        )
+        .await;
+        let sealed = match sealed {
+            Ok(answer) => answer,
+            Err(error) => {
+                outgoing.reset_unauthenticated().await;
+                return Err(error);
+            }
+        };
+        let (answer, request_key) = match sealed {
+            ProfileAnswer::Refused => {
+                log::warn!("a profile's access key was refused");
+                self.store.set_sealed_sender(id, SealedSender::Disabled)?;
+                let answer = profiles::request(
+                    chat,
+                    ProfileFetch {
+                        aci,
+                        profile_key: last_key,
+                        sealed: false,
+                    },
+                )
+                .await?;
+                (answer, last_key)
+            }
+            answer => (answer, Some(key)),
+        };
+        let now = now_millis();
+        let profile = match answer {
+            ProfileAnswer::Found(profile) => profile,
+            ProfileAnswer::NotFound | ProfileAnswer::Refused => {
+                self.store.mark_profile_fetched(id, key, now, None)?;
+                return Ok(());
+            }
+        };
+        if let Some(identity) = profile
+            .identity_key
+            .as_deref()
+            .and_then(crate::encoding::decode_base64)
+            .and_then(|bytes| libsignal_protocol::IdentityKey::decode(&bytes).ok())
+            && let Err(error) = outgoing.update_identity(aci, identity).await
+        {
+            log::error!("failed to keep an identity key: {error}");
+        }
+        let verifier = profile
+            .unidentified_access
+            .as_deref()
+            .and_then(crate::encoding::decode_base64);
+        self.store.set_sealed_sender(
+            id,
+            SealedSender::from_profile(
+                verifier.as_deref(),
+                profile.unrestricted_unidentified_access,
+                key,
+            ),
+        )?;
+        // Read with their newest key, like `updatedDecryptionKey`.
+        let about = |field: Option<&str>| field.and_then(|field| profiles::decrypt_text(field, key));
+        self.store.set_profile_about(
+            id,
+            about(profile.about.as_deref()).as_deref(),
+            about(profile.about_emoji.as_deref()).as_deref(),
+        )?;
+        let mut decrypted = true;
+        if let (Some(name), Some(request_key)) = (profile.name.as_deref(), request_key) {
+            match profiles::decrypt_name(name, request_key) {
+                Some(name) if !name.trim().is_empty() => self.store.set_profile_name(id, &name)?,
+                _ => {
+                    log::warn!("a profile name didn't decrypt");
+                    decrypted = false;
+                }
+            }
+        }
+        if let Some(request_key) = request_key
+            && self
+                .update_profile_avatar(id, profile.avatar.as_deref(), request_key)
+                .await
+                .is_none()
+        {
+            decrypted = false;
+        }
+        self.store.mark_profile_fetched(
+            id,
+            key,
+            now,
+            request_key.filter(|_| decrypted),
+        )?;
+        Ok(())
     }
 
     async fn refresh_self_profile(&self, account: &Account) -> bool {
@@ -1490,30 +1617,21 @@ impl Shared {
                     continue;
                 }
             };
-            for (id, key) in pending {
+            for (id, key, last_key) in pending {
                 let Some(chat) = self.chat.read().await.clone() else {
                     break;
                 };
                 let Some(aci) = libsignal_core::Aci::parse_from_service_id_string(&id) else {
                     continue;
                 };
-                let profile = match profiles::fetch(&chat, aci, &key).await {
-                    Ok(profile) => profile,
+                match self.fetch_profile(&chat, &id, aci, &key, last_key.as_deref()).await {
+                    Ok(()) => {}
                     Err(profiles::ProfileError::Server(error)) => {
                         // Likely rate limited; try the rest next time.
                         log::warn!("profile fetch failed: {error}");
                         break;
                     }
-                    Err(error) => {
-                        log::info!("no profile: {error}");
-                        profiles::Profile::default()
-                    }
-                };
-                self.update_profile_avatar(&id, profile.avatar.as_deref(), &key)
-                    .await;
-                let saved = self.store.set_profile(&id, &profile, &key, now_millis());
-                if let Err(error) = saved {
-                    log::error!("database error: {error}");
+                    Err(error) => log::info!("no profile: {error}"),
                 }
                 self.push_conversation(&id);
             }

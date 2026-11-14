@@ -171,6 +171,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   yet (payments, donations...) is stored as a message whose body says
   what came, flagged `unsupported` (`unsupported.rs`), so nothing
   arrives without a trace.
+- Others' profiles are fetched like Signal-Desktop's `doGetProfile`
+  (`Shared::fetch_profile`): sealed with their access key, versioned;
+  refused, sealed sender to them stops and the last key their profile
+  decrypted with (`last_profile_key`) or none asks signed in. A profile
+  that isn't found or a name that doesn't decrypt never clears the name
+  we had; the identity key a profile carries is kept.
 - Attachments download like Signal-Desktop's AttachmentDownloadManager:
   six at a time, the one queued last first (`Store::claim_next_download`),
   so a new message's photo or one the user clicked never waits behind a

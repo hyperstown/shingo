@@ -35,7 +35,8 @@ None left; what turns up in daily use goes here.
 Everything that talks to Signal's servers or keeps data is checked
 against Signal-Desktop's code and brought in line: endpoints, headers,
 timeouts, retries, queues, what is kept and when it goes. Done so far:
-the HTTPS layer and attachment downloads. Still to check:
+the HTTPS layer, attachment downloads and how profiles are fetched.
+Still to check:
 
 - How Shingo names itself: Desktop sends `User-Agent:
   Signal-Desktop/<version> Linux <release>` and `X-Signal-Agent: OWD`
@@ -49,7 +50,9 @@ the HTTPS layer and attachment downloads. Still to check:
   sends a retry request), acknowledging envelopes, the queue at
   startup.
 - Keys: when pre-keys are refilled and signed and Kyber keys rotated.
-- Profiles: when they're fetched, credentials, avatars.
+- Profiles: fetched like Desktop now; still to check is when (Desktop
+  refreshes them routinely and for a group's members when it opens), and
+  people without a profile key, whom Desktop fetches unversioned.
 - Groups: fetching changes (logs) or whole groups, credentials.
 - Storage service: when it's read, manifests.
 - Linking and the device: capabilities, device name, contacts sync,

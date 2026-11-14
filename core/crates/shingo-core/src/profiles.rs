@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use http::{HeaderMap, HeaderValue, Method};
-use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
+use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection};
 use libsignal_core::Aci;
 use libsignal_net::chat::Request;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,9 @@ use signal_crypto::{Aes256GcmDecryption, Aes256GcmEncryption};
 use crate::sealed_sender::SealedSender;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// What Signal-Desktop sends as `Accept-Language` (`getLocaleHeaders`):
+/// its interface language, which is English here.
+const LOCALE: &str = "en";
 const MAX_AVATAR_SIZE: usize = 10 * 1024 * 1024;
 const NONCE_LEN: usize = Aes256GcmDecryption::NONCE_SIZE;
 const TAG_LEN: usize = Aes256GcmDecryption::TAG_SIZE;
@@ -43,6 +46,8 @@ pub enum ProfileError {
     AvatarDecryption,
     #[error("too long")]
     TooLong,
+    #[error(transparent)]
+    Store(#[from] crate::store::StoreError),
 }
 
 /// Decrypts a profile field: a 12 byte nonce, then AES-256-GCM ciphertext.
@@ -117,21 +122,92 @@ pub fn decrypt_text(encrypted: &str, profile_key: &[u8]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// A profile as the server has it, its fields still encrypted.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProfileResponse {
-    name: Option<String>,
-    avatar: Option<String>,
-    about: Option<String>,
-    about_emoji: Option<String>,
+pub struct ProfileResponse {
+    pub name: Option<String>,
+    pub avatar: Option<String>,
+    pub about: Option<String>,
+    pub about_emoji: Option<String>,
     payment_address: Option<String>,
     phone_number_sharing: Option<String>,
     #[serde(default)]
     badges: Vec<BadgeResponse>,
     /// Proves which access key sealed messages to them take.
-    unidentified_access: Option<String>,
+    pub unidentified_access: Option<String>,
     #[serde(default)]
-    unrestricted_unidentified_access: bool,
+    pub unrestricted_unidentified_access: bool,
+    /// Their identity key, which sessions with them must use.
+    pub identity_key: Option<String>,
+}
+
+/// A profile request as Signal-Desktop's `buildProfileFetchOptions` makes
+/// one.
+pub struct ProfileFetch<'a> {
+    pub aci: Aci,
+    /// The versioned profile this key reads; the plain one without.
+    pub profile_key: Option<&'a [u8]>,
+    /// Over the unauthenticated connection with the access key
+    /// `profile_key` gives, so the server doesn't learn who asks.
+    pub sealed: bool,
+}
+
+/// The server's answer to a profile request.
+pub enum ProfileAnswer {
+    Found(ProfileResponse),
+    NotFound,
+    /// The access key, or our account, may not see it: 401 or 403.
+    Refused,
+}
+
+/// Asks for a profile like Signal-Desktop's `getProfile` and
+/// `getProfileUnauth` (`ts/textsecure/WebAPI.preload.ts`).
+pub async fn request<C: BridgeChatConnection + Sync>(
+    chat: &C,
+    request: ProfileFetch<'_>,
+) -> Result<ProfileAnswer, ProfileError> {
+    let mut path = format!("/v1/profile/{}", request.aci.service_id_string());
+    let mut headers = HeaderMap::from_iter([(
+        http::header::ACCEPT_LANGUAGE,
+        HeaderValue::from_static(LOCALE),
+    )]);
+    if let Some(profile_key) = request.profile_key {
+        let bytes: [u8; 32] = profile_key.try_into().map_err(|_| ProfileError::BadKey)?;
+        let key = zkgroup::profiles::ProfileKey::create(bytes);
+        path.push('/');
+        path.push_str(key.get_profile_key_version(request.aci).as_ref());
+        if request.sealed {
+            let access_key = BASE64.encode(key.derive_access_key());
+            headers.insert(
+                "unidentified-access-key",
+                HeaderValue::try_from(access_key).expect("base64 is a valid header"),
+            );
+        }
+    }
+    let message = Request {
+        method: Method::GET,
+        path: path.parse().expect("valid path"),
+        headers,
+        body: None,
+    };
+    let response = chat
+        .send(message, REQUEST_TIMEOUT)
+        .await
+        .map_err(|error| ProfileError::Server(error.to_string()))?;
+    match response.status {
+        http::StatusCode::NOT_FOUND => return Ok(ProfileAnswer::NotFound),
+        http::StatusCode::UNAUTHORIZED | http::StatusCode::FORBIDDEN => {
+            return Ok(ProfileAnswer::Refused);
+        }
+        status if !status.is_success() => {
+            return Err(ProfileError::Server(status.to_string()));
+        }
+        _ => {}
+    }
+    serde_json::from_slice(response.body.as_deref().unwrap_or_default())
+        .map(ProfileAnswer::Found)
+        .map_err(|error| ProfileError::Server(error.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -159,33 +235,27 @@ pub struct Profile {
     pub sealed_sender: Option<SealedSender>,
 }
 
+/// Our own profile, versioned on the authenticated connection as
+/// Signal-Desktop fetches it for itself.
 pub async fn fetch(
     chat: &AuthenticatedChatConnection,
     aci: Aci,
     profile_key: &[u8],
 ) -> Result<Profile, ProfileError> {
-    let key_bytes: [u8; 32] = profile_key.try_into().map_err(|_| ProfileError::BadKey)?;
-    let version = zkgroup::profiles::ProfileKey::create(key_bytes).get_profile_key_version(aci);
-    let path = format!("/v1/profile/{}/{}", aci.service_id_string(), version.as_ref());
-    let request = Request {
-        method: Method::GET,
-        path: path.parse().expect("valid path"),
-        headers: HeaderMap::new(),
-        body: None,
+    let answer = request(
+        chat,
+        ProfileFetch {
+            aci,
+            profile_key: Some(profile_key),
+            sealed: false,
+        },
+    )
+    .await?;
+    let profile = match answer {
+        ProfileAnswer::Found(profile) => profile,
+        ProfileAnswer::NotFound => return Err(ProfileError::NotFound),
+        ProfileAnswer::Refused => return Err(ProfileError::Server("refused".into())),
     };
-    let response = chat
-        .send(request, REQUEST_TIMEOUT)
-        .await
-        .map_err(|error| ProfileError::Server(error.to_string()))?;
-    if response.status == http::StatusCode::NOT_FOUND {
-        return Err(ProfileError::NotFound);
-    }
-    if !response.status.is_success() {
-        return Err(ProfileError::Server(response.status.to_string()));
-    }
-    let profile: ProfileResponse =
-        serde_json::from_slice(response.body.as_deref().unwrap_or_default())
-            .map_err(|error| ProfileError::Server(error.to_string()))?;
     let parts = profile
         .name
         .as_deref()

@@ -1067,10 +1067,15 @@ impl Store {
     /// fetched with the current profile key or not since `stale_before`.
     /// Other contacts are left alone to stay clear of the server's rate
     /// limits.
-    pub fn profiles_to_fetch(&self, stale_before: u64) -> Result<Vec<(String, Vec<u8>)>> {
+    /// Whose profiles to fetch: their id, profile key and the last key
+    /// their profile decrypted with.
+    pub fn profiles_to_fetch(
+        &self,
+        stale_before: u64,
+    ) -> Result<Vec<(String, Vec<u8>, Option<Vec<u8>>)>> {
         let connection = self.connection();
         let mut statement = connection.prepare(
-            "SELECT c.id, c.profile_key FROM conversations c
+            "SELECT c.id, c.profile_key, c.last_profile_key FROM conversations c
              WHERE c.kind = 0 AND c.profile_key IS NOT NULL
                 AND (c.profile_fetched_key IS NULL
                     OR c.profile_fetched_key != c.profile_key
@@ -1080,9 +1085,52 @@ impl Store {
                     OR EXISTS (SELECT 1 FROM messages m WHERE m.author = c.id))",
         )?;
         let rows = statement.query_map([stale_before as i64], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A profile name read from their profile; one that couldn't be read
+    /// leaves the name we had, like Signal-Desktop's `doGetProfile`.
+    pub fn set_profile_name(&self, id: &str, name: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET profile_name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
+    /// Their About and its emoji; none when their profile has none.
+    pub fn set_profile_about(
+        &self,
+        id: &str,
+        about: Option<&str>,
+        about_emoji: Option<&str>,
+    ) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET about = ?2, about_emoji = ?3 WHERE id = ?1",
+            params![id, about, about_emoji],
+        )?;
+        Ok(())
+    }
+
+    /// Notes when we last asked for their profile and with which key, and
+    /// the key it decrypted with, if it did.
+    pub fn mark_profile_fetched(
+        &self,
+        id: &str,
+        fetched_with: &[u8],
+        fetched_at: u64,
+        decrypted_with: Option<&[u8]>,
+    ) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations
+             SET profile_fetched_key = ?2, profile_fetched_at = ?3,
+                last_profile_key = COALESCE(?4, last_profile_key)
+             WHERE id = ?1",
+            params![id, fetched_with, fetched_at as i64, decrypted_with],
+        )?;
+        Ok(())
     }
 
     pub fn set_profile(
@@ -2988,6 +3036,40 @@ mod tests {
 
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.preview_media.as_deref(), Some("Photo"));
+    }
+
+    #[test]
+    fn profile_fetches_keep_what_they_cant_read() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        store.set_conversation_profile_key("them", &[1; 32]).unwrap();
+        // The name the phone's contacts had for their profile.
+        store.set_profile_name_if_unknown("them", "Dana Scully").unwrap();
+        let title = || store.conversation("them").unwrap().unwrap().title;
+        let last_key = || {
+            store
+                .connection()
+                .query_row(
+                    "SELECT last_profile_key FROM conversations WHERE id = 'them'",
+                    [],
+                    |row| row.get::<_, Option<Vec<u8>>>(0),
+                )
+                .unwrap()
+        };
+        // A profile that isn't there, or doesn't decrypt, leaves the name.
+        store.mark_profile_fetched("them", &[1; 32], 100, None).unwrap();
+        assert_eq!(title(), "Dana Scully");
+        assert_eq!(last_key(), None);
+        // One that does decrypt sets it and is remembered.
+        store.set_profile_name("them", "Dana K. Scully").unwrap();
+        store.mark_profile_fetched("them", &[1; 32], 200, Some(&[1; 32])).unwrap();
+        assert_eq!(title(), "Dana K. Scully");
+        assert_eq!(last_key(), Some(vec![1; 32]));
+        // A later one that doesn't keeps the key that did.
+        store.set_conversation_profile_key("them", &[2; 32]).unwrap();
+        store.mark_profile_fetched("them", &[2; 32], 300, None).unwrap();
+        assert_eq!(last_key(), Some(vec![1; 32]));
+        assert_eq!(title(), "Dana K. Scully");
     }
 
     #[test]

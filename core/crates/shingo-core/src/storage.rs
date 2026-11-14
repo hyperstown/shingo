@@ -37,9 +37,10 @@ const OLD_VERSION_ITEM: &str = "storage_version";
 /// 6: our username and who sees our phone number. 7: preferred reactions.
 /// 8: pinned chats and chats marked unread. 9: nicknames and notes.
 /// 10: call links. 11: groups accepted or blocked on the phone, and
-/// the typing indicator setting.
+/// the typing indicator setting. 12: profile names again, which failed
+/// profile fetches cleared.
 const RECORDS_ITEM: &str = "storage_records_version";
-const RECORDS_VERSION: u32 = 11;
+const RECORDS_VERSION: u32 = 12;
 /// The chats the phone last said are pinned, as conversation ids.
 const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
