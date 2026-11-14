@@ -50,7 +50,12 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   `<data dir>/shingo-nightly/settings.ini`.
 - Reference sources for reading only live in `ref/` (gitignored):
   Signal-Desktop, libsignal, tdesktop. Signal-Desktop is the reference for
-  protocol behavior; mirror it and name the file you followed.
+  everything that talks to Signal's servers or keeps data (requests,
+  endpoints, headers, timeouts, retries, queues, storage): read its code
+  first, mirror it and name the file you followed. Only the UI is ours.
+- Never debug with the user's real account: not its data folder, its
+  database or its log lines in the journal. Reproduce with seeded data, or
+  find where Shingo differs from Signal-Desktop.
 
 ## Things that bite
 
