@@ -30,6 +30,35 @@ people, in stages:
 
 None left; what turns up in daily use goes here.
 
+## Signal-Desktop parity
+
+Everything that talks to Signal's servers or keeps data is checked
+against Signal-Desktop's code and brought in line: endpoints, headers,
+timeouts, retries, queues, what is kept and when it goes. Done so far:
+the HTTPS layer and attachment downloads. Still to check:
+
+- How Shingo names itself: Desktop sends `User-Agent:
+  Signal-Desktop/<version> Linux <release>` and `X-Signal-Agent: OWD`
+  (the official desktop app); Shingo sends `Shingo/<version> Linux`.
+  Copying Desktop's would pass Shingo off as the official app, which is
+  a question for Signal's terms.
+- Attachment uploads: upload forms, CDN 2 and 3 (resumable), retries.
+- Sending: retries and backoff, rate limits and captcha challenges,
+  unregistered recipients, receipts and syncs.
+- Receiving: what we answer when a message doesn't decrypt (Desktop
+  sends a retry request), acknowledging envelopes, the queue at
+  startup.
+- Keys: when pre-keys are refilled and signed and Kyber keys rotated.
+- Profiles: when they're fetched, credentials, avatars.
+- Groups: fetching changes (logs) or whole groups, credentials.
+- Storage service: when it's read, manifests.
+- Linking and the device: capabilities, device name, contacts sync,
+  noticing we were unlinked.
+- Calls: relays, call messages, group calls, call links.
+- Link previews and stickers.
+- The transferred history's import.
+- What's kept locally and when it goes: disappearing messages, deletes.
+
 ## Not code
 
 - Keeping libsignal and RingRTC at Signal-Desktop's versions: Signal
