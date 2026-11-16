@@ -201,6 +201,29 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   viewport, so `Ui::SetStickyBottomScroll` doesn't work with it; the
   history widget keeps itself at the bottom.
 
+## Look
+
+Light and Dark are layered the same way: the chat background is the
+lowest layer (Light `#e6e6e6`, Dark `#121212`, in `ChatBackground()`),
+and what sits on it is `windowBg` (white, `#191919`). The chat list and
+the chat's header are flush with the window's edges, the header going
+from the list to the right edge over the info's column too; each casts
+the cards' shadow on the chat (`Window::Theme::CreateEdgeShadow`).
+What floats over the chat (the bars under the header, the info panel
+under it, the composer, voice bar, mentions, emoji panel) is a card:
+`historyComposeDockRadius` corners, a soft shadow (`historyComposeShadow`)
+and `Window::Theme::PaintCardOutline`, with its contents inset by
+`lineWidth` so the outline shows. Where the info covers the chat it
+takes the chat's place, flush header and all, left by a back arrow.
+Messages and solid notices have a 1px shadow under them
+(`msgInShadow`). Grouped sections sit on `boxDividerBg` (Light
+`#f0f0f0`, a step above the chat background). Never make a surface the same color as what it
+sits on. There's no title bar (`Window::CardTitle`, `window_title.h`):
+the window's buttons sit in the header row at their side, on the side
+the desktop puts them, and the headers leave room for them
+(`setTitleControlsSkip`). The window moves by widgets marked with
+`Window::MarkTitleArea`.
+
 ## C++ style
 
 Follow tdesktop conventions (`ref/tdesktop/AGENTS.md`): tabs, `auto`,
