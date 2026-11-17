@@ -388,6 +388,7 @@ void VoiceRecordBar::paintEvent(QPaintEvent *e) {
 		rect(),
 		st::historyComposeDockRadius,
 		st::historyComposeAreaBg);
+	Window::Theme::PaintCardOutline(p, rect(), st::historyComposeDockRadius);
 
 	const auto row = st::historySend.height;
 	const auto middle = height() - row / 2.;

@@ -3,6 +3,7 @@
 
 #include "base/object_ptr.h"
 #include "ui/rp_widget.h"
+#include "window/window_title.h"
 
 namespace Data {
 class Session;
@@ -41,6 +42,8 @@ public:
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	// The info was opened or closed by hand.
 	[[nodiscard]] rpl::producer<bool> infoShownChanges() const;
+	// The window's buttons, in the headers at the window's sides.
+	void setTitleControlsSpace(TitleControlsSpace space);
 
 private:
 	void toggleInfo();
@@ -49,8 +52,8 @@ private:
 
 	const not_null<History::Widget*> _history;
 	const not_null<Info::Panel*> _info;
-	const not_null<Ui::RpWidget*> _separator;
 	bool _infoShown = false;
+	TitleControlsSpace _titleControls;
 	rpl::event_stream<bool> _infoShownChanges;
 
 };

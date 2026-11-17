@@ -33,7 +33,9 @@ public:
 		const QString &conversationId);
 
 	void setVisibleTopBottom(int top, int bottom);
-	// Room under the newest message, for what floats over the list.
+	// Room over the oldest message and under the newest, for what floats
+	// over the list.
+	void setTopSkip(int skip);
 	void setBottomSkip(int skip);
 	// Our bubbles in the chat's theme, or the palette's without one.
 	void setBubbleColors(
@@ -346,6 +348,7 @@ private:
 	std::vector<Element> _elements;
 	bool _loading = false;
 	bool _loadedAll = false;
+	int _topSkip = 0;
 	int _bottomSkip = 0;
 	int _visibleTop = 0;
 	int _visibleBottom = 0;

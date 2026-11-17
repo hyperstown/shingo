@@ -5,11 +5,11 @@
 #include "data/data_text.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
+#include "ui/pill_button.h"
 #include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
-#include "window/window_theme.h"
 #include "styles/palette.h"
 #include "styles/style_history.h"
 #include "styles/style_layers.h"
@@ -151,11 +151,15 @@ void PinnedBar::resizeEvent(QResizeEvent *e) {
 
 void PinnedBar::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
-	Window::Theme::FillPanel(p, this, e->rect(), st::topBarBg);
+	// On a card of its own under the header's.
 	if (isOver()) {
-		p.fillRect(rect(), st::windowBgOver);
+		Ui::PaintPill(
+			p,
+			rect(),
+			st::historyPinnedHoverMargin,
+			st::historyPinnedHoverRadius,
+			st::windowBgOver);
 	}
-	p.fillRect(0, height() - st::lineWidth, width(), st::lineWidth, st::shadowFg);
 	if (_pins.empty()) {
 		return;
 	}

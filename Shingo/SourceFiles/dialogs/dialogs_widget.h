@@ -32,6 +32,8 @@ public:
 		not_null<Data::Session*> session,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
 
+	// The window's buttons in the header, before the menu button.
+	void setTitleControlsSkip(int skip);
 	void setActive(const QString &id);
 	void focusSearch();
 	void searchInChat(const QString &id);
@@ -77,6 +79,7 @@ private:
 	Ui::ScrollArea *_scroll = nullptr;
 	List *_list = nullptr;
 	bool _archive = false;
+	int _titleControlsSkip = 0;
 	rpl::variable<QString> _searchInChat;
 	rpl::event_stream<> _mainMenuRequests;
 	rpl::event_stream<QString> _openInWindowRequests;

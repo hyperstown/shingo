@@ -11,8 +11,11 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
+#include "window/window_theme.h"
+#include "window/window_title.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
+#include "styles/style_history.h"
 #include "styles/style_info.h"
 
 namespace Info {
@@ -39,18 +42,30 @@ Panel::Panel(
 , _session(session)
 , _showBox(std::move(showBox))
 , _topBar(Ui::CreateChild<Ui::RpWidget>(this))
+, _topBarShadow(Window::Theme::CreateEdgeShadow(
+	this,
+	Window::Theme::EdgeShadowSide::Bottom))
 , _back(Ui::CreateChild<Ui::IconButton>(_topBar.get(), st::infoTopBarBack))
 , _close(Ui::CreateChild<Ui::IconButton>(_topBar.get(), st::infoTopBarClose))
 , _title(Ui::CreateChild<Ui::FlatLabel>(
 	_topBar.get(),
 	QString(),
 	st::infoTopBarTitle))
-, _scroll(Ui::CreateChild<Ui::ScrollArea>(this)) {
+, _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
+, _shadow(st::historyComposeShadow) {
+	Window::MarkTitleArea(this, Window::TitleArea::Full);
+	Window::MarkTitleArea(_topBar, Window::TitleArea::Full);
+	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
+	// The panel's own background shows through, round where it is.
 	_topBar->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_topBar);
+		// Over the chat it's in the chat's header's place, like it.
+		if (_coversChat) {
+			Window::Theme::FillPanel(p, _topBar, clip, st::topBarBg);
+			return;
+		}
 		const auto media = !_stack.empty() && _stack.back().media;
-		p.fillRect(clip, media ? st::windowBg : st::boxDividerBg);
 		if (media) {
 			p.fillRect(
 				0,
@@ -63,7 +78,13 @@ Panel::Panel(
 
 	// Pages are replaced from their own click handlers, so not right away.
 	_back->setClickedCallback([=] {
-		InvokeQueued(this, [=] { back(); });
+		InvokeQueued(this, [=] {
+			if (_stack.size() > 1) {
+				back();
+			} else {
+				_closeRequests.fire({});
+			}
+		});
 	});
 	_close->setClickedCallback([=] {
 		_closeRequests.fire({});
@@ -130,7 +151,7 @@ void Panel::back() {
 
 void Panel::showPage() {
 	const auto &page = _stack.back();
-	_back->setVisible(_stack.size() > 1);
+	_back->setVisible(_stack.size() > 1 || _coversChat);
 	_title->setText(page.media
 		? MediaTitle(*page.media)
 		: page.commonGroups
@@ -206,31 +227,96 @@ void Panel::showPage() {
 	_scroll->scrollToY(0);
 }
 
+void Panel::setFloating(bool floating) {
+	if (_floating != floating) {
+		_floating = floating;
+		updateGeometry();
+		update();
+	}
+}
+
+void Panel::setCoversChat(bool covers) {
+	if (_coversChat != covers) {
+		_coversChat = covers;
+		_back->setVisible(_stack.size() > 1 || _coversChat);
+		updateGeometry();
+		_topBar->update();
+	}
+}
+
+void Panel::setTitleControlsSkip(int skip) {
+	if (_titleControlsSkip != skip) {
+		_titleControlsSkip = skip;
+		updateGeometry();
+	}
+}
+
+QMargins Panel::shadowExtend() const {
+	return _shadow.extend();
+}
+
+QRect Panel::card() const {
+	return _floating ? rect().marginsRemoved(_shadow.extend()) : rect();
+}
+
+QRect Panel::inner() const {
+	// Pages filling their width stay inside the card's outline.
+	const auto line = _floating ? st::lineWidth : 0;
+	return card().marginsRemoved({ line, line, line, line });
+}
+
 void Panel::updateGeometry() {
+	const auto card = inner();
+	const auto width = card.width();
 	const auto bar = st::infoTopBarHeight;
-	_topBar->setGeometry(0, 0, width(), bar);
-	_close->moveToRight(0, 0);
+	_topBar->setGeometry(card.x(), card.y(), width, bar);
+	_topBarShadow->setGeometry(
+		card.x(),
+		card.y() + bar,
+		width,
+		Window::Theme::EdgeShadowExtent(
+			Window::Theme::EdgeShadowSide::Bottom));
+	_topBarShadow->setVisible(_coversChat);
+	_topBarShadow->raise();
+	_close->setVisible(!_coversChat && !_titleControlsSkip);
+	_close->moveToRight(_titleControlsSkip, 0);
+	const auto right = _titleControlsSkip
+		+ (_close->isHidden() ? 0 : _close->width());
 	const auto titleLeft = _back->isHidden()
 		? st::infoTopBarTitleLeft
 		: _back->width();
 	_title->resizeToWidth(std::max(
 		std::min(
 			_title->textMaxWidth(),
-			width() - titleLeft - _close->width()),
+			width - titleLeft - right),
 		1));
 	_title->moveToLeft(titleLeft, st::infoTopBarTitleTop);
 	_back->moveToLeft(0, 0);
-	_scroll->setGeometry(0, bar, width(), height() - bar);
+	// Clear of the card's round corners at the bottom.
+	const auto bottom = _floating ? st::historyComposeDockRadius : 0;
+	_scroll->setGeometry(
+		card.x(),
+		card.y() + bar,
+		width,
+		std::max(card.height() - bar - bottom, 0));
 	if (_content) {
-		_content->resizeToWidth(width());
+		_content->resizeToWidth(width);
 	}
 }
 
 void Panel::paintEvent(QPaintEvent *e) {
 	const auto media = !_stack.empty() && _stack.back().media;
-	QPainter(this).fillRect(
-		e->rect(),
-		media ? st::windowBg : st::boxDividerBg);
+	const auto &bg = media ? st::windowBg : st::boxDividerBg;
+	auto p = QPainter(this);
+	if (!_floating) {
+		p.fillRect(e->rect(), bg);
+		return;
+	}
+	const auto card = this->card();
+	const auto radius = st::historyComposeDockRadius;
+	_shadow.paint(p, card, radius);
+	Window::Theme::FillRoundedPanel(p, this, card, radius, bg);
+	Window::Theme::PaintCardOutline(p, card, radius);
 }
 
 } // namespace Info

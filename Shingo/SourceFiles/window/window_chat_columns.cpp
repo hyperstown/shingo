@@ -7,6 +7,7 @@
 #include "ui/qt_object_factory.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
+#include "styles/style_history.h"
 #include "styles/style_info.h"
 
 namespace Window {
@@ -19,12 +20,7 @@ ChatColumns::ChatColumns(
 : RpWidget(parent)
 , _history(Ui::CreateChild<History::Widget>(this, session, showBox))
 , _info(Ui::CreateChild<Info::Panel>(this, session, showBox))
-, _separator(Ui::CreateChild<Ui::RpWidget>(this))
 , _infoShown(infoShown) {
-	_separator->paintRequest(
-	) | rpl::on_next([=](QRect clip) {
-		QPainter(_separator).fillRect(clip, st::shadowFg);
-	}, _separator->lifetime());
 	_history->setInfoShown(_infoShown);
 	_history->infoToggleRequests(
 	) | rpl::on_next([=] {
@@ -71,6 +67,13 @@ rpl::producer<bool> ChatColumns::infoShownChanges() const {
 	return _infoShownChanges.events();
 }
 
+void ChatColumns::setTitleControlsSpace(TitleControlsSpace space) {
+	if (_titleControls != space) {
+		_titleControls = space;
+		updateGeometry();
+	}
+}
+
 void ChatColumns::showConversation(const QString &id) {
 	// Where the info covers the chat, a chosen chat comes to the front.
 	if (_infoShown && !infoFits() && id != _history->conversationId()) {
@@ -90,32 +93,44 @@ void ChatColumns::toggleInfo() {
 }
 
 bool ChatColumns::infoFits() const {
-	return (width()
-		>= st::infoHistoryMinWidth + st::lineWidth + st::infoWidth);
+	const auto &margins = st::infoFloatingMargins;
+	return (width() >= st::infoHistoryMinWidth
+		+ st::infoWidth
+		+ margins.left()
+		+ margins.right());
 }
 
 void ChatColumns::updateGeometry() {
 	const auto size = this->size();
-	const auto line = st::lineWidth;
 	const auto info = _infoShown && !_history->conversationId().isEmpty();
 	const auto columns = info && infoFits();
 	_info->setVisible(info);
-	_separator->setVisible(columns);
 	_history->setVisible(!info || columns);
-	if (!info) {
-		_history->setGeometry(QRect(QPoint(), size));
-	} else if (columns) {
-		const auto history = size.width() - line - st::infoWidth;
-		_history->setGeometry(0, 0, history, size.height());
-		_separator->setGeometry(history, 0, line, size.height());
-		_info->setGeometry(
-			size.width() - st::infoWidth,
-			0,
-			st::infoWidth,
-			size.height());
-	} else {
-		_info->setGeometry(QRect(QPoint(), size));
+	_history->setGeometry(QRect(QPoint(), size));
+	// Next to the chat the info floats on a card under the chat's header,
+	// which goes on over it to the window's edge with the window's
+	// buttons; over the chat it takes all its place, header and buttons.
+	_info->setFloating(columns);
+	_info->setCoversChat(info && !columns);
+	_history->setTitleControlsSkip(_titleControls.left, _titleControls.right);
+	_info->setTitleControlsSkip((info && !columns) ? _titleControls.right : 0);
+	if (!columns) {
+		_history->setInsets(0, 0);
+		if (info) {
+			_info->setGeometry(QRect(QPoint(), size));
+		}
+		return;
 	}
+	const auto &margins = st::infoFloatingMargins;
+	const auto top = st::historyTopBarHeight + margins.top();
+	const auto card = QRect(
+		size.width() - margins.right() - st::infoWidth,
+		top,
+		st::infoWidth,
+		size.height() - top - margins.bottom());
+	_history->setInsets(0, size.width() - card.x() - margins.left());
+	_info->setGeometry(card.marginsAdded(_info->shadowExtend()));
+	_info->raise();
 }
 
 } // namespace Window

@@ -991,7 +991,8 @@ void EmojiSelector::resizeEvent(QResizeEvent *e) {
 void EmojiSelector::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
-	const auto radius = st::emojiPanRadius;
+	// The panel's outline goes around it.
+	const auto radius = st::emojiPanRadius - st::lineWidth;
 	auto shape = QPainterPath();
 	shape.addRoundedRect(QRectF(rect()), radius, radius);
 	p.setPen(Qt::NoPen);

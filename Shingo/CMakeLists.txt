@@ -222,6 +222,8 @@ PRIVATE
     window/window_settings_box.h
     window/window_theme.cpp
     window/window_theme.h
+    window/window_title.cpp
+    window/window_title.h
     window/window_tray.cpp
     window/window_tray.h
     window/window_wallpaper.cpp

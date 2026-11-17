@@ -353,6 +353,21 @@ void PaintFailed(QPainter &p, QRect rect) {
 	p.drawText(rect, u"!"_q, QTextOption(Qt::AlignCenter));
 }
 
+// A solid pill sits over the wallpaper like the messages, with their
+// shadow under it; a see-through one has none.
+void PaintServiceShadow(
+		QPainter &p,
+		const QPainterPath &shape,
+		const QColor &bg) {
+	if (bg.alpha() < 255) {
+		return;
+	}
+	auto hq = PainterHighQualityEnabler(p);
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::msgInShadow);
+	p.drawPath(shape.translated(0, st::msgShadow));
+}
+
 } // namespace
 
 ListWidget::ListWidget(
@@ -805,12 +820,16 @@ int ListWidget::resizeGetHeight(int newWidth) {
 	return layout(newWidth);
 }
 
+void ListWidget::setTopSkip(int skip) {
+	_topSkip = skip;
+}
+
 void ListWidget::setBottomSkip(int skip) {
 	_bottomSkip = skip;
 }
 
 int ListWidget::layout(int width) {
-	auto top = st::historyPadding.top();
+	auto top = st::historyPadding.top() + _topSkip;
 	for (auto &element : _elements) {
 		layoutElement(element, width, top);
 		top = element.bottom;
@@ -1938,6 +1957,7 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 		const auto color = _serviceBg.value_or(st::msgServiceBg->c);
 		auto shape = QPainterPath();
 		shape.addRoundedRect(pill, radius, radius);
+		PaintServiceShadow(p, shape, color);
 		paintFrost(p, shape, color);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
@@ -1961,6 +1981,7 @@ void ListWidget::paintService(Painter &p, const Element &element) const {
 		const auto color = _serviceBg.value_or(st::msgServiceBg->c);
 		auto shape = QPainterPath();
 		shape.addRoundedRect(pill, radius, radius);
+		PaintServiceShadow(p, shape, color);
 		paintFrost(p, shape, color);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);

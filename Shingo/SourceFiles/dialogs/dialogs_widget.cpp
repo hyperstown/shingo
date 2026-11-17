@@ -6,6 +6,7 @@
 #include "data/data_session.h"
 #include "dialogs/dialogs_list.h"
 #include "window/window_theme.h"
+#include "window/window_title.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -66,6 +67,7 @@ Widget::Widget(
 		auto p = QPainter(this);
 		Window::Theme::FillPanel(p, this, clip, st::dialogsBg);
 	}, lifetime());
+	Window::MarkTitleArea(this, Window::TitleArea::Full);
 	setupHeader();
 	setupSearchIn();
 	setupList();
@@ -116,13 +118,21 @@ void Widget::setupHeader() {
 	}, lifetime());
 }
 
+void Widget::setTitleControlsSkip(int skip) {
+	if (_titleControlsSkip != skip) {
+		_titleControlsSkip = skip;
+		updateHeaderGeometry();
+	}
+}
+
 void Widget::updateHeaderGeometry() {
 	const auto height = st::dialogsHeaderHeight;
 	const auto button = _archive ? _back.get() : _menu.get();
 	button->moveToLeft(
-		st::dialogsMenuToggleLeft,
+		_titleControlsSkip + st::dialogsMenuToggleLeft,
 		(height - button->height()) / 2);
-	const auto left = st::dialogsMenuToggleLeft
+	const auto left = _titleControlsSkip
+		+ st::dialogsMenuToggleLeft
 		+ button->width()
 		+ st::dialogsFilterSkip;
 	const auto right = st::dialogsHeaderPadding.right();

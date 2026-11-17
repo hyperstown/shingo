@@ -246,9 +246,15 @@ historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
 // apart from its edges like a floating panel; the messages go on behind.
 historyComposeDockMargins: margins(10px, 0px, 10px, 10px);
 historyComposeDockRadius: 16px;
-// Between the newest message and the card.
+// Between the newest message and the card, where the messages fade out
+// as they go down to it.
 historyComposeDockSkip: 6px;
 historyComposeDockSeparatorSkip: 16px;
+// The bars under the header on cards like the composer's.
+historyTopDockMargins: margins(10px, 10px, 10px, 0px);
+historyTopDockSkip: 6px;
+historyPinnedHoverMargin: margins(6px, 6px, 6px, 6px);
+historyPinnedHoverRadius: 10px;
 historyComposeShadow: BoxShadow {
 	blurRadius: 12px;
 	offset: point(0px, 2px);

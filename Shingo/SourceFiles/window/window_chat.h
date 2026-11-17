@@ -16,6 +16,7 @@ class LayerStackWidget;
 
 namespace Window {
 
+class CardTitle;
 class ChatColumns;
 
 // A chat in a window of its own, like Telegram's "Open in new window":
@@ -41,6 +42,7 @@ private:
 	void ensureLayerCreated();
 
 	const not_null<Data::Session*> _session;
+	const std::unique_ptr<CardTitle> _title;
 	const not_null<ChatColumns*> _chat;
 	QString _id;
 	base::unique_qptr<Ui::LayerStackWidget> _layer;

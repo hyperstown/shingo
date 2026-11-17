@@ -79,6 +79,12 @@ public:
 	// "Message" on a shared contact: the chat to open.
 	[[nodiscard]] rpl::producer<QString> chatRequests() const;
 	void setInfoShown(bool shown);
+	// What the chat list's card on the left and the info card on the
+	// right cover, floating over the chat: the messages and the chat's
+	// own cards stay clear of them.
+	void setInsets(int left, int right);
+	// The window's buttons in the header, at its sides.
+	void setTitleControlsSkip(int left, int right);
 	void showMedia(Data::MediaGallery gallery);
 	void openViewOnce(const Data::Message &message);
 
@@ -99,6 +105,7 @@ private:
 	void createList();
 	void setupComposer();
 	void setupDock();
+	void setupTopDock();
 	void setupEditBar();
 	void setupMentions();
 	// What we reply to, with a picture of it for the quote.
@@ -147,6 +154,9 @@ private:
 	void refreshBlur();
 	void applyBlur();
 	void paintEmpty(QPainter &p);
+	// The wallpaper, or the theme's backdrop, in `clip`.
+	void paintBackground(QPainter &p, QRect clip);
+	void setupScrollFade();
 	[[nodiscard]] int composerHeight() const;
 	[[nodiscard]] Data::FormattedText composedText() const;
 	void updateStatus();
@@ -160,6 +170,7 @@ private:
 	QString _id;
 
 	not_null<Ui::RpWidget*> _topBar;
+	const not_null<Ui::RpWidget*> _topBarShadow;
 	not_null<Ui::FlatLabel*> _title;
 	not_null<Ui::FlatLabel*> _status;
 	// Before the status while someone types.
@@ -184,12 +195,24 @@ private:
 	rpl::event_stream<QString> _profileRequests;
 	rpl::event_stream<QString> _chatRequests;
 	not_null<Ui::ScrollArea*> _scroll;
+	// The messages fade into the wallpaper across it, where they end
+	// over the composer's card.
+	not_null<Ui::RpWidget*> _scrollFade;
 	ListWidget *_list = nullptr;
 	// The card the composer and the bars over it float on, with its
 	// shadow, over the messages.
 	not_null<Ui::RpWidget*> _dock;
 	Ui::BoxShadow _dockShadow;
 	QRect _card;
+	// The same for the header and the bars under it.
+	not_null<Ui::RpWidget*> _topDock;
+	QRect _topCard;
+	// The bars under the header, each on a card of its own.
+	std::vector<QRect> _topCards;
+	int _leftInset = 0;
+	int _rightInset = 0;
+	int _titleControlsLeft = 0;
+	int _titleControlsRight = 0;
 	not_null<Ui::RpWidget*> _composer;
 	not_null<Ui::IconButton*> _attach;
 	not_null<Ui::InputField*> _field;

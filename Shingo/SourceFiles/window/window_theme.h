@@ -3,6 +3,10 @@
 
 #include "ui/style/style_core_types.h"
 
+namespace Ui {
+class RpWidget;
+} // namespace Ui
+
 namespace Window::Theme {
 
 // Applies the desktop's dark mode, or the saved day / night choice, and
@@ -51,6 +55,9 @@ void FillPanel(
 	not_null<QWidget*> widget,
 	QRect clip,
 	const style::color &color);
+// A thin line around a floating card, which shows it apart from a light
+// background.
+void PaintCardOutline(QPainter &p, QRect rect, int radius);
 // The same for a panel with round corners, smooth at their edges.
 void FillRoundedPanel(
 	QPainter &p,
@@ -60,5 +67,18 @@ void FillRoundedPanel(
 	const style::color &color);
 // The backdrop of `theme` as big as `size`, null for themes without one.
 [[nodiscard]] QImage BackdropImage(ColorTheme theme, QSize size);
+
+// A bar flush with the window's edge (the chat list, a header) casts the
+// floating cards' shadow on what's beside it: a strip, along the bar's
+// right side or under it, as thick as `EdgeShadowExtent()`, that the
+// mouse goes through.
+enum class EdgeShadowSide {
+	Right,
+	Bottom,
+};
+[[nodiscard]] not_null<Ui::RpWidget*> CreateEdgeShadow(
+	not_null<QWidget*> parent,
+	EdgeShadowSide side);
+[[nodiscard]] int EdgeShadowExtent(EdgeShadowSide side);
 
 } // namespace Window::Theme

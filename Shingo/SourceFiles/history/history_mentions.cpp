@@ -386,6 +386,7 @@ void MentionsPanel::paintEvent(QPaintEvent *e) {
 		card,
 		radius,
 		st::historyComposeAreaBg);
+	Window::Theme::PaintCardOutline(p, card, radius);
 }
 
 } // namespace History

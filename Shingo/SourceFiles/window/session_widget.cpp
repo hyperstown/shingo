@@ -19,6 +19,7 @@
 #include "window/window_chat.h"
 #include "window/window_chat_columns.h"
 #include "window/window_notifications.h"
+#include "window/window_theme.h"
 #include "window/window_tray.h"
 #include "ui/layers/box_content.h"
 #include "ui/qt_object_factory.h"
@@ -52,12 +53,13 @@ SessionWidget::SessionWidget(
 	_session.get(),
 	showBox,
 	Core::InfoPanelSetting()))
-, _separator(Ui::CreateChild<Ui::RpWidget>(this)) {
+, _dialogsShadow(Theme::CreateEdgeShadow(
+	this,
+	Theme::EdgeShadowSide::Right)) {
 	Spelling::Start();
-	_separator->paintRequest(
-	) | rpl::on_next([=](QRect clip) {
-		QPainter(_separator).fillRect(clip, st::shadowFg);
-	}, _separator->lifetime());
+	_dialogsShadow->raise();
+	MarkTitleArea(this, TitleArea::Full);
+
 	const auto history = _chat->history();
 	_chat->infoShownChanges(
 	) | rpl::on_next([=](bool shown) {
@@ -245,7 +247,6 @@ void SessionWidget::refreshGroupCallBar() {
 
 void SessionWidget::updateGeometry() {
 	const auto size = this->size();
-	const auto line = st::lineWidth;
 	const auto left = std::min(st::dialogsWidth, size.width() / 2);
 	const auto top = (_callBar && !_callBar->isHidden())
 		? st::callBarHeight
@@ -253,13 +254,14 @@ void SessionWidget::updateGeometry() {
 	if (_callBar) {
 		_callBar->setGeometry(0, 0, size.width(), st::callBarHeight);
 	}
-	_dialogs->setGeometry(0, top, left, size.height() - top);
-	_separator->setGeometry(left, top, line, size.height() - top);
-	_chat->setGeometry(
-		left + line,
+	const auto height = size.height() - top;
+	_dialogs->setGeometry(0, top, left, height);
+	_chat->setGeometry(left, top, size.width() - left, height);
+	_dialogsShadow->setGeometry(
+		left,
 		top,
-		size.width() - left - line,
-		size.height() - top);
+		Theme::EdgeShadowExtent(Theme::EdgeShadowSide::Right),
+		height);
 }
 
 QString SessionWidget::activeConversation() const {
@@ -332,6 +334,12 @@ rpl::producer<int> SessionWidget::unreadCountValue() const {
 
 not_null<Calls::Instance*> SessionWidget::calls() const {
 	return _calls.get();
+}
+
+void SessionWidget::setTitleControlsSpace(TitleControlsSpace space) {
+	_dialogs->setTitleControlsSkip(space.left);
+	// The chat list's card is on the left.
+	_chat->setTitleControlsSpace({ .right = space.right });
 }
 
 void SessionWidget::startCall(const QString &id, bool video) {

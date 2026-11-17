@@ -6,6 +6,7 @@
 #include "history/history_widget.h"
 #include "window/window_chat_columns.h"
 #include "window/window_theme.h"
+#include "window/window_title.h"
 #include "ui/layers/box_content.h"
 #include "ui/layers/layer_widget.h"
 #include "ui/qt_object_factory.h"
@@ -16,6 +17,7 @@ namespace Window {
 
 ChatWindow::ChatWindow(not_null<Data::Session*> session, const QString &id)
 : _session(session)
+, _title(std::make_unique<CardTitle>(this))
 , _chat(Ui::CreateChild<ChatColumns>(
 	body().get(),
 	session,
@@ -33,6 +35,11 @@ ChatWindow::ChatWindow(not_null<Data::Session*> session, const QString &id)
 	) | rpl::on_next([=](QSize size) {
 		_chat->setGeometry(QRect(QPoint(), size));
 	}, _chat->lifetime());
+	_title->spaceValue(
+	) | rpl::on_next([=](TitleControlsSpace space) {
+		_chat->setTitleControlsSpace(space);
+	}, _chat->lifetime());
+	_title->raise();
 
 	const auto history = _chat->history();
 	history->setSearchAvailable(false);

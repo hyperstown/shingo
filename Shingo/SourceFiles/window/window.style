@@ -176,3 +176,46 @@ settingsScaleLabelSkip: 12px;
 settingsScalePadding: margins(22px, 6px, 22px, 10px);
 settingsIconAppearance: icon {{ "menu/colors", menuIconFg }};
 settingsChatColorSwatch: size(36px, 18px);
+
+// The window's own buttons without a title bar: in the header row at
+// their side of the window, like the header's buttons.
+windowCardTitleButton: IconButton {
+	width: 40px;
+	height: 40px;
+	iconPosition: point(2px, 8px);
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+windowCardTitle: WindowTitle(defaultWindowTitle) {
+	height: 0px;
+	shadow: false;
+	oneSideControls: true;
+	minimize: IconButton(windowCardTitleButton) {
+		icon: icon {{ "title_button_minimize", menuIconFg }};
+		iconOver: icon {{ "title_button_minimize", menuIconFgOver }};
+	}
+	minimizeIconActive: icon {{ "title_button_minimize", menuIconFg }};
+	minimizeIconActiveOver: icon {{ "title_button_minimize", menuIconFgOver }};
+	maximize: IconButton(windowCardTitleButton) {
+		icon: icon {{ "title_button_maximize", menuIconFg }};
+		iconOver: icon {{ "title_button_maximize", menuIconFgOver }};
+	}
+	maximizeIconActive: icon {{ "title_button_maximize", menuIconFg }};
+	maximizeIconActiveOver: icon {{ "title_button_maximize", menuIconFgOver }};
+	restoreIcon: icon {{ "title_button_restore", menuIconFg }};
+	restoreIconOver: icon {{ "title_button_restore", menuIconFgOver }};
+	restoreIconActive: icon {{ "title_button_restore", menuIconFg }};
+	restoreIconActiveOver: icon {{ "title_button_restore", menuIconFgOver }};
+	close: IconButton(windowCardTitleButton) {
+		icon: icon {{ "title_button_close", menuIconFg }};
+		iconOver: icon {{ "title_button_close", menuIconFgOver }};
+	}
+	closeIconActive: icon {{ "title_button_close", menuIconFg }};
+	closeIconActiveOver: icon {{ "title_button_close", menuIconFgOver }};
+}
+// From the window's top corner on their side, centered on the 54px
+// header row of the chat list and the chat.
+windowCardTitlePosition: point(4px, 7px);
+// Between them and the card's own buttons.
+windowCardTitleSkip: 8px;

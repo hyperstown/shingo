@@ -28,6 +28,7 @@
 #include "media/media_viewer.h"
 #include "window/window_chat_theme.h"
 #include "window/window_theme.h"
+#include "window/window_title.h"
 #include "window/window_wallpaper_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
@@ -183,6 +184,9 @@ Widget::Widget(
 , _session(session)
 , _showBox(std::move(showBox))
 , _topBar(Ui::CreateChild<Ui::RpWidget>(this))
+, _topBarShadow(Window::Theme::CreateEdgeShadow(
+	this,
+	Window::Theme::EdgeShadowSide::Bottom))
 , _title(Ui::CreateChild<Ui::FlatLabel>(
 	_topBar.get(),
 	QString(),
@@ -219,7 +223,9 @@ Widget::Widget(
 	_topBar.get(),
 	st::historyTopBarMenu))
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
+, _scrollFade(Ui::CreateChild<Ui::RpWidget>(this))
 , _dock(Ui::CreateChild<Ui::RpWidget>(this))
+, _topDock(Ui::CreateChild<Ui::RpWidget>(this))
 , _dockShadow(st::historyComposeShadow)
 , _composer(Ui::CreateChild<Ui::RpWidget>(this))
 , _attach(Ui::CreateChild<Ui::IconButton>(_composer.get(), st::historyAttach))
@@ -288,6 +294,8 @@ Widget::Widget(
 	}, lifetime());
 
 	setupTopBar();
+	setupTopDock();
+	setupScrollFade();
 	setupDock();
 	setupComposer();
 	setupEditBar();
@@ -358,17 +366,6 @@ void Widget::setupTopBar() {
 		_callRequests.fire(false);
 	});
 	_groupCallBar->hide();
-	_groupCallBar->paintRequest(
-	) | rpl::on_next([=](QRect clip) {
-		auto p = QPainter(_groupCallBar);
-		Window::Theme::FillPanel(p, _groupCallBar, clip, st::topBarBg);
-		p.fillRect(
-			0,
-			_groupCallBar->height() - st::lineWidth,
-			_groupCallBar->width(),
-			st::lineWidth,
-			st::shadowFg);
-	}, _groupCallBar->lifetime());
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_status->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_typingDots->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -405,17 +402,6 @@ void Widget::setupTopBar() {
 		}
 		return base::EventFilterResult::Continue;
 	});
-	_topBar->paintRequest(
-	) | rpl::on_next([=](QRect clip) {
-		auto p = QPainter(_topBar);
-		Window::Theme::FillPanel(p, _topBar, clip, st::topBarBg);
-		p.fillRect(
-			0,
-			_topBar->height() - st::lineWidth,
-			_topBar->width(),
-			st::lineWidth,
-			st::shadowFg);
-	}, _topBar->lifetime());
 }
 
 void Widget::showMenu() {
@@ -563,6 +549,58 @@ void Widget::refreshTheme() {
 	}
 }
 
+void Widget::setupTopDock() {
+	// Like a Mac app's toolbar, the header moves the window; a click on
+	// it opens the info, so a double click doesn't maximize.
+	Window::MarkTitleArea(this, Window::TitleArea::Full);
+	Window::MarkTitleArea(_topBar, Window::TitleArea::Drag);
+	_topBar->paintRequest(
+	) | rpl::on_next([=](QRect clip) {
+		auto p = QPainter(_topBar);
+		Window::Theme::FillPanel(p, _topBar, clip, st::topBarBg);
+	}, _topBar->lifetime());
+	// Over the messages, which go on behind them.
+	_topBarShadow->raise();
+	_topDock->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_topDock->raise();
+	_topBar->raise();
+	_groupCallBar->raise();
+	_pinnedBar->raise();
+	_topDock->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(_topDock);
+		const auto radius = st::historyComposeDockRadius;
+		for (const auto &rect : _topCards) {
+			const auto card = rect.translated(-_topDock->pos());
+			_dockShadow.paint(p, card, radius);
+			Window::Theme::FillRoundedPanel(
+				p,
+				_topDock,
+				card,
+				radius,
+				st::topBarBg);
+			Window::Theme::PaintCardOutline(p, card, radius);
+		}
+	}, _topDock->lifetime());
+}
+
+void Widget::setTitleControlsSkip(int left, int right) {
+	if (_titleControlsLeft != left || _titleControlsRight != right) {
+		_titleControlsLeft = left;
+		_titleControlsRight = right;
+		updateGeometry();
+	}
+}
+
+void Widget::setInsets(int left, int right) {
+	if (_leftInset != left || _rightInset != right) {
+		_leftInset = left;
+		_rightInset = right;
+		updateGeometry();
+		update();
+	}
+}
+
 void Widget::setupDock() {
 	_dock->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_dock->paintRequest(
@@ -577,6 +615,7 @@ void Widget::setupDock() {
 			card,
 			radius,
 			st::historyComposeAreaBg);
+		Window::Theme::PaintCardOutline(p, card, radius);
 	}, _dock->lifetime());
 }
 
@@ -1947,7 +1986,8 @@ void Widget::send() {
 
 int Widget::composerHeight() const {
 	if (!_request->isHidden()) {
-		return _request->height();
+		// Above the card's outline.
+		return _request->height() + st::lineWidth;
 	}
 	const auto &margins = st::historyComposeFieldMargins;
 	return std::max(
@@ -1956,27 +1996,47 @@ int Widget::composerHeight() const {
 }
 
 void Widget::updateGeometry() {
+	// The header goes from side to side, over the info card's column too,
+	// with a shadow under it; the bars under it float on cards over the
+	// top of the messages, clear of the info card.
+	const auto contentWidth = std::max(width() - _leftInset - _rightInset, 1);
+	const auto &topDock = st::historyTopDockMargins;
+	const auto topLeft = _leftInset + topDock.left();
+	const auto topWidth = std::max(
+		contentWidth - topDock.left() - topDock.right(),
+		1);
 	const auto barHeight = st::historyTopBarHeight;
-	const auto &padding = st::historyTopBarPadding;
-	_topBar->setGeometry(0, 0, width(), barHeight);
-	_menuToggle->moveToRight(0, 0);
-	_infoToggle->moveToRight(_menuToggle->width(), 0);
+	const auto padding = st::historyTopBarPadding
+		+ QMargins(_titleControlsLeft, 0, 0, 0);
+	const auto barWidth = width();
+	_topBar->setGeometry(0, 0, barWidth, barHeight);
+	_topBarShadow->setGeometry(
+		0,
+		barHeight,
+		barWidth,
+		Window::Theme::EdgeShadowExtent(Window::Theme::EdgeShadowSide::Bottom));
+	_topBarShadow->setVisible(!_topBar->isHidden());
+	const auto buttons = _titleControlsRight;
+	_menuToggle->moveToRight(buttons, 0);
+	_infoToggle->moveToRight(buttons + _menuToggle->width(), 0);
 	_searchButton->moveToRight(
-		_menuToggle->width() + _infoToggle->width(),
+		buttons + _menuToggle->width() + _infoToggle->width(),
 		0);
 	_callButton->moveToRight(
-		_menuToggle->width()
+		buttons
+			+ _menuToggle->width()
 			+ _infoToggle->width()
 			+ (_searchButton->isHidden() ? 0 : _searchButton->width()),
 		0);
-	const auto titleRight = _menuToggle->width()
+	const auto titleRight = buttons
+		+ _menuToggle->width()
 		+ _infoToggle->width()
 		+ (_searchButton->isHidden() ? 0 : _searchButton->width())
 		+ (_callButton->isHidden() ? 0 : _callButton->width());
 	_title->resizeToWidth(std::max(
 		std::min(
 			_title->textMaxWidth(),
-			width() - padding.left() - titleRight),
+			barWidth - padding.left() - titleRight),
 		1));
 	const auto hasStatus = (_status->textMaxWidth() > 0);
 	_title->moveToLeft(
@@ -1989,7 +2049,7 @@ void Widget::updateGeometry() {
 	_status->resizeToWidth(std::max(
 		std::min(
 			_status->textMaxWidth(),
-			width() - padding.left() - dots - titleRight),
+			barWidth - padding.left() - dots - titleRight),
 		1));
 	_status->moveToLeft(padding.left() + dots, st::historyTopBarStatusTop);
 	_typingDots->moveToLeft(padding.left(), st::historyTopBarStatusTop);
@@ -1997,8 +2057,10 @@ void Widget::updateGeometry() {
 	// The composer and the bars over it on their floating card.
 	const auto &dock = st::historyComposeDockMargins;
 	const auto radius = st::historyComposeDockRadius;
-	const auto cardLeft = dock.left();
-	const auto cardWidth = std::max(width() - dock.left() - dock.right(), 1);
+	const auto cardLeft = _leftInset + dock.left();
+	const auto cardWidth = std::max(
+		contentWidth - dock.left() - dock.right(),
+		1);
 	const auto cardBottom = height() - dock.bottom();
 	const auto &margins = st::historyComposeFieldMargins;
 	const auto timer = _timer->isHidden() ? 0 : _timer->width();
@@ -2014,8 +2076,9 @@ void Widget::updateGeometry() {
 	layoutRequest(cardWidth);
 	const auto composer = composerHeight();
 	_composer->setGeometry(cardLeft, cardBottom - composer, cardWidth, composer);
-	// Buttons filling it stay clear of the round corners.
-	_unblock->setGeometry(radius, 0, cardWidth - 2 * radius, composer);
+	// Buttons filling it stay clear of the round corners and the outline.
+	const auto line = st::lineWidth;
+	_unblock->setGeometry(radius, line, cardWidth - 2 * radius, composer - 2 * line);
 	_request->moveToLeft(0, 0);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), margins.top());
@@ -2042,6 +2105,7 @@ void Widget::updateGeometry() {
 	_previewBar->setGeometry(cardLeft, cardTop, cardWidth, preview);
 	_previewCancel->moveToRight(0, 0);
 	_mentions->moveToBottom(cardTop, cardLeft, cardWidth);
+	_mentions->raise();
 	const auto card = QRect(
 		cardLeft,
 		cardTop,
@@ -2054,31 +2118,62 @@ void Widget::updateGeometry() {
 	}
 	_dock->setVisible(!_composer->isHidden());
 
-	// The messages go on behind the card, the newest above it; the theme
-	// panel covers the card while it's open.
-	auto bottom = 0;
-	auto skip = height() - cardTop + st::historyComposeDockSkip;
+	// The messages end where the card starts, the newest a little above
+	// it, so around the card only the wallpaper shows; across that gap
+	// they fade out rather than end on a line. The theme panel covers
+	// the card while it's open.
+	const auto docked = !_composer->isHidden();
+	auto bottom = docked ? (height() - cardTop) : 0;
+	auto skip = st::historyComposeDockSkip;
 	if (const auto panel = _chooseTheme.get()) {
-		panel->resizeToWidth(width());
-		panel->moveToLeft(0, height() - panel->height());
+		panel->resizeToWidth(contentWidth);
+		panel->moveToLeft(_leftInset, height() - panel->height());
 		panel->raise();
 		bottom = panel->height();
 		skip = 0;
 	}
+	const auto fade = (docked && !_chooseTheme) ? skip : 0;
+	_scrollFade->setGeometry(
+		_leftInset,
+		height() - bottom - fade,
+		contentWidth,
+		fade);
+	_scrollFade->setVisible(fade > 0);
 	const auto &groupPadding = st::historyGroupCallBarPadding;
 	const auto groupCall = _groupCallBar->isHidden()
 		? 0
 		: st::historyGroupCallBarHeight;
-	_groupCallBar->setGeometry(0, barHeight, width(), groupCall);
+	const auto gap = st::historyTopDockSkip;
+	const auto groupTop = barHeight + topDock.top();
+	_groupCallBar->setGeometry(topLeft, groupTop, topWidth, groupCall);
 	const auto pinned = _pinnedBar->isHidden()
 		? 0
 		: st::historyPinnedBarHeight;
-	_pinnedBar->setGeometry(0, barHeight + groupCall, width(), pinned);
+	const auto pinnedTop = groupTop + (groupCall ? (groupCall + gap) : 0);
+	_pinnedBar->setGeometry(topLeft, pinnedTop, topWidth, pinned);
+	auto cards = std::vector<QRect>();
+	if (groupCall) {
+		cards.push_back(_groupCallBar->geometry());
+	}
+	if (pinned) {
+		cards.push_back(_pinnedBar->geometry());
+	}
+	auto topCard = QRect();
+	for (const auto &card : cards) {
+		topCard = topCard.united(card);
+	}
+	if (_topCard != topCard || _topCards != cards) {
+		_topCard = topCard;
+		_topCards = cards;
+		_topDock->setGeometry(topCard.marginsAdded(_dockShadow.extend()));
+		_topDock->update();
+	}
+	_topDock->setVisible(!_topBar->isHidden() && !cards.empty());
 	_groupCallJoin->moveToRight(
 		groupPadding.right(),
 		(st::historyGroupCallBarHeight - _groupCallJoin->height()) / 2);
 	const auto groupLabelWidth = std::max(
-		width()
+		topWidth
 			- groupPadding.left()
 			- groupPadding.right()
 			- _groupCallJoin->width(),
@@ -2090,14 +2185,14 @@ void Widget::updateGeometry() {
 		groupPadding.left(),
 		st::historyGroupCallBarStatusTop);
 	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
-	_scroll->setGeometry(
-		0,
-		barHeight + groupCall + pinned,
-		width(),
-		height() - barHeight - groupCall - pinned - bottom);
+	_scroll->setGeometry(_leftInset, 0, contentWidth, height() - bottom);
 	if (_list) {
+		_list->setTopSkip((cards.empty()
+			? barHeight
+			: (topCard.y() + topCard.height()))
+			+ st::historyTopDockSkip);
 		_list->setBottomSkip(skip);
-		_list->resizeToWidth(width());
+		_list->resizeToWidth(contentWidth);
 		if (wasAtBottom) {
 			_scroll->scrollToY(_scroll->scrollTopMax());
 		}
@@ -2135,28 +2230,62 @@ void Widget::applyBlur() {
 
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
+	paintBackground(p, e->rect());
+	if (_id.isEmpty()) {
+		paintEmpty(p);
+	}
+}
+
+void Widget::paintBackground(QPainter &p, QRect clip) {
 	// The theme's own wallpaper is its backdrop, joined with the panels'.
 	using Type = Window::Theme::Wallpaper::Type;
 	if (_wallpaper.type == Type::Default && Window::Theme::HasBackdrop()) {
-		Window::Theme::PaintBackdrop(p, this, e->rect());
-		if (_id.isEmpty()) {
-			paintEmpty(p);
-		}
+		Window::Theme::PaintBackdrop(p, this, clip);
 		return;
 	}
 	if (_background.isNull() && width() > 0 && height() > 0) {
 		_background = Window::Theme::PrepareWallpaper(_wallpaper, size());
 		refreshBlur();
 	}
-	if (_background.size() == size() * _background.devicePixelRatio()) {
-		p.drawImage(0, 0, _background);
+	const auto ratio = _background.devicePixelRatio();
+	if (_background.size() == size() * ratio) {
+		const auto target = QRectF(clip);
+		p.drawImage(
+			target,
+			_background,
+			QRectF(target.topLeft() * ratio, target.size() * ratio));
 	} else {
 		auto hq = PainterHighQualityEnabler(p);
 		p.drawImage(rect(), _background);
 	}
-	if (_id.isEmpty()) {
-		paintEmpty(p);
-	}
+}
+
+void Widget::setupScrollFade() {
+	_scrollFade->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_scrollFade->paintRequest(
+	) | rpl::on_next([=] {
+		const auto geometry = _scrollFade->geometry();
+		const auto ratio = style::DevicePixelRatio();
+		auto image = QImage(
+			geometry.size() * ratio,
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(ratio);
+		image.fill(Qt::transparent);
+		{
+			// The wallpaper under it, from clear at the top to whole at
+			// the bottom.
+			auto q = QPainter(&image);
+			q.translate(-geometry.topLeft());
+			paintBackground(q, geometry);
+			q.resetTransform();
+			q.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+			auto mask = QLinearGradient(0., 0., 0., geometry.height());
+			mask.setColorAt(0., QColor(0, 0, 0, 0));
+			mask.setColorAt(1., QColor(0, 0, 0, 255));
+			q.fillRect(QRect(QPoint(), geometry.size()), mask);
+		}
+		QPainter(_scrollFade).drawImage(0, 0, image);
+	}, _scrollFade->lifetime());
 }
 
 void Widget::paintEmpty(QPainter &p) {
@@ -2164,8 +2293,9 @@ void Widget::paintEmpty(QPainter &p) {
 	const auto &padding = st::msgServicePadding;
 	const auto &font = st::msgServiceFont;
 	const auto textWidth = font->width(text);
+	const auto contentWidth = width() - _leftInset - _rightInset;
 	const auto pill = QRect(
-		(width() - textWidth) / 2 - padding.left(),
+		_leftInset + (contentWidth - textWidth) / 2 - padding.left(),
 		(height() - font->height) / 2 - padding.top(),
 		textWidth + padding.left() + padding.right(),
 		font->height + padding.top() + padding.bottom());
@@ -2173,6 +2303,13 @@ void Widget::paintEmpty(QPainter &p) {
 		const auto radius = std::min(st::msgServiceRadius, pill.height() / 2);
 		auto shape = QPainterPath();
 		shape.addRoundedRect(pill, radius, radius);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		// Like the pills in the chat.
+		if (st::msgServiceBg->c.alpha() == 255) {
+			p.setBrush(st::msgInShadow);
+			p.drawPath(shape.translated(0, st::msgShadow));
+		}
 		if (!_blurred.isNull() && st::msgServiceBg->c.alpha() < 255) {
 			Window::Theme::PaintFrost(
 				p,
@@ -2181,8 +2318,6 @@ void Widget::paintEmpty(QPainter &p) {
 				QPointF(),
 				width() / float64(_blurred.width()));
 		}
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
 		p.setBrush(st::msgServiceBg);
 		p.drawPath(shape);
 	}

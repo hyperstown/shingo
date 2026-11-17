@@ -7,6 +7,9 @@ using "ui/layers/layers.style";
 
 infoWidth: 320px;
 infoHistoryMinWidth: 340px;
+// Next to the chat the info floats on a card; its left margin is the gap
+// to the chat's own cards, which keep their margin too.
+infoFloatingMargins: margins(0px, 10px, 10px, 10px);
 
 infoTopBarHeight: 54px;
 infoTopBarTitle: FlatLabel(defaultFlatLabel) {

@@ -13,7 +13,8 @@ emojiPanHeightRatio: 0.75;
 // Picking a reaction from every emoji, where the message was.
 emojiPanPopupHeight: 400px;
 emojiPanMargins: margins(10px, 10px, 10px, 10px);
-emojiPanRadius: 8px;
+// Rounded like the composer's card it opens from.
+emojiPanRadius: 16px;
 emojiPanAnimation: PanelAnimation(defaultPanelAnimation) {
 	fadeBg: emojiPanBg;
 }

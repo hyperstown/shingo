@@ -6,6 +6,9 @@
 #include "window/window_chat_theme.h"
 #include "ui/image/image_prepare.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
+#include "ui/rp_widget.h"
+#include "ui/widgets/shadow.h"
 #include "ui/style/style_core_palette.h"
 #include "ui/style/style_palette_colorizer.h"
 
@@ -14,6 +17,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPalette>
 #include <QtGui/QStyleHints>
+#include "styles/style_history.h"
 
 namespace Window::Theme {
 namespace {
@@ -51,6 +55,10 @@ constexpr auto kDuskGlows = std::array{
 };
 
 constexpr auto kBackdropCacheSize = 3;
+
+// Card outlines are the text color this faint, dark on light themes and
+// light on dark ones, like Signal's and Fluent's borders.
+constexpr auto kCardOutlineOpacity = 0.1;
 
 rpl::variable<bool> NightMode = false;
 ColorTheme Current = ColorTheme::Light;
@@ -465,7 +473,8 @@ void ChooseColorTheme(ColorTheme theme) {
 	Apply(night);
 }
 
-// The solid backgrounds come from Telegram's theme files.
+// The solid backgrounds come from Telegram's theme files, Light's from
+// Signal's surface-quaternary, the layer its white surfaces sit on.
 QImage ChatBackground() {
 	const auto size = QSize(kBackgroundSide, kBackgroundSide);
 	const auto solid = [&](QColor color) {
@@ -474,7 +483,7 @@ QImage ChatBackground() {
 		return result;
 	};
 	switch (Current) {
-	case ColorTheme::Light: return solid(QColor(0xff, 0xff, 0xff));
+	case ColorTheme::Light: return solid(QColor(0xe6, 0xe6, 0xe6));
 	case ColorTheme::Dark: return solid(QColor(0x12, 0x12, 0x12));
 	case ColorTheme::Dawn:
 	case ColorTheme::Dusk: return BackdropImage(Current, size);
@@ -576,6 +585,20 @@ void FillPanel(
 	p.fillRect(clip, color);
 }
 
+void PaintCardOutline(QPainter &p, QRect rect, int radius) {
+	auto hq = PainterHighQualityEnabler(p);
+	const auto line = float64(st::lineWidth);
+	auto color = st::windowFg->c;
+	color.setAlphaF(color.alphaF() * kCardOutlineOpacity);
+	p.setPen(QPen(color, line));
+	p.setBrush(Qt::NoBrush);
+	const auto half = line / 2.;
+	p.drawRoundedRect(
+		QRectF(rect).marginsRemoved({ half, half, half, half }),
+		radius - half,
+		radius - half);
+}
+
 void FillRoundedPanel(
 		QPainter &p,
 		not_null<QWidget*> widget,
@@ -618,6 +641,35 @@ void FillRoundedPanel(
 		q.drawImage(0, 0, mask);
 	}
 	p.drawImage(rect.topLeft(), image);
+}
+
+not_null<Ui::RpWidget*> CreateEdgeShadow(
+		not_null<QWidget*> parent,
+		EdgeShadowSide side) {
+	const auto result = Ui::CreateChild<Ui::RpWidget>(parent.get());
+	result->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto shadow = result->lifetime().make_state<Ui::BoxShadow>(
+		st::historyComposeShadow);
+	result->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(result);
+		const auto size = result->size();
+		// A box past the strip's side, long enough that its corners stay
+		// out of sight. Its sides are as dark as a card's only with a
+		// card's round corners: square ones blur away to almost nothing.
+		const auto radius = st::historyComposeDockRadius;
+		const auto far = 4 * (EdgeShadowExtent(side) + radius);
+		const auto box = (side == EdgeShadowSide::Right)
+			? QRect(-far, -far, far, size.height() + 2 * far)
+			: QRect(-far, -far, size.width() + 2 * far, far);
+		shadow->paint(p, box, radius);
+	}, result->lifetime());
+	return result;
+}
+
+int EdgeShadowExtent(EdgeShadowSide side) {
+	const auto extend = Ui::BoxShadow::ExtendFor(st::historyComposeShadow);
+	return (side == EdgeShadowSide::Right) ? extend.right() : extend.bottom();
 }
 
 } // namespace Window::Theme

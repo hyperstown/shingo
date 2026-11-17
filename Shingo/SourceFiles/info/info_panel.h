@@ -4,6 +4,7 @@
 #include "base/object_ptr.h"
 #include "data/data_types.h"
 #include "ui/rp_widget.h"
+#include "ui/widgets/shadow.h"
 
 namespace Data {
 class Session;
@@ -32,6 +33,17 @@ public:
 	void showConversation(const QString &id);
 	// Someone's profile on top of what is shown, like from a member list.
 	void showProfile(const QString &id);
+	// Next to the chat it floats on a round card with a shadow, which go
+	// within its geometry; over the chat it fills its place.
+	void setFloating(bool floating);
+	// Over the chat where there's no room next to it, it's left with the
+	// back arrow, like a page pushed on a phone, never a cross.
+	void setCoversChat(bool covers);
+	// The window's buttons in the header, at its right. Next to the chat
+	// the panel then has no close button: the chat's header toggles it,
+	// as an inspector is in a Mac app's toolbar.
+	void setTitleControlsSkip(int skip);
+	[[nodiscard]] QMargins shadowExtend() const;
 
 	[[nodiscard]] rpl::producer<> closeRequests() const;
 	// "Message" on someone's profile.
@@ -54,6 +66,8 @@ private:
 	void back();
 	void showPage();
 	void updateGeometry();
+	[[nodiscard]] QRect card() const;
+	[[nodiscard]] QRect inner() const;
 
 	const not_null<Data::Session*> _session;
 	const Fn<void(object_ptr<Ui::BoxContent>)> _showBox;
@@ -61,11 +75,17 @@ private:
 	std::vector<Page> _stack;
 
 	not_null<Ui::RpWidget*> _topBar;
+	// Under the header when it's the chat's, over the chat.
+	const not_null<Ui::RpWidget*> _topBarShadow;
 	not_null<Ui::IconButton*> _back;
 	not_null<Ui::IconButton*> _close;
 	not_null<Ui::FlatLabel*> _title;
 	not_null<Ui::ScrollArea*> _scroll;
 	Ui::RpWidget *_content = nullptr;
+	Ui::BoxShadow _shadow;
+	bool _floating = false;
+	bool _coversChat = false;
+	int _titleControlsSkip = 0;
 
 	rpl::event_stream<> _closeRequests;
 	rpl::event_stream<QString> _chatRequests;

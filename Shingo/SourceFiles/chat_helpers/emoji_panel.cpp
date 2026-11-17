@@ -5,6 +5,7 @@
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/ui_utility.h"
+#include "window/window_theme.h"
 #include <QtGui/QCursor>
 #include <QtWidgets/QApplication>
 #include "styles/palette.h"
@@ -49,7 +50,10 @@ QRect EmojiPanel::innerRect() const {
 void EmojiPanel::setContentHeight(int height) {
 	const auto inner = QRect(0, 0, st::emojiPanWidth, height);
 	resize(inner.marginsAdded(st::emojiPanMargins).size());
-	_selector->setGeometry(innerRect());
+	// Inside the card's outline, like the composer's contents.
+	const auto line = st::lineWidth;
+	_selector->setGeometry(
+		innerRect().marginsRemoved({ line, line, line, line }));
 }
 
 void EmojiPanel::moveBottomRight(int bottom, int right) {
@@ -176,6 +180,10 @@ void EmojiPanel::startShowAnimation() {
 		{
 			auto p = QPainter(&image);
 			Ui::RenderWidget(p, _selector, _selector->pos());
+			Window::Theme::PaintCardOutline(
+				p,
+				innerRect(),
+				st::emojiPanRadius);
 		}
 		_a_opacity = base::take(opacity);
 		_cache = base::take(cache);
@@ -252,6 +260,10 @@ void EmojiPanel::paintEvent(QPaintEvent *e) {
 	} else {
 		_cache = QPixmap();
 		_shadow.paint(p, innerRect(), st::emojiPanRadius);
+		Window::Theme::PaintCardOutline(
+			p,
+			innerRect(),
+			st::emojiPanRadius);
 	}
 }
 

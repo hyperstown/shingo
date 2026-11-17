@@ -1,9 +1,17 @@
 // Shingo's Light theme: Signal's light colors (Signal-Desktop's
 // ts/axo/_tailwind-theme/colors.css) over Telegram's Day.
+// Layered like Dark: the chat background is Signal's surface-quaternary
+// (#e6e6e6, in window_theme.cpp), and what sits on it (bars, panels,
+// incoming messages, notices, the chat list) is white, Signal's
+// surface-card. Messages have a thin shadow under them, like WhatsApp's
+// and Telegram's.
 windowBg: #ffffff;
 windowFg: #1b1b1b;
 windowBgOver: #f0f0f0;
 windowBgRipple: #e2e2e2;
+// Grouped sections (the info panel's, a box's) sit on Signal's
+// surface-tertiary, a step above the chat background.
+boxDividerBg: #f0f0f0;
 windowSubTextFg: #6b6b6b;
 windowSubTextFgOver: #5e5e5e;
 windowBoldFg: #1b1b1b;
@@ -14,17 +22,17 @@ activeButtonBg: #2c6bed;
 activeButtonBgOver: #2560d8;
 activeButtonBgRipple: #1d52bd;
 activeLineFg: #2c6bed;
-titleBg: #f5f5f5;
-titleBgActive: #f5f5f5;
+titleBg: #f0f0f0;
+titleBgActive: #f0f0f0;
 titleFgActive: #1b1b1b;
 filterInputInactiveBg: #ebebeb;
 topBarBg: #ffffff;
 historyComposeAreaBg: #ffffff;
-dialogsBg: #f5f5f5;
-dialogsBgOver: #ebebeb;
-dialogsRippleBg: #dedede;
-dialogsBgActive: #e0e0e0;
-dialogsRippleBgActive: #d0d0d0;
+dialogsBg: #ffffff;
+dialogsBgOver: #f0f0f0;
+dialogsRippleBg: #e2e2e2;
+dialogsBgActive: #e6e6e6;
+dialogsRippleBgActive: #dbdbdb;
 dialogsNameFgActive: #1b1b1b;
 dialogsChatIconFgActive: #1b1b1b;
 dialogsDateFgActive: #6b6b6b;
@@ -40,17 +48,17 @@ dialogsUnreadBgMutedActive: #b9b9b9;
 dialogsVerifiedIconBgActive: #2c6bed;
 dialogsVerifiedIconFgActive: #ffffff;
 dialogsOnlineBadgeFgActive: #ffffff;
-msgServiceBg: #ebebeb;
+msgServiceBg: #ffffff;
 msgServiceFg: #5e5e5e;
-msgInBg: #ebebeb;
+msgInBg: #ffffff;
 msgInBgSelected: #d5e1fb;
-msgInShadow: #00000000;
-msgInShadowSelected: #00000000;
+msgInShadow: #00000024;
+msgInShadowSelected: #00000024;
 msgInDateFg: #6b6b6b;
 msgOutBg: #2267f5;
 msgOutBgSelected: #1a55d0;
-msgOutShadow: #00000000;
-msgOutShadowSelected: #00000000;
+msgOutShadow: #00000024;
+msgOutShadowSelected: #00000024;
 historyTextOutFg: #ffffff;
 historyTextOutFgSelected: #ffffff;
 historyLinkOutFg: #ffffff;

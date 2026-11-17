@@ -15,6 +15,7 @@
 #include "window/window_main_menu.h"
 #include "window/window_settings_box.h"
 #include "window/window_theme.h"
+#include "window/window_title.h"
 #include "window/window_tray.h"
 #include "ui/layers/generic_box.h"
 #include "ui/layers/box_content.h"
@@ -28,6 +29,7 @@ namespace Window {
 
 MainWindow::MainWindow(not_null<Core::Service*> service)
 : _service(service)
+, _title(std::make_unique<CardTitle>(this))
 , _tray(std::make_unique<Tray>(this, [=] { quit(); })) {
 	setTitle(Core::AppName());
 	// Logging out of the desktop has to close us even with the tray.
@@ -80,6 +82,11 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 			session->unreadCountValue(
 			) | rpl::on_next([=](int count) {
 				setUnreadCount(count);
+			}, session->lifetime());
+			const auto raw = session.data();
+			_title->spaceValue(
+			) | rpl::on_next([=](TitleControlsSpace space) {
+				raw->setTitleControlsSpace(space);
 			}, session->lifetime());
 			_session = session.data();
 			showContent(std::move(session));
@@ -250,11 +257,13 @@ void MainWindow::showContent(object_ptr<Ui::RpWidget> content) {
 		return;
 	}
 	_content->setParent(body());
+	MarkTitleArea(_content.data(), TitleArea::Full);
 	body()->sizeValue(
 	) | rpl::on_next([=](QSize size) {
 		_content->setGeometry(QRect(QPoint(), size));
 	}, _content->lifetime());
 	_content->show();
+	_title->raise();
 }
 
 } // namespace Window

@@ -16,6 +16,7 @@ class LayerStackWidget;
 
 namespace Window {
 
+class CardTitle;
 class SessionWidget;
 class Tray;
 
@@ -46,6 +47,7 @@ private:
 	void destroyLayer();
 
 	const not_null<Core::Service*> _service;
+	const std::unique_ptr<CardTitle> _title;
 	object_ptr<Ui::RpWidget> _content = { nullptr };
 	QPointer<SessionWidget> _session;
 	base::unique_qptr<Ui::LayerStackWidget> _layer;
