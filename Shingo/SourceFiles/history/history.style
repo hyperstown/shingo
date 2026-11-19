@@ -199,8 +199,11 @@ historyFileCancel: icon {{ "history_file_cancel", historyFileInIconFg }};
 historyPadding: margins(0px, 8px, 0px, 8px);
 historyLoadMoreThreshold: 400px;
 
-historySentIcon: icon {{ "history_sent", historyOutIconFg }};
-historyReceivedIcon: icon {{ "history_received", historyOutIconFg }};
+// Signal-Desktop's: a tick in a ring when sent, two rings when delivered,
+// two filled ones when read.
+historySentIcon: icon {{ "chat/message_sent", historyOutIconFg }};
+historyDeliveredIcon: icon {{ "chat/message_delivered", historyOutIconFg }};
+historyReadIcon: icon {{ "chat/message_read", historyOutIconFg }};
 historyBubbleTailIn: icon {{ "bubble_tail", msgInBg }};
 historyBubbleTailOut: icon {{ "bubble_tail-flip_horizontal", msgOutBg }};
 historyBubbleTailInShadow: icon {{ "bubble_tail", msgInShadow }};

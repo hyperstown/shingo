@@ -128,7 +128,7 @@ const auto kReadMoreUrl = u"internal:read_more"_q;
 }
 
 [[nodiscard]] int StatusWidth() {
-	return st::msgStatusSkip + st::historyReceivedIcon.width();
+	return st::msgStatusSkip + st::historyDeliveredIcon.width();
 }
 
 [[nodiscard]] int DayHeight() {
@@ -3536,11 +3536,17 @@ void ListWidget::paintStatus(
 		bool inverted) const {
 	using Status = Data::MessageStatus;
 	const auto height = st::msgDateFont->height;
-	const auto &received = st::historyReceivedIcon;
-	const auto iconTop = top + (height - received.height()) / 2;
 	const auto dimmed = inverted
 		? st::msgDateImgFg->c
 		: outColor(st::msgOutDateFg, &BubbleColors::date);
+	const auto paint = [&](const style::icon &icon, QColor color) {
+		icon.paint(
+			p,
+			right - icon.width(),
+			top + (height - icon.height()) / 2,
+			width(),
+			color);
+	};
 	switch (element.data.status) {
 	case Status::Sending: {
 		const auto size = st::msgSendingSize;
@@ -3558,29 +3564,15 @@ void ListWidget::paintStatus(
 			QRect(right - size, top + (height - size) / 2, size, size));
 	} break;
 	case Status::Sent:
-		st::historySentIcon.paint(
-			p,
-			right - st::historySentIcon.width(),
-			iconTop,
-			width(),
-			dimmed);
+		paint(st::historySentIcon, dimmed);
 		break;
 	case Status::Delivered:
-		received.paint(p, right - received.width(), iconTop, width(), dimmed);
+		paint(st::historyDeliveredIcon, dimmed);
 		break;
 	case Status::Read:
-		if (inverted) {
-			received.paint(p, right - received.width(), iconTop, width(), dimmed);
-		} else if (_bubbleColors) {
-			received.paint(
-				p,
-				right - received.width(),
-				iconTop,
-				width(),
-				_bubbleColors->read);
-		} else {
-			received.paint(p, right - received.width(), iconTop, width());
-		}
+		paint(st::historyReadIcon, inverted
+			? dimmed
+			: outColor(st::historyOutIconFg, &BubbleColors::read));
 		break;
 	}
 }
