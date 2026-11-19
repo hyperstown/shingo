@@ -9,9 +9,10 @@ windowBg: #ffffff;
 windowFg: #1b1b1b;
 windowBgOver: #f0f0f0;
 windowBgRipple: #e2e2e2;
-// Grouped sections (the info panel's, a box's) sit on Signal's
-// surface-tertiary, a step above the chat background.
-boxDividerBg: #f0f0f0;
+// Grouped sections (the info panel's, a box's) sit on the chat
+// background's color, as in Dark: a lighter gray under white cards
+// left them hard to tell apart.
+boxDividerBg: #e6e6e6;
 windowSubTextFg: #6b6b6b;
 windowSubTextFgOver: #5e5e5e;
 windowBoldFg: #1b1b1b;

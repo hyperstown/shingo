@@ -158,9 +158,7 @@ void ActionButton::paintEvent(QPaintEvent *e) {
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(anim::with_alpha(
-			st::boxBg->c,
-			1. - st::infoActionButtonBgOpacity));
+		p.setBrush(st::windowBg);
 		p.drawRoundedRect(rect(), st::boxRadius, st::boxRadius);
 	}
 	paintRipple(p, 0, 0);

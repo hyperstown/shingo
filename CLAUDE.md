@@ -216,8 +216,9 @@ and `Window::Theme::PaintCardOutline`, with its contents inset by
 `lineWidth` so the outline shows. Where the info covers the chat it
 takes the chat's place, flush header and all, left by a back arrow.
 Messages and solid notices have a 1px shadow under them
-(`msgInShadow`). Grouped sections sit on `boxDividerBg` (Light
-`#f0f0f0`, a step above the chat background). Never make a surface the same color as what it
+(`msgInShadow`). Grouped sections sit on `boxDividerBg`, the chat
+background's color in both (white cards on a lighter gray barely
+showed). Never make a surface the same color as what it
 sits on. There's no title bar (`Window::CardTitle`, `window_title.h`):
 the window's buttons sit in the header row at their side, on the side
 the desktop puts them, and the headers leave room for them

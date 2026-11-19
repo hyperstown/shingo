@@ -64,7 +64,6 @@ infoCoverStatus: FlatLabel(defaultFlatLabel) {
 infoActionButtonHeight: 52px;
 infoActionButtonsPadding: margins(12px, 16px, 12px, 16px);
 infoActionButtonsSkip: 10px;
-infoActionButtonBgOpacity: 0.16;
 infoActionButtonIconSize: 23px;
 infoActionButtonIconTop: 6px;
 infoActionButtonTextTop: 30px;
