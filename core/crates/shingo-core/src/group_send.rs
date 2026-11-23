@@ -150,7 +150,7 @@ impl Store {
     /// Replaces a group's endorsements with those the server just sent.
     pub fn set_group_endorsements(&self, group: &str, endorsements: &Endorsements) -> Result<()> {
         let mut connection = self.connection();
-        let transaction = connection.transaction()?;
+        let transaction = connection.savepoint()?;
         transaction.execute("DELETE FROM group_send_endorsements WHERE group_id = ?1", [group])?;
         for (member, endorsement) in &endorsements.members {
             transaction.execute(

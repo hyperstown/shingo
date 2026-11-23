@@ -1,5 +1,5 @@
 //! Keeps the authenticated chat socket open and feeds incoming envelopes to
-//! the [`Receiver`] one at a time, in order.
+//! the [`Receiver`] in order, those that arrived together in one batch.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +21,9 @@ use crate::Shared;
 
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Envelopes stored in one transaction, Signal-Desktop's
+/// decryptAndCacheBatcher's maxSize.
+const MAX_BATCH: usize = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,24 +120,49 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         *shared.chat.write().await = Some(connection.clone());
         let mut caught_up = false;
 
-        while let Some(event) = incoming.recv().await {
+        let mut next = incoming.recv().await;
+        while let Some(event) = next.take() {
             match event {
                 Incoming::Envelope(bytes, envelope_ack) => {
+                    // The ones already waiting go along, without waiting
+                    // for more: a batch when catching up, one at a time
+                    // otherwise.
+                    let mut envelopes = vec![bytes];
+                    let mut acks = vec![envelope_ack];
+                    while envelopes.len() < MAX_BATCH {
+                        match incoming.try_recv() {
+                            Ok(Incoming::Envelope(bytes, envelope_ack)) => {
+                                envelopes.push(bytes);
+                                acks.push(envelope_ack);
+                            }
+                            Ok(other) => {
+                                next = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
                     let receiver = receiver.clone();
-                    let result =
-                        tokio::task::spawn_blocking(move || receiver.process(&bytes)).await;
+                    let result = tokio::task::spawn_blocking(move || {
+                        receiver.process_batch(&envelopes)
+                    })
+                    .await;
                     match result {
                         Ok(Ok(events)) => {
                             for event in events {
                                 shared.queue.push(event);
                             }
+                            // Acked even when processing failed: the server
+                            // would only redeliver the same undecryptable
+                            // envelope forever.
+                            for envelope_ack in acks {
+                                ack(envelope_ack);
+                            }
                         }
-                        Ok(Err(error)) => log::error!("failed to process envelope: {error}"),
+                        // Not kept, so not acked: the server sends them again.
+                        Ok(Err(error)) => log::error!("failed to store envelopes: {error}"),
                         Err(panic) => log::error!("envelope processing panicked: {panic}"),
                     }
-                    // Acked even when processing failed: the server would only
-                    // redeliver the same undecryptable envelope forever.
-                    ack(envelope_ack);
                     if caught_up {
                         shared.wanted.profiles.notify_one();
                     }
@@ -158,6 +186,9 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
                     );
                     break;
                 }
+            }
+            if next.is_none() {
+                next = incoming.recv().await;
             }
         }
         *shared.chat.write().await = None;

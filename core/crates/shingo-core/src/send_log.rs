@@ -35,7 +35,7 @@ impl Store {
             return Ok(());
         }
         let mut connection = self.connection();
-        let transaction = connection.transaction()?;
+        let transaction = connection.savepoint()?;
         transaction.execute(
             "INSERT INTO send_log (timestamp, conversation_id, content, urgent, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",

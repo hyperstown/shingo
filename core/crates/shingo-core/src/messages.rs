@@ -895,7 +895,7 @@ impl Store {
     /// The chats pinned on the phone, in its order, instead of ours.
     pub fn apply_phone_pins(&self, ids: &[String]) -> Result<()> {
         let mut connection = self.connection();
-        let transaction = connection.transaction()?;
+        let transaction = connection.savepoint()?;
         transaction.execute("UPDATE conversations SET pinned = NULL", [])?;
         for (index, id) in ids.iter().enumerate() {
             transaction.execute(
@@ -2769,7 +2769,7 @@ impl Store {
         }
         let local_aci = self.local_aci();
         let mut connection = self.connection();
-        let transaction = connection.transaction()?;
+        let transaction = connection.savepoint()?;
         transaction.execute(
             "UPDATE conversations SET title = ?2 WHERE id = ?1",
             params![id, state.title],

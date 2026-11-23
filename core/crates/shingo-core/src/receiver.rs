@@ -358,10 +358,39 @@ impl Receiver {
         }
     }
 
-    /// Handles one envelope. Blocking: call it off the async runtime.
+    /// Handles one envelope on its own.
+    #[cfg(test)]
     pub fn process(&self, bytes: &[u8]) -> Result<Vec<Event>> {
         let _lock = self.store.protocol_lock();
         futures::executor::block_on(self.process_async(bytes))
+    }
+
+    /// Handles envelopes that arrived together in one transaction, like
+    /// Signal-Desktop's decryptAndCacheBatch: their events once it's
+    /// committed, or the error that kept it from the disk. An envelope that
+    /// fails is logged and skipped. The protocol lock is held throughout,
+    /// like Desktop's zone: a message sent meanwhile would leave with
+    /// session state that isn't on the disk yet. Blocking: call it off the
+    /// async runtime.
+    pub fn process_batch<B: AsRef<[u8]>>(
+        &self,
+        envelopes: &[B],
+    ) -> std::result::Result<Vec<Event>, StoreError> {
+        let _lock = self.store.protocol_lock();
+        self.store.in_transaction(|| {
+            let mut events = Vec::new();
+            for bytes in envelopes {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    futures::executor::block_on(self.process_async(bytes.as_ref()))
+                }));
+                match result {
+                    Ok(Ok(more)) => events.extend(more),
+                    Ok(Err(error)) => log::error!("failed to process envelope: {error}"),
+                    Err(_) => log::error!("envelope processing panicked"),
+                }
+            }
+            events
+        })
     }
 
     async fn process_async(&self, bytes: &[u8]) -> Result<Vec<Event>> {
@@ -2076,6 +2105,46 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn envelopes_arriving_together_are_stored_together() {
+        let (receiver, our_address, mut alice) = setup();
+        let mut envelopes = Vec::new();
+        for (index, body) in ["one", "two", "three"].into_iter().enumerate() {
+            let timestamp = 1000 + index as u64;
+            let encrypted = futures::executor::block_on(message_encrypt(
+                &pad(&text(body, timestamp)),
+                &our_address,
+                &alice.address,
+                &mut alice.store.session_store,
+                &mut alice.store.identity_store,
+                SystemTime::now(),
+                &mut rand::rng(),
+            ))
+            .unwrap();
+            envelopes.push(
+                proto::Envelope {
+                    r#type: Some(envelope::Type::PrekeyMessage.into()),
+                    source_service_id: Some(alice.aci.service_id_string()),
+                    source_device_id: Some(1),
+                    destination_service_id: Some(our_address.name().to_owned()),
+                    client_timestamp: Some(timestamp),
+                    server_timestamp: Some(timestamp + 1),
+                    content: Some(encrypted.serialize().to_vec()),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            );
+        }
+        // One that can't be read doesn't keep the others out.
+        envelopes.insert(1, b"not an envelope".to_vec());
+
+        let events = receiver.process_batch(&envelopes).unwrap();
+        assert_eq!(added_bodies(&events), ["one", "two", "three"]);
+        assert!(receiver.store.connection().is_autocommit());
+        let conversations = receiver.store.conversations().unwrap();
+        assert_eq!(conversations[0].unread, 3);
     }
 
     #[test]

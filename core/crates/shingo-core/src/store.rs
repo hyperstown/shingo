@@ -668,6 +668,25 @@ impl Store {
         self.connection.lock().expect("not poisoned")
     }
 
+    /// Runs `work` with everything written meanwhile in one transaction, so
+    /// it reaches the disk with one sync instead of one per statement, like
+    /// Signal-Desktop's decryptAndCacheBatch committing its batch at once.
+    /// Writes from other threads in the meantime join it; the store's own
+    /// transactions are savepoints so that they nest. Committed even when
+    /// `work` failed, as its writes would have been one by one.
+    pub fn in_transaction<T>(&self, work: impl FnOnce() -> T) -> Result<T> {
+        self.connection().execute_batch("BEGIN")?;
+        let result = work();
+        let connection = self.connection();
+        if let Err(error) = connection.execute_batch("COMMIT") {
+            if !connection.is_autocommit() {
+                let _ = connection.execute_batch("ROLLBACK");
+            }
+            return Err(error.into());
+        }
+        Ok(result)
+    }
+
     fn migrate(&self) -> Result<()> {
         let mut connection = self.connection();
         let version: i64 =
@@ -856,6 +875,21 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transactions_nest_in_a_batch() {
+        let store = Store::open_in_memory().unwrap();
+        let recipients = ["alice".to_owned()];
+        let result = store
+            .in_transaction(|| {
+                assert!(!store.connection().is_autocommit());
+                store.log_sent(100, "alice", b"hello", true, &recipients, 1000)
+            })
+            .unwrap();
+        assert!(result.is_ok());
+        assert!(store.connection().is_autocommit());
+        assert!(store.sent_to("alice", 100).unwrap().is_some());
+    }
 
     #[test]
     fn plain_databases_are_encrypted_in_place() {

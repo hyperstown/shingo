@@ -95,6 +95,13 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   (`core/crates/shingo-core/src/lib.rs` ↔ `core/core_service.cpp`). Keep
   both sides in sync when changing either.
 - Schema changes go in a new entry of `MIGRATIONS` in `store.rs`.
+- Incoming envelopes that arrive together (up to 30, like Signal-Desktop's
+  decryptAndCacheBatch) are processed in one transaction
+  (`Receiver::process_batch`, `Store::in_transaction`) holding the
+  protocol lock, and acked once it's committed: one sync to disk per
+  batch instead of several per message. The store's own transactions
+  must therefore be `connection.savepoint()`, never `transaction()`,
+  which fails inside one.
 - The database is SQLCipher, whose crypto comes from the core's own
   provider (`sqlcipher.rs`, selected by `LIBSQLITE3_FLAGS` in
   `core/.cargo/config.toml`, which also hands libsqlite3-sys an empty
