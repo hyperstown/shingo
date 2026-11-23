@@ -15,7 +15,9 @@ namespace Window {
 // notification service: one per chat, replaced by newer messages and
 // closed once the chat is read. Plasma's inline replies send right away.
 // With the cooldown on, a busy chat notifies once per cooldown, unless a
-// message mentions us or replies to us.
+// message mentions us or replies to us. While catching up on what came
+// when we were away, like Signal-Desktop, only the newest one notifies,
+// once it's done.
 class Notifications final : public QObject {
 	Q_OBJECT
 
@@ -37,6 +39,7 @@ private Q_SLOTS:
 
 private:
 	void handle(const Data::Message &message);
+	void setCatchingUp(bool catchingUp);
 	[[nodiscard]] bool takeChatTurn(const Data::Message &message);
 	void show(const QString &conversationId, const Data::Message &message);
 	void close(const QString &conversationId);
@@ -55,6 +58,9 @@ private:
 	// newer message that has to replace it once it's there.
 	base::flat_map<QString, std::optional<Data::Message>> _pending;
 	crl::time _lastSound = 0;
+	// Until the server has sent everything it kept for us.
+	bool _catchingUp = true;
+	std::optional<Data::Message> _held;
 	// When each chat last notified, while the cooldown is on.
 	base::flat_map<QString, crl::time> _notified;
 

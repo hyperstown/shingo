@@ -141,6 +141,14 @@ Notifications::Notifications(
 		InvokeQueued(this, [=] { handle(message); });
 	}, _lifetime);
 
+	service->connectionStateValue(
+	) | rpl::on_next([=](Data::ConnectionState state) {
+		// After the messages that came before it, queued like them.
+		InvokeQueued(this, [=] {
+			setCatchingUp(state != Data::ConnectionState::Online);
+		});
+	}, _lifetime);
+
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return !conversation.unread;
@@ -172,11 +180,25 @@ void Notifications::handle(const Data::Message &message) {
 	}
 	const auto conversation = _session->conversation(message.conversationId);
 	if ((conversation && (conversation->muted || !conversation->unread))
-		|| _shown() == message.conversationId
-		|| !takeChatTurn(message)) {
+		|| _shown() == message.conversationId) {
+		return;
+	} else if (_catchingUp) {
+		_held = message;
+		return;
+	} else if (takeChatTurn(message)) {
+		show(message.conversationId, message);
+	}
+}
+
+void Notifications::setCatchingUp(bool catchingUp) {
+	if (_catchingUp == catchingUp) {
 		return;
 	}
-	show(message.conversationId, message);
+	_catchingUp = catchingUp;
+	// Checked again: what came after it may have read it on the phone.
+	if (const auto held = catchingUp ? std::nullopt : base::take(_held)) {
+		handle(*held);
+	}
 }
 
 bool Notifications::takeChatTurn(const Data::Message &message) {
