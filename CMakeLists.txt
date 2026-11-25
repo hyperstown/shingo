@@ -11,7 +11,7 @@ include(cmake/validate_special_target.cmake)
 
 project(Shingo
     LANGUAGES C CXX
-    VERSION 0.9.2
+    VERSION 0.9.3
     DESCRIPTION "Native Signal client"
 )
 
