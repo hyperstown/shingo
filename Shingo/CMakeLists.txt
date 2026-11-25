@@ -240,13 +240,16 @@ PRIVATE
 )
 
 target_include_directories(Shingo PRIVATE ${src_loc})
-target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}")
 
 # Builds are Shingo Nightly, with data of their own, unless they're a
-# release (scripts/release.sh).
+# release (scripts/release.sh). Their version says so, never the same as
+# a release's.
 option(SHINGO_RELEASE "Build Shingo itself rather than Shingo Nightly" OFF)
 if (SHINGO_RELEASE)
     target_compile_definitions(Shingo PRIVATE SHINGO_RELEASE)
+    target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}")
+else()
+    target_compile_definitions(Shingo PRIVATE SHINGO_VERSION="${PROJECT_VERSION}-dev")
 endif()
 
 # Recording voice messages, call sounds, the camera and the screen.

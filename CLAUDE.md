@@ -12,6 +12,11 @@ Native Signal client: Rust core (`core/`) + Qt/C++ UI on Telegram Desktop's
   titles and notifications. Only `scripts/release.sh` builds Shingo
   itself (`-DSHINGO_RELEASE=ON`), with `~/.local/share/Shingo`, so a
   release and a development build never share an account.
+- Versions: the version is in `CMakeLists.txt`, `core/Cargo.toml`,
+  `calls/Cargo.toml` and both `Cargo.lock`s; a release is a `Version
+  X.Y.Z` commit built with `scripts/release.sh`. Nightly shows it with
+  `-dev` after it, and the first change after a release bumps the patch
+  version, so a development build never shows a released number.
 - Rust tests: `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`;
   the calls library the same way with `-w $PWD/calls` and
   `--target-dir $PWD/build/Debug/calls-cargo` (its test places a real
