@@ -282,6 +282,7 @@ scripts/release.sh image    # rebuild the release image
 | `Shingo/lib_*`, `Shingo/codegen`, `cmake/` | Telegram Desktop's [desktop-app](https://github.com/desktop-app) libraries, pinned to tdesktop v7.2.5 |
 | `Shingo/ThirdParty/` | What those libraries build in: Hunspell, the QR code generator and others |
 | `podman/` | The build container, and the release container for the AppImage |
+| `docs/` | How the subsystems work (`architecture.md`) |
 
 The Rust core builds into `libshingocore.so`. The UI sends it commands and
 receives events, both as CBOR, through five C functions (see

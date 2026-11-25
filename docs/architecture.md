@@ -1,0 +1,129 @@
+# How Shingo works
+
+Notes on the subsystems and the Signal-Desktop code each one follows. Read
+the part you're changing first, and keep it current. Build rules and traps
+are in `CLAUDE.md`.
+
+## Sending
+
+- Messages to others go sealed (`sealed_sender.rs`): over an
+  unauthenticated connection `Outgoing` keeps, with our sender
+  certificate and the recipient's access key from their profile key.
+  The server turning one down marks them `sealed_sender` disabled and
+  the message goes again unsealed; messages to our own devices are never
+  sealed.
+- Group messages (`Outgoing::send_to_group`, Signal-Desktop's
+  `sendToGroup.preload.ts`) go with our sender key in one sealed
+  multi-recipient message to members with group send endorsements
+  (`group_send.rs`, kept from each group fetch and fetched again when
+  they run out), after a SenderKeyDistributionMessage to devices that
+  lack it (`sender_key_devices`); everyone else, or everyone when that
+  fails, gets 1:1 messages, sealed with the member's endorsement when
+  there's no access key.
+- Data messages are kept two weeks in `send_log` (`send_log.rs`,
+  Signal-Desktop's sendLog) and marked resendable: a retry request
+  (DecryptionErrorMessage) makes the device get our sender key again and
+  `Shared::answer_retry_requests` send the message to that person again.
+- `https.rs` follows Desktop's `_outerAjax`: a 30 s timeout, requests
+  that got no answer tried three times a second apart, and a storage
+  service 403 trusted only with `x-signal-timestamp` on it.
+
+## Receiving
+
+- Envelopes that arrive together (up to 30, Signal-Desktop's
+  decryptAndCacheBatch) are processed in one transaction
+  (`Receiver::process_batch`, `Store::in_transaction`) holding the
+  protocol lock, and acked once it's committed. Notifications wait until
+  the server's queue is empty, then only the newest one shows
+  (`window_notifications.cpp`, Desktop's
+  `pauseQueuesAndNotificationsOnSocketConnect`).
+- Message requests: whether a chat is accepted is `accepted_sql` in
+  `messages.rs` (Signal-Desktop's `isConversationAccepted`; calls use
+  `trusted_sql`). Until then the chat shows Block / Delete / Accept
+  instead of a composer, and we send no read receipts or typing there.
+- Others' profiles are fetched like Signal-Desktop's `doGetProfile`
+  (`Shared::fetch_profile`): sealed with their access key, versioned;
+  refused, sealed sender to them stops and the last key their profile
+  decrypted with (`last_profile_key`) or none asks signed in. A profile
+  that isn't found or a name that doesn't decrypt never clears the name
+  we had; the identity key a profile carries is kept.
+
+## Groups
+
+Group state comes from the storage service host via `groups::fetch`,
+which needs zkgroup auth credentials. Our changes go through
+`Shared::change_group` (Signal-Desktop's `modifyGroupV2`): fetch, build
+`GroupChange.Actions` from the `groups::*_change` builders, PATCH it
+(again on 409), show the signed change as a notice, fetch again, then send
+it to the members as a group update with the change in its
+`GroupContextV2`. Who is invited or asks to join is in `group_pending`,
+our role per group in `Conversation.group`.
+
+## Kinds of messages
+
+- Pins and group admins' deletes are in `pins.rs` (Signal-Desktop's
+  `PinnedMessages.preload.ts` and `canDeleteForEveryone.preload.ts`):
+  `pinned_messages` rows that the expiry loop drops when they run out,
+  a `GroupUpdate::Pinned` notice whose `Message.notice_target` the UI
+  jumps to, and `messages.deleted_by` for the admin who deleted a
+  message. The UI asks for a chat's pins with `load_pinned_messages`
+  and gets `pinned_messages` again whenever they change.
+- Polls (`polls.rs`) are messages whose body is the question, with a
+  `polls` row and one `poll_votes` row per voter holding their latest
+  vote (Signal-Desktop's voteCount decides which is latest). Votes and
+  endings change the poll message; ending also leaves a notice
+  (`GroupUpdate::PollEnded`, also in 1:1 chats).
+- Attachments at a negative position aren't files of the message: -1
+  is a link preview's picture, -2 a long text (`text/x-signal-plain`,
+  `long_text.rs`), whose download becomes the body, -3 a shared
+  contact's photo.
+- Shared contacts (`shared_contacts.rs`) are messages whose body is the
+  name, with the card as JSON in `shared_contacts`; "Message" follows
+  Signal-Desktop's `resolveSharedContact`, and the chat with a contact's
+  ACI is made only when it's clicked.
+- View-once messages (`view_once.rs`) are `messages.view_once` with their
+  one attachment until opened, then `viewed` without it; the UI reads the
+  file before telling the core, which erases it.
+- What Shingo can't show yet (payments, donations...) is stored as a
+  message whose body says what came, flagged `unsupported`
+  (`unsupported.rs`), so nothing arrives without a trace.
+
+## Files and media
+
+- Avatars and attachments are files under the data directory
+  (`avatars/`, `attachments/`), referenced from the database by relative
+  path and encrypted under a key derived from the database key
+  (`local_files.rs`). A plain database from before SQLCipher is
+  encrypted in place at startup.
+- Attachments download like Signal-Desktop's AttachmentDownloadManager:
+  six at a time, the one queued last first (`Store::claim_next_download`),
+  so a new message's photo or one the user clicked never waits behind a
+  transferred history's backlog; into `downloads/<id>` so a later try
+  resumes; 404 (403 on CDN 0) is final, other failures try again after
+  30 s, 5 min, 50 min and 6 h, then fail, and show as clickable while
+  they wait. Ones older than `attachments::TRANSIT_MAX_AGE` can't be on
+  Signal's servers and aren't queued (taken out at startup and after a
+  transfer).
+- Voice messages, audio and video play through Qt Multimedia's FFmpeg
+  backend from the decrypted file in memory: one app-wide
+  `Media::AudioPlayer` (`media/media_player.h`, on `Data::Session`) and
+  the viewer for video. What the sender's app didn't send (an audio
+  file's waveform and length, a video's length, size and first frame)
+  `Media::Prober` (`media/media_probe.h`) measures once and the core
+  keeps (`attachments.waveform`, `duration`, `thumbnail`). The seeded
+  chat with Bob has voice messages, an audio file and a short YUV4MPEG2
+  video, which FFmpeg plays without a codec. A played voice message is
+  `messages.viewed`, sent on as Signal's viewed receipt and sync.
+
+## Calls
+
+- Group calls: the calls library talks to Signal's call server itself
+  (ureq on rustls, `calls/src/http.rs`); the core gives it the members
+  and the token from /v2/groups/token. Group call messages
+  (CallMessage.opaque) go like other group messages, with our sender
+  key (`Outgoing::send_call_message_to_group`).
+- Call links: the calls library makes and parses their keys
+  (`shingo_calls_query`, answered at once) and talks to the call server;
+  the core makes the zkgroup presentations, keeps them in `call_links`
+  and syncs new ones with CallLinkUpdate. Their calls are group calls
+  whose conversation id is `link:<room id in hex>`.
