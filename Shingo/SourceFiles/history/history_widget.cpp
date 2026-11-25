@@ -187,6 +187,7 @@ Widget::Widget(
 , _topBarShadow(Window::Theme::CreateEdgeShadow(
 	this,
 	Window::Theme::EdgeShadowSide::Bottom))
+, _titleButton(Ui::CreateChild<Ui::AbstractButton>(_topBar.get()))
 , _title(Ui::CreateChild<Ui::FlatLabel>(
 	_topBar.get(),
 	QString(),
@@ -352,6 +353,9 @@ void Widget::setupTopBar() {
 	_infoToggle->setClickedCallback([=] {
 		_infoToggleRequests.fire({});
 	});
+	_titleButton->setClickedCallback([=] {
+		_infoToggleRequests.fire({});
+	});
 	_searchButton->setClickedCallback([=] {
 		_searchRequests.fire({});
 	});
@@ -391,17 +395,7 @@ void Widget::setupTopBar() {
 		updateStatus();
 		updateGeometry();
 	}, lifetime());
-	_topBar->setCursor(style::cur_pointer);
-	base::install_event_filter(_topBar, [=](not_null<QEvent*> e) {
-		if (e->type() == QEvent::MouseButtonRelease) {
-			const auto mouse = static_cast<QMouseEvent*>(e.get());
-			if (mouse->button() == Qt::LeftButton
-				&& _topBar->rect().contains(mouse->pos())) {
-				_infoToggleRequests.fire({});
-			}
-		}
-		return base::EventFilterResult::Continue;
-	});
+	_titleButton->setCursor(style::cur_pointer);
 }
 
 void Widget::showMenu() {
@@ -553,7 +547,7 @@ void Widget::setupTopDock() {
 	// Like a Mac app's toolbar, the header moves the window; a click on
 	// it opens the info, so a double click doesn't maximize.
 	Window::MarkTitleArea(this, Window::TitleArea::Full);
-	Window::MarkTitleArea(_topBar, Window::TitleArea::Drag);
+	Window::MarkTitleArea(_topBar, Window::TitleArea::Full);
 	_topBar->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_topBar);
@@ -2053,6 +2047,13 @@ void Widget::updateGeometry() {
 		1));
 	_status->moveToLeft(padding.left() + dots, st::historyTopBarStatusTop);
 	_typingDots->moveToLeft(padding.left(), st::historyTopBarStatusTop);
+	_titleButton->setGeometry(
+		padding.left(),
+		0,
+		std::max(
+			_title->width(),
+			hasStatus ? (dots + _status->width()) : 0),
+		barHeight);
 
 	// The composer and the bars over it on their floating card.
 	const auto &dock = st::historyComposeDockMargins;

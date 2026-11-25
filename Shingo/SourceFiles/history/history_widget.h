@@ -15,6 +15,7 @@ class Session;
 } // namespace Data
 
 namespace Ui {
+class AbstractButton;
 class BoxContent;
 class FlatButton;
 class FlatLabel;
@@ -171,6 +172,9 @@ private:
 
 	not_null<Ui::RpWidget*> _topBar;
 	const not_null<Ui::RpWidget*> _topBarShadow;
+	// The chat's name and status, which open its info; the rest of the
+	// header moves the window.
+	const not_null<Ui::AbstractButton*> _titleButton;
 	not_null<Ui::FlatLabel*> _title;
 	not_null<Ui::FlatLabel*> _status;
 	// Before the status while someone types.
