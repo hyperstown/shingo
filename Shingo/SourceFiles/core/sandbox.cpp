@@ -1,11 +1,32 @@
 // This file is part of Shingo, a native Signal client.
 #include "core/sandbox.h"
 
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/fields/masked_input_field.h"
+
 #include <QtCore/QFileInfo>
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
+#include <QtWidgets/QStyle>
 
 namespace Core {
+namespace {
+
+// The desktop's style frames a text field that gets the focus from the
+// keyboard (Breeze's Style::event, told by Qt of each new focus). Ours
+// draw their focus themselves, so it isn't told of theirs; other fields,
+// like a file dialog's, keep the frame.
+[[nodiscard]] bool OwnFieldFocusForStyle(QObject *receiver, QEvent *e) {
+	if (e->type() != QEvent::FocusIn || !qobject_cast<QStyle*>(receiver)) {
+		return false;
+	}
+	const auto focused = QApplication::focusWidget();
+	return focused
+		&& (qobject_cast<Ui::MaskedInputField*>(focused)
+			|| dynamic_cast<Ui::InputField*>(focused->parentWidget()));
+}
+
+} // namespace
 
 Sandbox::Sandbox(int &argc, char **argv)
 : QApplication(argc, argv) {
@@ -123,6 +144,8 @@ bool Sandbox::notify(QObject *receiver, QEvent *e) {
 		if (!weak) {
 			return true;
 		}
+	} else if (OwnFieldFocusForStyle(receiver, e)) {
+		return true;
 	}
 	return QApplication::notify(receiver, e);
 }
