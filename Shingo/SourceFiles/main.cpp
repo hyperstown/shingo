@@ -19,6 +19,8 @@
 #include "ui/emoji_config.h"
 #include "ui/style/style_core_scale.h"
 
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QInputMethodEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QScreen>
@@ -26,6 +28,8 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMimeData>
+#include <QtCore/QUrl>
 #include <QtWidgets/QAbstractScrollArea>
 #include <QtWidgets/QMessageBox>
 #include <qpa/qplatformscreen.h>
@@ -42,7 +46,9 @@ constexpr auto kScreenshotDelay = crl::time(1500);
 // "d:x,y" presses the mouse there and holds it, "v:x,y" moves it while
 // held and "u:x,y" releases it. "s:x,y,delta" turns the mouse wheel
 // there, up for a positive delta (120 is one notch). "text:..." types the
-// text in the focused widget, "wait" just waits a step.
+// text in the focused widget, "wait" just waits a step. "copy:path" puts
+// a file on the clipboard as a file manager does, "copy-image:path" a
+// picture as a browser does, for "key:Ctrl+V".
 // Menus take clicks only once the mouse moved over them a few times.
 void Click(not_null<QWidget*> window, QPoint point, int moves = 1) {
 	const auto target = window->childAt(point);
@@ -154,9 +160,18 @@ void PressKey(not_null<QWidget*> window, const QString &name) {
 	}
 	// "key:a" types the letter too.
 	const auto text = (name.size() == 1) ? name : QString();
+	// The press may close what took it, like Esc a box.
+	const auto weak = QPointer<QWidget>(target);
 	for (const auto type : { QEvent::KeyPress, QEvent::KeyRelease }) {
-		auto event = QKeyEvent(type, key[0].key(), Qt::NoModifier, text);
-		QCoreApplication::sendEvent(target, &event);
+		if (!weak) {
+			break;
+		}
+		auto event = QKeyEvent(
+			type,
+			key[0].key(),
+			key[0].keyboardModifiers(),
+			text);
+		QCoreApplication::sendEvent(weak.data(), &event);
 	}
 }
 
@@ -211,6 +226,14 @@ void Step(not_null<QWidget*> window, const QString &step) {
 			event.setCommitString(step.mid(5));
 			QCoreApplication::sendEvent(target, &event);
 		}
+	} else if (step.startsWith(u"copy:"_q)) {
+		// As a file manager copies a file.
+		const auto data = new QMimeData();
+		data->setUrls({ QUrl::fromLocalFile(step.mid(5)) });
+		QGuiApplication::clipboard()->setMimeData(data);
+	} else if (step.startsWith(u"copy-image:"_q)) {
+		// As a browser copies a picture.
+		QGuiApplication::clipboard()->setImage(QImage(step.mid(11)));
 	} else if (step == u"wait"_q) {
 	} else if (step.startsWith(u"s:"_q)) {
 		const auto values = step.mid(2).split(',');
