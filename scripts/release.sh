@@ -41,6 +41,8 @@ case "${1:-build}" in
 		run bash -c "
 			set -e
 			source /opt/rh/gcc-toolset-14/enable
+			scripts/prune-cargo.sh $dir/build/cargo core
+			scripts/prune-cargo.sh $dir/build/calls-cargo calls
 			# OpenGL as libGL.so.1, like Qt's own libraries: GLVND's
 			# libOpenGL.so.0 is missing from many installations. Configured
 			# each time, so a build from before is Shingo rather than

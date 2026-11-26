@@ -73,6 +73,9 @@ boring-sys = { git = "https://github.com/signalapp/boring", tag = "signal-v5.2.0
 # Crypto in unoptimized dependencies is painfully slow, even for debugging.
 [profile.dev.package."*"]
 opt-level = 2
+# Line numbers are enough in their backtraces; full debug info is most of
+# the build directory.
+debug = "line-tables-only"
 
 [profile.release]
 overflow-checks = true

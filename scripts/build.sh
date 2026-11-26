@@ -50,6 +50,8 @@ case "${1:-Debug}" in
 		dir="build/$config"
 		run bash -c "
 			set -e
+			scripts/prune-cargo.sh $dir/cargo core
+			scripts/prune-cargo.sh $dir/calls-cargo calls
 			[[ -f $dir/build.ninja ]] || cmake -S . -B $dir -G Ninja \
 				-DCMAKE_BUILD_TYPE=$config \
 				-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
