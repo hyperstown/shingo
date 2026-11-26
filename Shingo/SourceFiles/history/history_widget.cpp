@@ -175,6 +175,13 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 	return result;
 }
 
+// Above and below the field, so that a line of text is centered on the
+// buttons beside it, and more lines grow the composer upwards.
+[[nodiscard]] int FieldVerticalSkip() {
+	const auto line = st::historyComposeField.style.font->height;
+	return std::max((st::historySend.height - line) / 2, 0);
+}
+
 } // namespace
 
 Widget::Widget(
@@ -2002,9 +2009,8 @@ int Widget::composerHeight() const {
 		// Above the card's outline.
 		return _request->height() + st::lineWidth;
 	}
-	const auto &margins = st::historyComposeFieldMargins;
 	return std::max(
-		margins.top() + _field->height() + margins.bottom(),
+		2 * FieldVerticalSkip() + _field->height(),
 		st::historySend.height);
 }
 
@@ -2082,13 +2088,12 @@ void Widget::updateGeometry() {
 		contentWidth - dock.left() - dock.right(),
 		1);
 	const auto cardBottom = height() - dock.bottom();
-	const auto &margins = st::historyComposeFieldMargins;
 	const auto timer = _timer->isHidden() ? 0 : _timer->width();
 	const auto emoji = _emoji->isHidden() ? 0 : _emoji->width();
 	_field->resizeToWidth(std::max(
 		cardWidth
 			- _attach->width()
-			- margins.right()
+			- st::historyComposeFieldSkip
 			- timer
 			- emoji
 			- _send->width(),
@@ -2101,7 +2106,7 @@ void Widget::updateGeometry() {
 	_unblock->setGeometry(radius, line, cardWidth - 2 * radius, composer - 2 * line);
 	_request->moveToLeft(0, 0);
 	_attach->moveToLeft(0, composer - _attach->height());
-	_field->moveToLeft(_attach->width(), margins.top());
+	_field->moveToLeft(_attach->width(), FieldVerticalSkip());
 	_send->moveToRight(0, composer - _send->height());
 	_emoji->moveToRight(_send->width(), composer - _emoji->height());
 	_timer->moveToRight(

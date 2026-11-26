@@ -237,7 +237,8 @@ historyComposeField: InputField(defaultInputField) {
 	textFg: historyComposeAreaFg;
 	// The composer behind it shows, which backdrop themes see through.
 	textBg: transparent;
-	heightMin: 36px;
+	// One line: the composer centers it on its buttons.
+	heightMin: 1px;
 	heightMax: 224px;
 	placeholderFg: placeholderFg;
 	placeholderFgActive: placeholderFgActive;
@@ -251,7 +252,7 @@ historyComposeField: InputField(defaultInputField) {
 	borderActive: 0px;
 	duration: 100;
 }
-historyComposeFieldMargins: margins(16px, 13px, 4px, 0px);
+historyComposeFieldSkip: 4px;
 // The composer floats over the bottom of the chat as a rounded card,
 // apart from its edges like a floating panel; the messages go on behind.
 historyComposeDockMargins: margins(10px, 0px, 10px, 10px);
