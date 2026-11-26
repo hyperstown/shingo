@@ -146,7 +146,11 @@ private:
 	// Lets the user pick files to send; `filter` as in QFileDialog.
 	void chooseFiles(const QString &filter = QString());
 	void showTimerMenu();
+	// Prepares them off the main thread, then asks to send them.
 	void sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare);
+	void sendPreparedFiles(
+		const QString &id,
+		std::vector<Data::OutgoingFile> files);
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
 	void markRead();
 	void markReadIfActive();

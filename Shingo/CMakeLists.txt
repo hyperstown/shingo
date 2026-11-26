@@ -130,6 +130,8 @@ PRIVATE
     history/history_reactions.h
     history/history_seen_action.cpp
     history/history_seen_action.h
+    history/history_send_files_box.cpp
+    history/history_send_files_box.h
     history/history_voice_record.cpp
     history/history_voice_record.h
     history/history_widget.cpp

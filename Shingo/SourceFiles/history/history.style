@@ -124,6 +124,13 @@ msgDateImgDelta: 4px;
 msgDateImgPadding: point(8px, 2px);
 
 historyFileDocument: icon {{ "history_file_document", historyFileInIconFg }};
+
+// The box confirming files to send.
+historySendFilesRadius: 8px;
+historySendFilesPreviewMaxHeight: 320px;
+historySendFilesThumbSkip: 4px;
+historySendFilesRowPadding: margins(24px, 6px, 24px, 6px);
+historySendFilesCaptionPadding: margins(24px, 12px, 24px, 8px);
 historyFilePlay: icon {{ "history_file_play", historyFileInIconFg }};
 historyFilePause: icon {{ "history_file_pause", historyFileInIconFg }};
 

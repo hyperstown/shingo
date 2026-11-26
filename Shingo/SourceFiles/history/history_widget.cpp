@@ -14,6 +14,7 @@
 #include "history/history_chat_actions.h"
 #include "history/history_choose_theme.h"
 #include "history/history_contact_box.h"
+#include "history/history_send_files_box.h"
 #include "history/history_forward_box.h"
 #include "history/history_list.h"
 #include "history/history_edit_history_box.h"
@@ -1496,28 +1497,46 @@ bool Widget::sendMimeData(not_null<const QMimeData*> data) {
 void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
 	if (!canSend() || _id.isEmpty() || tooLong(composedText())) {
 		return;
-	} else if (confirmSafety([=] { sendFiles(prepare); })) {
+	}
+	// Re-encoding big photos takes a moment, so it runs off the UI thread.
+	const auto id = _id;
+	crl::async([=, weak = base::make_weak(this)] {
+		auto files = prepare();
+		crl::on_main(weak, [=, files = std::move(files)]() mutable {
+			if (files.empty() || id != _id) {
+				return;
+			}
+			const auto shared = std::make_shared<
+				std::vector<Data::OutgoingFile>>(files);
+			_showBox(Box(
+				SendFilesBox,
+				_session.get(),
+				std::move(files),
+				composedText(),
+				[=] { sendPreparedFiles(id, *shared); }));
+		});
+	});
+}
+
+void Widget::sendPreparedFiles(
+		const QString &id,
+		std::vector<Data::OutgoingFile> files) {
+	if (id != _id
+		|| !canSend()
+		|| files.empty()
+		|| tooLong(composedText())) {
+		return;
+	} else if (confirmSafety([=] { sendPreparedFiles(id, files); })) {
 		return;
 	}
 	cancelEditing();
-	const auto id = _id;
 	const auto caption = composedText();
 	_session->typing().sent(id);
 	const auto quote = replyQuote();
 	cancelReplying();
 	_field->clear();
 	_scroll->scrollToY(_scroll->scrollTopMax());
-
-	// Re-encoding big photos takes a moment, so it runs off the UI thread.
-	const auto service = _session->service();
-	crl::async([=] {
-		auto files = prepare();
-		crl::on_main(service, [=, files = std::move(files)] {
-			if (!files.empty()) {
-				service->sendFiles(id, caption, files, quote);
-			}
-		});
-	});
+	_session->service()->sendFiles(id, caption, files, quote);
 }
 
 void Widget::showMedia(Data::MediaGallery gallery) {

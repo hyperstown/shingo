@@ -47,7 +47,9 @@ its part before changing one, and keep it current.
   context menu, `menu:Delete` pick its item, `m:x,y` click in the menu,
   `key:Up` (`key:a` types it), `text:...` type, `d:`/`v:`/`u:x,y` press,
   move and release, `w:x,y` click in another window, `s:x,y,delta` wheel
-  (120 a notch, positive is up), `wait` a step. Qt's warnings go to the
+  (120 a notch, positive is up), `wait` a step, `copy:path` /
+  `copy-image:path` a file or a picture to the clipboard for
+  `key:Ctrl+V`. Qt's warnings go to the
   journal unless `QT_FORCE_STDERR_LOGGING=1`.
 - Fakes: `SHINGO_FAKE_TYPING=chat:sender,...` (with `SHINGO_OFFLINE`)
   starts typing a second in; `SHINGO_FAKE_MICROPHONE=1` records a tone;
