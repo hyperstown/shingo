@@ -3,6 +3,7 @@
 // Metrics follow Telegram Desktop's chat.style and chat_helpers.style.
 using "ui/basic.style";
 using "ui/widgets/widgets.style";
+using "chat_helpers/chat_helpers.style";
 
 historyTopBarHeight: 54px;
 historyTopBarPadding: margins(16px, 8px, 16px, 8px);
@@ -130,7 +131,57 @@ historySendFilesRadius: 8px;
 historySendFilesPreviewMaxHeight: 320px;
 historySendFilesThumbSkip: 4px;
 historySendFilesRowPadding: margins(24px, 6px, 24px, 6px);
-historySendFilesCaptionPadding: margins(24px, 12px, 24px, 8px);
+historySendFilesCaptionPadding: margins(24px, 4px, 24px, 8px);
+historySendFilesOptionPadding: margins(24px, 10px, 24px, 2px);
+historySendFilesCaption: InputField(defaultInputField) {
+	textMargins: margins(0px, 28px, 40px, 4px);
+}
+historySendFilesEmoji: IconButton(historyAttachEmoji) {
+	icon: icon {{ "chat/input_smile_face", historyComposeIconFg }};
+	iconOver: icon {{ "chat/input_smile_face", historyComposeIconFgOver }};
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: windowBgOver;
+	}
+}
+historySendFilesEmojiBottom: -6px;
+// Edit and remove over a photo, on the dark of its time.
+historySendFilesItemButton: IconButton(defaultIconButton) {
+	width: 30px;
+	height: 28px;
+	rippleAreaPosition: point(1px, 0px);
+	rippleAreaSize: 28px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: msgDateImgBgOver;
+	}
+}
+historySendFilesEdit: IconButton(historySendFilesItemButton) {
+	icon: icon {{ "editor/edit-16x16", msgDateImgFg }};
+	iconOver: icon {{ "editor/edit-16x16", msgDateImgFg }};
+}
+historySendFilesRemove: IconButton(historySendFilesItemButton) {
+	icon: icon {{ "editor/remove-16x16", msgDateImgFg }};
+	iconOver: icon {{ "editor/remove-16x16", msgDateImgFg }};
+}
+historySendFilesItemSkip: 6px;
+historySendFilesItemPadding: 2px;
+// And beside a file.
+historySendFilesRowButton: IconButton(historySendFilesItemButton) {
+	width: 32px;
+	height: 32px;
+	rippleAreaPosition: point(0px, 0px);
+	rippleAreaSize: 32px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: windowBgOver;
+	}
+}
+historySendFilesRowEdit: IconButton(historySendFilesRowButton) {
+	icon: icon {{ "editor/edit-16x16", menuIconFg }};
+	iconOver: icon {{ "editor/edit-16x16", menuIconFgOver }};
+}
+historySendFilesRowRemove: IconButton(historySendFilesRowButton) {
+	icon: icon {{ "editor/remove-16x16", menuIconFg }};
+	iconOver: icon {{ "editor/remove-16x16", menuIconFgOver }};
+}
 historyFilePlay: icon {{ "history_file_play", historyFileInIconFg }};
 historyFilePause: icon {{ "history_file_pause", historyFileInIconFg }};
 

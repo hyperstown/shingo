@@ -44,6 +44,7 @@ class PinnedBar;
 class SendButton;
 class MentionsPanel;
 class VoiceRecordBar;
+struct SendFilesOptions;
 
 // The right column: one conversation with its composer.
 class Widget final : public Ui::RpWidget {
@@ -146,11 +147,13 @@ private:
 	// Lets the user pick files to send; `filter` as in QFileDialog.
 	void chooseFiles(const QString &filter = QString());
 	void showTimerMenu();
-	// Prepares them off the main thread, then asks to send them.
-	void sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare);
+	// Reads them off the main thread, then asks to send them.
+	void sendFiles(Fn<std::vector<Data::OutgoingFile>()> read);
+	void sendChosenFiles(const QString &id, SendFilesOptions options);
 	void sendPreparedFiles(
 		const QString &id,
-		std::vector<Data::OutgoingFile> files);
+		std::vector<Data::OutgoingFile> files,
+		bool viewOnce);
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
 	void markRead();
 	void markReadIfActive();

@@ -253,6 +253,9 @@ pub enum Command {
         quote: Option<i64>,
         #[serde(default)]
         quote_thumbnail: Option<String>,
+        /// A photo or video to open once, without a caption or quote.
+        #[serde(default)]
+        view_once: bool,
     },
     /// A voice message: what the microphone recorded as 16-bit mono
     /// samples in a file under tmp/, which is taken away.
@@ -2074,7 +2077,20 @@ impl Shared {
         ranges: Vec<BodyRange>,
         files: Vec<OutgoingFile>,
         quote: Option<QuoteRef>,
+        view_once: bool,
     ) {
+        // Signal-Desktop's isViewOnceEligible: one photo or video without
+        // a quote, and its composer drops the text.
+        let view_once = view_once
+            && quote.is_none()
+            && matches!(files.as_slice(), [file]
+                if file.content_type.starts_with("image/")
+                    || file.content_type.starts_with("video/"));
+        let (body, ranges) = if view_once {
+            (String::new(), Vec::new())
+        } else {
+            (body, ranges)
+        };
         let mut uploads = Vec::with_capacity(files.len());
         for file in &files {
             match self.store_outgoing_file(file) {
@@ -2086,7 +2102,7 @@ impl Shared {
                 }
             }
         }
-        self.send_message(conversation_id, body, ranges, uploads, quote, None, None)
+        self.send_message(conversation_id, body, ranges, uploads, quote, None, None, view_once)
             .await;
     }
 
@@ -2153,8 +2169,17 @@ impl Shared {
             },
             data: Some(note.mp3),
         };
-        self.send_message(conversation_id, String::new(), Vec::new(), vec![upload], quote, None, None)
-            .await;
+        self.send_message(
+            conversation_id,
+            String::new(),
+            Vec::new(),
+            vec![upload],
+            quote,
+            None,
+            None,
+            false,
+        )
+        .await;
     }
 
     /// Sends messages again to other conversations, like Signal does:
@@ -2196,7 +2221,16 @@ impl Shared {
                 match uploads.and_then(|uploads| Ok((uploads, preview?))) {
                     Ok((uploads, preview)) => {
                         self.clone()
-                            .send_message(conversation_id.clone(), body, ranges, uploads, None, preview, None)
+                            .send_message(
+                                conversation_id.clone(),
+                                body,
+                                ranges,
+                                uploads,
+                                None,
+                                preview,
+                                None,
+                                false,
+                            )
                             .await;
                     }
                     Err(error) => {
@@ -2227,6 +2261,7 @@ impl Shared {
         Ok((long_text::trim(body), Some(pointer)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_message(
         self: Arc<Self>,
         conversation_id: String,
@@ -2236,6 +2271,7 @@ impl Shared {
         quote: Option<QuoteRef>,
         preview: Option<PreviewUpload>,
         poll: Option<polls::NewPoll>,
+        view_once: bool,
     ) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             log::error!("can't send before linking");
@@ -2306,6 +2342,22 @@ impl Shared {
                 }
             },
             None => message,
+        };
+        let message = if view_once {
+            match self
+                .store
+                .mark_view_once(message.id)
+                .and_then(|()| self.store.message(message.id))
+            {
+                Ok(Some(message)) => message,
+                Ok(None) => return,
+                Err(error) => {
+                    log::error!("failed to store a view-once message: {error}");
+                    return;
+                }
+            }
+        } else {
+            message
         };
         self.wanted.expiry.notify_one();
         if let Err(error) = self.store.unarchive_for_message(&conversation_id) {
@@ -2399,6 +2451,7 @@ impl Shared {
                             .iter()
                             .map(|preview| link_previews::to_proto(preview, preview_pointer.clone()))
                             .collect(),
+                        is_view_once: view_once.then_some(true),
                         poll_create: poll.as_ref().map(polls::NewPoll::to_proto),
                         required_protocol_version: poll.as_ref().map(|_| {
                             proto::data_message::ProtocolVersion::Polls as u32
@@ -2427,6 +2480,14 @@ impl Shared {
                     log::error!("database error: {error}");
                 }
             }
+        }
+        // Ours are erased once they're sent, like Signal-Desktop's
+        // sendNormalMessage does.
+        if view_once
+            && result.is_ok()
+            && let Err(error) = self.store.remove_attachments(message.id)
+        {
+            log::error!("failed to erase a view-once message we sent: {error}");
         }
         if let Err(error) = outgoing.finish(&message, status) {
             log::error!("failed to update message status: {error}");
@@ -5600,7 +5661,7 @@ impl Core {
                 self.runtime.spawn(async move {
                     let preview = preview.and_then(|preview| shared.outgoing_preview(&body, preview));
                     shared
-                        .send_message(conversation_id, body, ranges, Vec::new(), quote, preview, None)
+                        .send_message(conversation_id, body, ranges, Vec::new(), quote, preview, None, false)
                         .await;
                 });
             }
@@ -5614,13 +5675,17 @@ impl Core {
                 files,
                 quote,
                 quote_thumbnail,
+                view_once,
             } => {
                 let quote = QuoteRef::new(quote, quote_thumbnail);
-                self.runtime.spawn(
-                    self.shared
-                        .clone()
-                        .send_files(conversation_id, body, ranges, files, quote),
-                );
+                self.runtime.spawn(self.shared.clone().send_files(
+                    conversation_id,
+                    body,
+                    ranges,
+                    files,
+                    quote,
+                    view_once,
+                ));
             }
             Command::SendVoice {
                 conversation_id,
@@ -5926,6 +5991,7 @@ impl Core {
                             None,
                             None,
                             Some(poll),
+                            false,
                         ));
                     }
                     None => shared.push_error("A poll needs a question and 2 to 10 options."),

@@ -1,12 +1,8 @@
 // This file is part of Shingo, a native Signal client.
 #pragma once
 
-#include "data/data_text.h"
 #include "data/data_types.h"
-
-namespace Data {
-class Session;
-} // namespace Data
+#include "ui/text/text_entity.h"
 
 namespace Ui {
 class GenericBox;
@@ -14,14 +10,30 @@ class GenericBox;
 
 namespace History {
 
-// Files about to be sent, pasted, dropped or chosen, to confirm first:
-// photos as a preview, other files as they show in the chat, and the
-// composer's text that goes along as their caption. Enter sends.
+struct SendFilesOptions {
+	std::vector<Data::OutgoingFile> files;
+	bool highQuality = false;
+	bool viewOnce = false;
+};
+
+struct SendFilesDescriptor {
+	std::vector<Data::OutgoingFile> files;
+	TextWithTags caption;
+	// Not when replying: Signal-Desktop's isViewOnceEligible.
+	bool canViewOnce = false;
+	// The caption as the box closes, for the composer to keep.
+	Fn<void(TextWithTags)> keepCaption;
+	Fn<void(SendFilesOptions)> send;
+};
+
+// Files about to be sent, pasted, dropped or chosen, to confirm first,
+// with what Signal-Desktop lets a message carry: up to 32 photos and
+// videos or one other file. Photos show as a preview, with buttons to
+// edit or remove each; other files as they show in the chat. The caption
+// is the composer's text, and photos go at standard or high quality; one
+// photo or video can go to be opened once, without a caption.
 void SendFilesBox(
 	not_null<Ui::GenericBox*> box,
-	not_null<Data::Session*> session,
-	std::vector<Data::OutgoingFile> files,
-	Data::FormattedText caption,
-	Fn<void()> send);
+	SendFilesDescriptor descriptor);
 
 } // namespace History

@@ -140,6 +140,11 @@ void SetUsedReactionsSetting(const QStringList &list);
 [[nodiscard]] bool LinkPreviewsSetting();
 void SetLinkPreviewsSetting(bool enabled);
 
+// Photos sent at Signal-Desktop's high quality rather than its standard
+// one, its "Sent media quality". Each send can choose otherwise.
+[[nodiscard]] bool HighQualityMediaSetting();
+void SetHighQualityMediaSetting(bool enabled);
+
 // Underlining misspelled words, with the dictionaries enabled by their
 // language ids, and downloading the ones for our languages by itself.
 [[nodiscard]] bool SpellcheckerSetting();

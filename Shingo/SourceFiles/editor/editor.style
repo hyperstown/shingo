@@ -1,0 +1,138 @@
+// This file is part of Shingo, a native Signal client.
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+// The photo editor, over the whole window in the media viewer's colors,
+// with Signal's icons.
+photoEditorPadding: margins(32px, 68px, 32px, 24px);
+photoEditorTopSkip: 12px;
+photoEditorBarHeight: 48px;
+photoEditorBarBottom: 20px;
+photoEditorBarPadding: margins(6px, 0px, 6px, 0px);
+photoEditorBarSkip: 2px;
+photoEditorBarDivider: 17px;
+photoEditorBarDividerHeight: 24px;
+
+photoEditorButton: IconButton(defaultIconButton) {
+	width: 40px;
+	height: 40px;
+	rippleAreaPosition: point(2px, 2px);
+	rippleAreaSize: 36px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: mediaviewMenuBgRipple;
+	}
+}
+photoEditorClose: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/close-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/close-20x20", mediaviewControlFg }};
+}
+photoEditorUndo: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/undo-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/undo-20x20", mediaviewControlFg }};
+}
+photoEditorRedo: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/redo-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/redo-20x20", mediaviewControlFg }};
+}
+photoEditorDraw: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/draw-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/draw-20x20", mediaviewControlFg }};
+}
+photoEditorText: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/text-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/text-20x20", mediaviewControlFg }};
+}
+photoEditorCrop: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/crop-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/crop-20x20", mediaviewControlFg }};
+}
+photoEditorPen: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/draw-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/draw-20x20", mediaviewControlFg }};
+}
+photoEditorHighlighter: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/highlighter-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/highlighter-20x20", mediaviewControlFg }};
+}
+photoEditorWidthThin: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/width_thin-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/width_thin-20x20", mediaviewControlFg }};
+}
+photoEditorWidthRegular: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/width_regular-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/width_regular-20x20", mediaviewControlFg }};
+}
+photoEditorWidthMedium: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/width_medium-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/width_medium-20x20", mediaviewControlFg }};
+}
+photoEditorWidthHeavy: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/width_heavy-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/width_heavy-20x20", mediaviewControlFg }};
+}
+photoEditorTextRegular: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/text-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/text-20x20", mediaviewControlFg }};
+}
+photoEditorTextHighlight: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/text_highlight-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/text_highlight-20x20", mediaviewControlFg }};
+}
+photoEditorTextOutline: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/text_outline-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/text_outline-20x20", mediaviewControlFg }};
+}
+photoEditorRotate: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/rotate-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/rotate-20x20", mediaviewControlFg }};
+}
+photoEditorFlip: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/flip-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/flip-20x20", mediaviewControlFg }};
+}
+photoEditorLock: IconButton(photoEditorButton) {
+	icon: icon {{ "editor/unlock-20x20", mediaviewControlFg }};
+	iconOver: icon {{ "editor/unlock-20x20", mediaviewControlFg }};
+}
+photoEditorLocked: icon {{ "editor/lock-20x20", mediaviewControlFg }};
+
+photoEditorTextButton: RoundButton(defaultActiveButton) {
+	textFg: mediaviewControlFg;
+	textFgOver: mediaviewControlFg;
+	textBg: mediaviewMenuBg;
+	textBgOver: mediaviewMenuBgOver;
+	width: -24px;
+	height: 32px;
+	textTop: 7px;
+	radius: 16px;
+	ripple: RippleAnimation(defaultRippleAnimation) {
+		color: mediaviewMenuBgRipple;
+	}
+}
+photoEditorDone: RoundButton(defaultActiveButton) {
+	width: -36px;
+	height: 36px;
+	textTop: 9px;
+	radius: 18px;
+	style: semiboldTextStyle;
+}
+
+photoEditorSlider: size(160px, 32px);
+photoEditorSliderLine: 8px;
+photoEditorSliderKnob: 18px;
+photoEditorSliderKnobBorder: 2px;
+
+// Lines, texts and the crop in the picture, in screen pixels.
+// Signal-Desktop's DrawWidth.
+photoEditorWidthThinSize: 2px;
+photoEditorWidthRegularSize: 4px;
+photoEditorWidthMediumSize: 12px;
+photoEditorWidthHeavySize: 24px;
+photoEditorCropHandle: 18px;
+photoEditorCropHandleWidth: 3px;
+photoEditorCropMin: 48px;
+photoEditorCropGrab: 16px;
+photoEditorItemHandle: 8px;
+photoEditorItemMargin: 8px;
+photoEditorCaretWidth: 2px;
+photoEditorTextMin: 12px;

@@ -24,6 +24,16 @@ are in `CLAUDE.md`.
   Signal-Desktop's sendLog) and marked resendable: a retry request
   (DecryptionErrorMessage) makes the device get our sender key again and
   `Shared::answer_retry_requests` send the message to that person again.
+- Files go through a box first (`history_send_files_box.cpp`), with
+  what Signal-Desktop's processAttachment lets a message carry: up to 32
+  photos and videos, or one other file. Photos are re-encoded only when
+  sent (`Media::PrepareFiles`), like its scaleImageToLevel at its
+  standard level or the high one ("Send photos in high quality", or the
+  box's choice), so the editor (`editor/photo_editor.cpp`, its
+  MediaEditor without stickers: crop, rotate, flip, draw, text) changes
+  the original. One photo or video can go view-once, without a caption
+  or quote: `is_view_once`, and ours are erased once sent, as its
+  sendNormalMessage does.
 - `https.rs` follows Desktop's `_outerAjax`: a 30 s timeout, requests
   that got no answer tried three times a second apart, and a storage
   service 403 trusted only with `x-signal-timestamp` on it.

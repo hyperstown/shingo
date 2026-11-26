@@ -944,7 +944,8 @@ void Service::sendFiles(
 		const QString &conversationId,
 		const Data::FormattedText &caption,
 		const std::vector<Data::OutgoingFile> &files,
-		const Data::OutgoingQuote &quote) {
+		const Data::OutgoingQuote &quote,
+		bool viewOnce) {
 	auto list = QCborArray();
 	for (const auto &file : files) {
 		list.append(QCborMap{
@@ -961,6 +962,7 @@ void Service::sendFiles(
 		{ u"body"_q, caption.body },
 		{ u"ranges"_q, SerializeRanges(caption.ranges) },
 		{ u"files"_q, list },
+		{ u"view_once"_q, viewOnce },
 	};
 	AddQuote(map, quote);
 	send(map);

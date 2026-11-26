@@ -24,6 +24,7 @@ set(style_files
     chat_helpers/chat_helpers.style
     contacts/contacts.style
     dialogs/dialogs.style
+    editor/editor.style
     export/export.style
     history/history.style
     info/info.style
@@ -106,6 +107,8 @@ PRIVATE
     dialogs/dialogs_list.h
     dialogs/dialogs_widget.cpp
     dialogs/dialogs_widget.h
+    editor/photo_editor.cpp
+    editor/photo_editor.h
     export/export_box.cpp
     export/export_box.h
     history/history_chat_actions.cpp

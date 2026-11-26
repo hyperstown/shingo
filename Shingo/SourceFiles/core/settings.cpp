@@ -304,6 +304,14 @@ void SetLinkPreviewsSetting(bool enabled) {
 	Set(u"chat/link_previews"_q, enabled);
 }
 
+bool HighQualityMediaSetting() {
+	return Get(u"chat/high_quality_media"_q, false);
+}
+
+void SetHighQualityMediaSetting(bool enabled) {
+	Set(u"chat/high_quality_media"_q, enabled);
+}
+
 bool SpellcheckerSetting() {
 	return Get(u"spellcheck/enabled"_q, true);
 }

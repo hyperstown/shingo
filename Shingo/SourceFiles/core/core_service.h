@@ -130,11 +130,14 @@ public:
 	void fetchLinkPreview(const QString &url);
 	[[nodiscard]] auto linkPreviewFetched() const
 		-> rpl::producer<FetchedLinkPreview>;
+	// `viewOnce` sends one photo or video to open once, without a caption
+	// or quote.
 	void sendFiles(
 		const QString &conversationId,
 		const Data::FormattedText &caption,
 		const std::vector<Data::OutgoingFile> &files,
-		const Data::OutgoingQuote &quote = {});
+		const Data::OutgoingQuote &quote = {},
+		bool viewOnce = false);
 	// A voice message: 16-bit mono samples in a file under tmp/, which the
 	// core encodes like Signal's and then removes.
 	void sendVoice(

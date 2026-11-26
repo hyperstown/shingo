@@ -324,6 +324,16 @@ void ChatPage(
 		box,
 		u"Retrieve link previews directly from websites for messages "
 			"you send."_q);
+	// Signal-Desktop's Settings > Data usage > Sent media quality.
+	AddSection(box, u"Media"_q);
+	AddToggle(
+		box,
+		u"Send photos in high quality"_q,
+		Core::HighQualityMediaSetting(),
+		Core::SetHighQualityMediaSetting);
+	AddAbout(
+		box,
+		u"Sending high quality media will use more data."_q);
 	// Like Telegram's Settings > Advanced > Spell checker.
 	AddSection(box, u"Spell checker"_q);
 	AddToggle(

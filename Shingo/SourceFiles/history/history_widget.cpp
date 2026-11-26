@@ -748,13 +748,10 @@ void Widget::setupComposer() {
 	_field->setMimeDataHook([=](
 			not_null<const QMimeData*> data,
 			Ui::InputField::MimeAction action) {
-		const auto files = data->hasImage() || ranges::any_of(
-			data->urls(),
-			&QUrl::isLocalFile);
 		if (action == Ui::InputField::MimeAction::Check) {
-			return files;
+			return bool(Media::FilesFromMimeData(data));
 		}
-		return files && sendMimeData(data);
+		return sendMimeData(data);
 	});
 	setAcceptDrops(true);
 }
@@ -1472,78 +1469,86 @@ void Widget::chooseFiles(const QString &filter) {
 		QString(),
 		filter);
 	if (!paths.isEmpty()) {
-		sendFiles([=] { return Media::PrepareFiles(paths); });
+		sendFiles([=] { return Media::DescribeFiles(paths); });
 	}
 }
 
 bool Widget::sendMimeData(not_null<const QMimeData*> data) {
-	auto paths = QStringList();
-	for (const auto &url : data->urls()) {
-		if (url.isLocalFile()) {
-			paths.push_back(url.toLocalFile());
-		}
-	}
-	if (!paths.isEmpty()) {
-		sendFiles([=] { return Media::PrepareFiles(paths); });
-		return true;
-	}
-	if (data->hasImage()) {
-		const auto image = qvariant_cast<QImage>(data->imageData());
-		sendFiles([=] {
-			auto result = std::vector<Data::OutgoingFile>();
-			if (auto file = Media::PrepareImage(image)) {
-				result.push_back(std::move(*file));
-			}
-			return result;
-		});
+	if (auto read = Media::FilesFromMimeData(data)) {
+		sendFiles(std::move(read));
 		return true;
 	}
 	return false;
 }
 
-void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> prepare) {
-	if (!canSend() || _id.isEmpty() || tooLong(composedText())) {
+// Reading files and saving a pasted picture take a moment, so they run
+// off the UI thread; then the box confirms them.
+void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> read) {
+	if (!canSend() || _id.isEmpty()) {
 		return;
 	}
-	// Re-encoding big photos takes a moment, so it runs off the UI thread.
 	const auto id = _id;
-	crl::async([=, weak = base::make_weak(this)] {
-		auto files = prepare();
+	const auto weak = base::make_weak(this);
+	crl::async([=] {
+		auto files = read();
 		crl::on_main(weak, [=, files = std::move(files)]() mutable {
 			if (files.empty() || id != _id) {
 				return;
 			}
-			const auto shared = std::make_shared<
-				std::vector<Data::OutgoingFile>>(files);
-			_showBox(Box(
-				SendFilesBox,
-				_session.get(),
-				std::move(files),
-				composedText(),
-				[=] { sendPreparedFiles(id, *shared); }));
+			_showBox(Box(SendFilesBox, SendFilesDescriptor{
+				.files = std::move(files),
+				.caption = _field->getTextWithTags(),
+				.canViewOnce = !_replyTo.has_value(),
+				.keepCaption = [=](const TextWithTags &text) {
+					if (weak && id == _id) {
+						_field->setTextWithTags(text);
+						_field->setCursorPosition(text.text.size());
+					}
+				},
+				.send = [=](SendFilesOptions options) {
+					if (weak) {
+						sendChosenFiles(id, std::move(options));
+					}
+				},
+			}));
+		});
+	});
+}
+
+// Photos are re-encoded at the quality chosen, off the UI thread too.
+void Widget::sendChosenFiles(const QString &id, SendFilesOptions options) {
+	const auto files = std::move(options.files);
+	const auto highQuality = options.highQuality;
+	const auto viewOnce = options.viewOnce;
+	crl::async([=, weak = base::make_weak(this)] {
+		auto prepared = Media::PrepareFiles(files, highQuality);
+		crl::on_main(weak, [=, prepared = std::move(prepared)] {
+			sendPreparedFiles(id, prepared, viewOnce);
 		});
 	});
 }
 
 void Widget::sendPreparedFiles(
 		const QString &id,
-		std::vector<Data::OutgoingFile> files) {
-	if (id != _id
-		|| !canSend()
-		|| files.empty()
-		|| tooLong(composedText())) {
+		std::vector<Data::OutgoingFile> files,
+		bool viewOnce) {
+	// Signal-Desktop's composer drops the text of view-once media; here it
+	// stays in the composer.
+	const auto caption = viewOnce ? Data::FormattedText() : composedText();
+	if (id != _id || !canSend() || files.empty() || tooLong(caption)) {
 		return;
-	} else if (confirmSafety([=] { sendPreparedFiles(id, files); })) {
+	} else if (confirmSafety([=] { sendPreparedFiles(id, files, viewOnce); })) {
 		return;
 	}
 	cancelEditing();
-	const auto caption = composedText();
 	_session->typing().sent(id);
 	const auto quote = replyQuote();
 	cancelReplying();
-	_field->clear();
+	if (!viewOnce) {
+		_field->clear();
+	}
 	_scroll->scrollToY(_scroll->scrollTopMax());
-	_session->service()->sendFiles(id, caption, files, quote);
+	_session->service()->sendFiles(id, caption, files, quote, viewOnce);
 }
 
 void Widget::showMedia(Data::MediaGallery gallery) {
