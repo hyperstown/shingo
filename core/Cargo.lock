@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "shingo-core"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "aes",
  "async-trait",
@@ -3925,7 +3925,7 @@ dependencies = [
 
 [[package]]
 name = "shingo-ffi"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "ciborium",
  "env_logger",
