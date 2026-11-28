@@ -1,127 +1,22 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!-- Created with Inkscape (http://www.inkscape.org/) -->
-
+<!-- The lighthouse of shingo.svg as a white outline, for the tray. -->
 <svg
+   xmlns="http://www.w3.org/2000/svg"
    width="512"
    height="512"
-   viewBox="0 0 135.46667 135.46667"
-   version="1.1"
-   id="svg1"
-   sodipodi:docname="shingo-shape.svg"
-   inkscape:version="1.4.4 (dcaf3e7d9e, 2026-05-05)"
-   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
-   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
-   xmlns:xlink="http://www.w3.org/1999/xlink"
-   xmlns="http://www.w3.org/2000/svg"
-   xmlns:svg="http://www.w3.org/2000/svg">
-  <sodipodi:namedview
-     id="namedview1"
-     pagecolor="#505050"
-     bordercolor="#eeeeee"
-     borderopacity="1"
-     inkscape:showpageshadow="0"
-     inkscape:pageopacity="0"
-     inkscape:pagecheckerboard="0"
-     inkscape:deskcolor="#505050"
-     inkscape:document-units="px"
-     inkscape:zoom="1.4142136"
-     inkscape:cx="271.529"
-     inkscape:cy="259.86174"
-     inkscape:window-width="2048"
-     inkscape:window-height="1068"
-     inkscape:window-x="0"
-     inkscape:window-y="0"
-     inkscape:window-maximized="1"
-     inkscape:current-layer="layer1"
-     showguides="true" />
-  <defs
-     id="defs1">
-    <inkscape:path-effect
-       effect="fillet_chamfer"
-       id="path-effect3"
-       is_visible="true"
-       lpeversion="1"
-       nodesatellites_param="F,0,1,1,0,2.1249671,0,1 @ F,0,0,1,0,2.1249671,0,1 @ F,0,0,1,0,2.7226872,0,1 @ F,0,0,1,0,0,0,1 @ F,0,0,1,0,2.4746013,0,1 @ F,0,1,1,0,2.1249671,0,1 | F,0,0,1,0,0,0,1 @ F,0,0,1,0,0,0,1 @ F,0,0,1,0,0,0,1 @ F,0,0,1,0,0,0,1 @ F,0,0,1,0,0,0,1 @ F,0,0,1,0,0,0,1"
-       radius="0"
-       unit="px"
-       method="auto"
-       mode="F"
-       chamfer_steps="1"
-       flexible="false"
-       use_knot_distance="true"
-       apply_no_radius="true"
-       apply_with_radius="true"
-       only_selected="false"
-       hide_knots="false" />
-    <linearGradient
-       id="linearGradient21"
-       inkscape:collect="always">
-      <stop
-         style="stop-color:#cecece;stop-opacity:0;"
-         offset="0"
-         id="stop21" />
-      <stop
-         style="stop-color:#ffffff;stop-opacity:1;"
-         offset="1"
-         id="stop22" />
-    </linearGradient>
-    <linearGradient
-       inkscape:collect="always"
-       xlink:href="#linearGradient21"
-       id="linearGradient22"
-       x1="1.122532"
-       y1="39.522482"
-       x2="50.420398"
-       y2="39.522482"
-       gradientUnits="userSpaceOnUse"
-       gradientTransform="matrix(1.0202535,0,0,0.84161056,-2.5178925,3.6621947)" />
-  </defs>
+   viewBox="0 0 135.46667 135.46667">
   <g
-     inkscape:label="Layer 1"
-     inkscape:groupmode="layer"
-     id="layer1">
-    <path
-       id="rect2"
-       clip-path="none"
-       style="display:inline;fill:#ffffff;fill-opacity:0;stroke:#ffffff;stroke-width:5.5472543;stroke-dasharray:none;stroke-opacity:1"
-       d="m 83.081201,42.075289 -30.629563,0.04559 -13.50529,82.279201 a 63.510523,62.945722 0 0 0 28.786993,6.83756 63.510523,62.945722 0 0 0 28.715668,-6.8017 z" />
-    <rect
-       style="fill:#ffffff;fill-opacity:0;fill-rule:evenodd;stroke:#ffffff;stroke-width:5.2916668;stroke-dasharray:none;stroke-opacity:1"
-       id="rect12"
-       width="32.673454"
-       height="12.360595"
-       x="51.396606"
-       y="30.024912"
-       ry="0.043218862" />
-    <rect
-       style="fill:#ffffff;fill-opacity:1;stroke-width:4.14363969;stroke-dasharray:none;stroke:#ffffff;stroke-opacity:1"
-       id="rect6"
-       width="42.008728"
-       height="2.3713748"
-       x="46.762043"
-       y="41.137032"
-       ry="1.1856874"
-       rx="0" />
-    <g
-       id="path15"
-       inkscape:transform-center-y="-6.3910441"
-       style="opacity:1;stroke:#ffffff;stroke-width:3.91054;stroke-dasharray:none;stroke-opacity:1"
-       transform="translate(-0.13229167,-1.8520834)">
-      <path
-         style="baseline-shift:baseline;display:inline;overflow:visible;fill:#ffffff;fill-opacity:0;fill-rule:evenodd;stroke:#ffffff;stroke-width:3.91054;stroke-dasharray:none;stroke-opacity:1;enable-background:accumulate;stop-color:#000000;stop-opacity:1"
-         d="M 85.168171,29.805434 67.733004,29.990736 50.364145,29.744795 46.376931,23.288696 67.891443,17.376901 89.334168,23.344727 Z"
-         id="path2" />
-      <path
-         style="baseline-shift:baseline;display:inline;overflow:visible;fill:#ffffff;fill-rule:evenodd;stroke:#ffffff;stroke-width:3.91054;stroke-dasharray:none;stroke-opacity:1;enable-background:accumulate;stop-color:#000000;stop-opacity:1"
-         d="M 65.843582,16.887337 46.85173,22.106804 a 1.591815,1.591815 111.4699 0 0 -0.932601,2.371197 l 2.443421,3.957289 a 4.9632295,4.9632295 29.558895 0 0 4.152833,2.355199 l 15.215086,0.21537 15.519679,-0.165085 a 4.59818,4.59818 151.10277 0 0 3.815516,-2.106038 l 2.716351,-4.212533 a 1.5648422,1.5648422 69.183193 0 0 -0.895594,-2.355585 l -18.94667,-5.272689 a 7.6836203,7.6836203 0.09219832 0 0 -4.096169,-0.0066 z m 2.046996,1.54235 19.845703,5.523438 -3.123047,4.84375 L 67.734328,28.976562 50.9355,28.738281 47.953078,23.908203 Z"
-         id="path3"
-         inkscape:path-effect="#path-effect3"
-         inkscape:original-d="m 67.892578,16.324219 -23.089844,6.345703 4.990235,8.082031 17.9375,0.253906 17.99414,-0.191406 5.208985,-8.078125 z m -0.002,2.105468 19.845703,5.523438 -3.123047,4.84375 L 67.734328,28.976562 50.9355,28.738281 47.953078,23.908203 Z" />
-    </g>
-    <path
-       id="path21"
-       clip-path="none"
-       style="fill:url(#linearGradient22);fill-rule:evenodd;stroke:#804a4a;stroke-width:0;stroke-dasharray:none;stroke-opacity:1"
-       d="M 21.70519,22.127352 A 64.786095,53.442271 0 0 0 1.8011806,60.667285 64.786095,53.442271 0 0 0 1.8180521,61.891569 L 48.923469,37.987373 v -8.128549 z" />
+     fill="none"
+     stroke="#ffffff"
+     stroke-width="7"
+     stroke-linecap="round"
+     stroke-linejoin="round">
+    <path d="M 54.17,53.27 48.15,119.38 M 81.95,53.27 87.96,119.23" />
+    <path d="M 16.73,120 q 17,-9 34,0 t 34,0 t 34,0" />
+    <rect x="52.55" y="27.11" width="30.45" height="15.66" />
+  </g>
+  <g fill="#ffffff">
+    <path d="M 67.72,8 91.55,25.94 43.92,25.94 Z" />
+    <rect x="44.92" y="44.12" width="46.31" height="7.79" rx="1" />
   </g>
 </svg>
