@@ -246,8 +246,8 @@ encrypted with a key kept in the system keychain (KWallet, GNOME Keyring
 or another Secret Service). Like Telegram Desktop, Shingo writes a
 `shingo.desktop` entry (`shingo-nightly.desktop` for Nightly) and icon
 to `~/.local/share` when there is none, pointing at wherever it runs
-from; the taskbar needs the entry for the unread count. An installed
-entry is left alone.
+from and with the icon of the version that last ran; the taskbar needs
+the entry for the unread count. An installed entry is left alone.
 
 To get Shingo Nightly into your application launcher with its icon:
 

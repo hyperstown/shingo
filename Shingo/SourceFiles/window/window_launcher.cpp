@@ -56,6 +56,9 @@ const auto kGeneratedKey = u"X-Shingo-Generated=true"_q;
 }
 
 void Write(const QString &path, const QByteArray &data) {
+	if (ReadFile(path) == data) {
+		return;
+	}
 	QDir().mkpath(QFileInfo(path).absolutePath());
 	auto file = QSaveFile(path);
 	if (file.open(QIODevice::WriteOnly)) {
@@ -68,31 +71,26 @@ void Write(const QString &path, const QByteArray &data) {
 
 void InstallLauncher() {
 	const auto kEntryName = Core::AppId() + u".desktop"_q;
-	const auto entry = Entry();
 	const auto existing = QStandardPaths::locate(
 		QStandardPaths::ApplicationsLocation,
 		kEntryName);
-	if (!existing.isEmpty()) {
-		const auto current = ReadFile(existing);
-		if (!current.contains(kGeneratedKey.toUtf8()) || current == entry) {
-			return;
-		}
+	if (!existing.isEmpty()
+			&& !ReadFile(existing).contains(kGeneratedKey.toUtf8())) {
+		return;
 	}
 	Write(
 		QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation)
 			+ '/'
 			+ kEntryName,
-		entry);
+		Entry());
 
-	const auto icon = QStandardPaths::locate(
-		QStandardPaths::GenericDataLocation,
-		kIconPath);
-	if (icon.isEmpty()) {
-		Write(
-			QStandardPaths::writableLocation(
-				QStandardPaths::GenericDataLocation) + '/' + kIconPath,
-			ReadFile(u":/gui/art/shingo.svg"_q));
-	}
+	// Like Telegram Desktop's InstallLauncher, the icon is ours again on
+	// every start, so a new one replaces what an older version wrote.
+	Write(
+		QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+			+ '/'
+			+ kIconPath,
+		ReadFile(u":/gui/art/shingo.svg"_q));
 }
 
 } // namespace Window
