@@ -1,9 +1,8 @@
-//! Local SQLite storage for account state, conversations and messages.
-//! Images (avatars, later attachments) are files next to the database.
-//!
-//! TODO: the database is not encrypted at rest yet. SQLCipher has to be
-//! built against the BoringSSL that libsignal already links, or the two
-//! crypto libraries collide inside libshingocore.
+//! Local storage for account state, conversations and messages: SQLite
+//! encrypted with SQLCipher (on the core's own crypto provider,
+//! `sqlcipher.rs`), under a key from the Secret Service
+//! (`database_key.rs`). Attachments and avatars are files next to the
+//! database, encrypted too (`local_files.rs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

@@ -261,3 +261,8 @@ desktop-app libraries are GPL-3.0, so the combined work is AGPL-3.0.
   Shingo's interface.
 - [LibreOffice's dictionaries](https://github.com/LibreOffice/dictionaries)
   and [Hunspell](https://hunspell.github.io) for spell checking.
+- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji), which
+  Shingo's emoji are drawn from.
+- The photographers whose public-domain and CC0 pictures fill the sample
+  chats and the screenshots, listed in
+  [`core/crates/shingo-core/dev/SOURCES.md`](core/crates/shingo-core/dev/SOURCES.md).
