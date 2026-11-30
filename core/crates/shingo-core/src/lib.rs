@@ -1039,6 +1039,10 @@ impl Shared {
         self.queue.push(self.preferred_reactions_event());
         if std::env::var_os("SHINGO_OFFLINE").is_some() {
             log::warn!("SHINGO_OFFLINE is set, not connecting");
+            // Development aid for screenshots: shown as connected.
+            if std::env::var_os("SHINGO_FAKE_ONLINE").is_some() {
+                self.set_connection_state(ConnectionState::Online);
+            }
             // Development aid: "chat:sender,chat:sender" start typing, once
             // the chats are shown.
             let typing = std::env::var("SHINGO_FAKE_TYPING").unwrap_or_default();
