@@ -21,6 +21,97 @@ const HOUR: u64 = 60 * 60 * 1000;
 const US: &str = "00000000-0000-4000-8000-000000000001";
 const MINUTE: u64 = 60 * 1000;
 
+/// A sample picture from `dev/`, all public domain or CC0, with where
+/// each came from in `dev/SOURCES.md`.
+struct Picture {
+    name: &'static str,
+    bytes: &'static [u8],
+}
+
+macro_rules! picture {
+    ($name:literal) => {
+        Picture {
+            name: $name,
+            bytes: include_bytes!(concat!("../dev/", $name)),
+        }
+    };
+}
+
+const HUT_MEADOW: Picture = picture!("hut-meadow.jpg");
+const ALPINE_HUT_EVENING: Picture = picture!("alpine-hut-evening.jpg");
+const REFUGE: Picture = picture!("refuge.jpg");
+const GLACIER_SUNRISE: Picture = picture!("glacier-sunrise.jpg");
+const MORE_PHOTOS: [Picture; 9] = [
+    picture!("peyto-lake.jpg"),
+    picture!("aoraki-sunrise.jpg"),
+    picture!("cabins.jpg"),
+    picture!("climbing.jpg"),
+    picture!("seiser-alm.jpg"),
+    picture!("still-waters.jpg"),
+    picture!("quiet-cabin.jpg"),
+    picture!("habert-snow.jpg"),
+    picture!("glacier-sunrise.jpg"),
+];
+const GINGER_CAT: Picture = picture!("avatar-ginger-cat.jpg");
+const BLUE_EYED_CAT: Picture = picture!("avatar-blue-eyed-cat.jpg");
+const STICKER: Picture = picture!("sticker.webp");
+
+impl Picture {
+    /// Width and height, from the JPEG's frame header or the WebP's
+    /// extended header.
+    fn size(&self) -> (u32, u32) {
+        let bytes = self.bytes;
+        if bytes.starts_with(b"RIFF") && &bytes[12..16] == b"VP8X" {
+            let u24 = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], 0]) + 1;
+            return (u24(24), u24(27));
+        }
+        let mut at = 2;
+        while at + 9 < bytes.len() {
+            let marker = bytes[at + 1];
+            if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
+                let height = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]);
+                let width = u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]);
+                return (width.into(), height.into());
+            }
+            at += 2 + u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+        }
+        panic!("no size in {}", self.name);
+    }
+
+    fn content_type(&self) -> &'static str {
+        if self.name.ends_with(".webp") {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        }
+    }
+
+    /// Written among the attachments, returning its name there.
+    fn write(&self, store: &Store) -> Result<String, StoreError> {
+        store.write_file("attachments", &format!("dev-{}", self.name), self.bytes)
+    }
+
+    /// An image attachment of it, downloaded.
+    fn attachment(&self, store: &Store) -> Result<NewAttachment, StoreError> {
+        let (width, height) = self.size();
+        Ok(NewAttachment {
+            kind: AttachmentKind::Image,
+            content_type: self.content_type().into(),
+            file_name: None,
+            size: self.bytes.len() as u64,
+            width,
+            height,
+            blur_hash: None,
+            pointer: Some(vec![0]),
+            plaintext_hash: None,
+            file: Some(self.write(store)?),
+            state: AttachmentState::Ready,
+            waveform: None,
+            duration: None,
+        })
+    }
+}
+
 pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     let store = open(data_dir)?;
     let us = seed_account(&store)?;
@@ -151,7 +242,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     store.put_item(crate::storage::USERNAME_ITEM, &Some("jamie.42"))?;
     store.set_avatar(
         "00000000-0000-4000-8000-0000000000b2",
-        Some(("dev/bob", &gradient_ppm([0x4a, 0x90, 0xe2], [0x9b, 0x59, 0xb6]))),
+        Some(("dev/bob", GINGER_CAT.bytes)),
     )?;
     // Contacts we haven't written to yet.
     for (id, name, number) in [
@@ -215,22 +306,7 @@ fn seed_pins(store: &Store, now: u64) -> Result<(), StoreError> {
 /// of ours, erased as it was sent.
 fn seed_view_once(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     let alice = "00000000-0000-4000-8000-0000000000a1";
-    let photo = store.write_file("attachments", "dev-view-once.ppm", &picture_ppm(600, 800))?;
-    let attachment = NewAttachment {
-        kind: AttachmentKind::Image,
-        content_type: "image/jpeg".into(),
-        file_name: None,
-        size: 96_000,
-        width: 600,
-        height: 800,
-        blur_hash: None,
-        pointer: Some(vec![0]),
-        plaintext_hash: None,
-        file: Some(photo),
-        state: AttachmentState::Ready,
-        waveform: None,
-        duration: None,
-    };
+    let attachment = GLACIER_SUNRISE.attachment(store)?;
     for (author, ago, attachments, viewed) in [
         (alice, 6 * MINUTE, std::slice::from_ref(&attachment), false),
         (alice, 5 * MINUTE, &[][..], true),
@@ -277,26 +353,7 @@ fn seed_contacts(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         value: value.into(),
         label: label.into(),
     };
-    let photo = store.write_file(
-        "attachments",
-        "dev-contact.ppm",
-        &gradient_ppm([0x2e, 0xcc, 0x71], [0x16, 0xa0, 0x85]),
-    )?;
-    let avatar = NewAttachment {
-        kind: AttachmentKind::Image,
-        content_type: "image/jpeg".into(),
-        file_name: None,
-        size: 12_000,
-        width: 64,
-        height: 64,
-        blur_hash: None,
-        pointer: Some(vec![0]),
-        plaintext_hash: None,
-        file: Some(photo),
-        state: AttachmentState::Ready,
-        waveform: None,
-        duration: None,
-    };
+    let avatar = BLUE_EYED_CAT.attachment(store)?;
     let contacts = [
         (
             bob,
@@ -511,38 +568,16 @@ fn seed_replies(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// A landscape-ish picture in PPM: sky, sea and a sun.
-fn picture_ppm(width: usize, height: usize) -> Vec<u8> {
-    let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
-    let horizon = height * 3 / 5;
-    let (sun_x, sun_y, sun_r) = (width as f32 * 0.7, height as f32 * 0.35, height as f32 * 0.12);
-    for y in 0..height {
-        for x in 0..width {
-            let dx = x as f32 - sun_x;
-            let dy = y as f32 - sun_y;
-            let pixel = if dx * dx + dy * dy < sun_r * sun_r {
-                [255, 214, 102]
-            } else if y < horizon {
-                let t = y as f32 / horizon as f32;
-                [(120. + 135. * t) as u8, (170. + 60. * t) as u8, (230. - 30. * t) as u8]
-            } else {
-                let t = (y - horizon) as f32 / (height - horizon) as f32;
-                [(30. + 20. * t) as u8, (110. - 40. * t) as u8, (160. - 60. * t) as u8]
-            };
-            image.extend_from_slice(&pixel);
-        }
-    }
-    image
-}
-
 fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     let bob = "00000000-0000-4000-8000-0000000000b2";
-    let photo = store.write_file("attachments", "dev-photo.ppm", &picture_ppm(800, 560))?;
-    let sticker = store.write_file(
-        "attachments",
-        "dev-sticker.ppm",
-        &gradient_ppm([0xff, 0x9a, 0x3c], [0xff, 0x4f, 0x81]),
-    )?;
+    let photo = HUT_MEADOW.write(store)?;
+    let photo_size = HUT_MEADOW.size();
+    let photo_bytes = HUT_MEADOW.bytes.len() as u64;
+    let sticker = STICKER.write(store)?;
+    let sticker_size = STICKER.size();
+    let sticker_bytes = STICKER.bytes.len() as u64;
+    let gear_list = b"Rope (60 m)\nHarness and helmet\nQuickdraws x12\nBelay device\nChalk\nStove and gas\n";
+    let gear_file = store.write_file("attachments", "dev-gear-list.txt", gear_list)?;
     let attachment = |kind, content_type: &str, file_name: Option<&str>, size, (width, height), file: Option<&str>, state| {
         NewAttachment {
             kind,
@@ -565,7 +600,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             bob,
             2 * HOUR + 30 * MINUTE,
             "",
-            vec![attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)],
+            vec![attachment(AttachmentKind::Image, "image/jpeg", None, photo_bytes, photo_size, Some(&photo), AttachmentState::Ready)],
         ),
         (
             bob,
@@ -577,7 +612,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             us,
             2 * HOUR + 20 * MINUTE,
             "",
-            vec![attachment(AttachmentKind::Sticker, "image/webp", None, 21_000, (512, 512), Some(&sticker), AttachmentState::Ready)],
+            vec![attachment(AttachmentKind::Sticker, "image/webp", None, sticker_bytes, sticker_size, Some(&sticker), AttachmentState::Ready)],
         ),
         (
             bob,
@@ -589,7 +624,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             us,
             2 * HOUR + 5 * MINUTE,
             "Here's the gear list",
-            vec![attachment(AttachmentKind::File, "text/plain", Some("gear-list.txt"), 2_300, (0, 0), Some(&photo), AttachmentState::Ready)],
+            vec![attachment(AttachmentKind::File, "text/plain", Some("gear-list.txt"), gear_list.len() as u64, (0, 0), Some(&gear_file), AttachmentState::Ready)],
         ),
     ];
     let group = groups::conversation_id(&groups::secret_params(&[1u8; 32]).expect("valid master key"));
@@ -603,7 +638,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         outgoing: false,
         body: "",
         status: MessageStatus::Delivered,
-        attachments: &[attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)],
+        attachments: &[attachment(AttachmentKind::Image, "image/jpeg", None, photo_bytes, photo_size, Some(&photo), AttachmentState::Ready)],
         quote: None,
         expire_timer: 0,
         expires_at: None,
@@ -647,7 +682,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
                         .into(),
                 ),
                 date: None,
-                image: Some(attachment(AttachmentKind::Image, "image/jpeg", None, 182_000, (800, 560), Some(&photo), AttachmentState::Ready)),
+                image: Some(attachment(AttachmentKind::Image, "image/jpeg", None, photo_bytes, photo_size, Some(&photo), AttachmentState::Ready)),
             },
         ),
         (
@@ -659,7 +694,7 @@ fn seed_media(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
                 title: Some("GitHub - signalapp/Signal-Desktop: A private messenger for Windows, macOS, and Linux.".into()),
                 description: Some("A private messenger for Windows, macOS, and Linux. - signalapp/Signal-Desktop".into()),
                 date: None,
-                image: Some(attachment(AttachmentKind::Image, "image/webp", None, 21_000, (512, 512), Some(&sticker), AttachmentState::Ready)),
+                image: Some(attachment(AttachmentKind::Image, "image/webp", None, sticker_bytes, sticker_size, Some(&sticker), AttachmentState::Ready)),
             },
         ),
         (
@@ -800,31 +835,16 @@ fn seed_voice_and_video(store: &Store, us: &str, now: u64) -> Result<(), StoreEr
     ];
     // Albums: three photos of different shapes, and twelve, of which the
     // chat shows ten.
-    let shapes = [(800usize, 560usize), (560, 800), (600, 600)];
-    let mut photos = Vec::new();
-    for (index, (width, height)) in shapes.iter().enumerate() {
-        let file = store.write_file(
-            "attachments",
-            &format!("dev-album-{index}.ppm"),
-            &picture_ppm(*width, *height),
-        )?;
-        photos.push(NewAttachment {
-            kind: AttachmentKind::Image,
-            content_type: "image/jpeg".into(),
-            file_name: None,
-            size: (width * height * 3) as u64,
-            width: *width as u32,
-            height: *height as u32,
-            blur_hash: Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into()),
-            pointer: Some(vec![0]),
-            plaintext_hash: None,
-            file: Some(file),
-            state: AttachmentState::Ready,
-            waveform: None,
-            duration: None,
-        });
-    }
-    let many: Vec<NewAttachment> = (0..12).map(|i| photos[i % 3].clone()).collect();
+    let photos = [&HUT_MEADOW, &ALPINE_HUT_EVENING, &REFUGE]
+        .into_iter()
+        .map(|picture| picture.attachment(store))
+        .collect::<Result<Vec<_>, _>>()?;
+    let many = photos
+        .iter()
+        .cloned()
+        .map(Ok)
+        .chain(MORE_PHOTOS.iter().map(|picture| picture.attachment(store)))
+        .collect::<Result<Vec<_>, StoreError>>()?;
     for (ago, album) in [(12 * MINUTE, &photos), (11 * MINUTE, &many)] {
         store.insert_message(&NewMessage {
             conversation_id: bob,
@@ -869,22 +889,6 @@ fn seed_voice_and_video(store: &Store, us: &str, now: u64) -> Result<(), StoreEr
         }
     }
     Ok(())
-}
-
-/// A small gradient image in PPM, which Qt reads without plugins.
-fn gradient_ppm(from: [u8; 3], to: [u8; 3]) -> Vec<u8> {
-    const SIZE: usize = 96;
-    let mut image = format!("P6\n{SIZE} {SIZE}\n255\n").into_bytes();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let t = (x + y) as f32 / (2 * SIZE) as f32;
-            for channel in 0..3 {
-                let value = from[channel] as f32 * (1. - t) + to[channel] as f32 * t;
-                image.push(value as u8);
-            }
-        }
-    }
-    image
 }
 
 /// A group Bob invited us to, which asks to be joined.
