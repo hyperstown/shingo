@@ -38,6 +38,9 @@ pub enum NetError {
     Offline,
 }
 
+/// Our own on purpose: Signal-Desktop's `Signal-Desktop/<version> Linux
+/// <release>` and `X-Signal-Agent: OWD` would pass us off as the official
+/// app.
 pub fn user_agent() -> String {
     format!("Shingo/{} Linux", env!("CARGO_PKG_VERSION"))
 }
