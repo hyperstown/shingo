@@ -1428,7 +1428,7 @@ pub(crate) mod sample {
         group_master_key[0] = 9;
         vec![
             frame(FrameItem::Account(backups::AccountData {
-                given_name: "Felix".into(),
+                given_name: "Sam".into(),
                 bio_text: "Climbing".into(),
                 account_settings: Some(backups::account_data::AccountSettings {
                     read_receipts: true,
@@ -1634,7 +1634,7 @@ pub(crate) mod tests {
         assert_eq!(counts.groups, 1);
         // The chat with someone known by number and its message.
         assert_eq!(counts.skipped, 2);
-        assert_eq!(profile.unwrap().given_name, "Felix");
+        assert_eq!(profile.unwrap().given_name, "Sam");
         assert!(crate::account::read_receipts(&store, &crate::account::tests::sample(
             &libsignal_protocol::IdentityKeyPair::generate(&mut rand::rng())
         )));
