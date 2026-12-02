@@ -53,7 +53,10 @@ its part before changing one, and keep it current.
   journal unless `QT_FORCE_STDERR_LOGGING=1`.
 - Fakes: `SHINGO_FAKE_TYPING=chat:sender,...` (with `SHINGO_OFFLINE`)
   starts typing a second in; `SHINGO_FAKE_ONLINE=1` (with
-  `SHINGO_OFFLINE`) shows as connected, for screenshots; `SHINGO_FAKE_MICROPHONE=1` records a tone;
+  `SHINGO_OFFLINE`) shows as connected, for screenshots;
+  `SHINGO_FAKE_BACKLOG=<messages>[:<people>]` (with `SHINGO_OFFLINE`,
+  seeded data only) catches up on that many messages from that many new
+  people (40), timed in the log; `SHINGO_FAKE_MICROPHONE=1` records a tone;
   `SHINGO_FAKE_CALL_PEER=1` answers our calls with a test picture,
   `=ringing` never answers, `=incoming:<chat>` (or `incoming-video:`)
   calls us, `=group` runs group calls and call links without a call

@@ -114,6 +114,19 @@ public:
 	void cancelTransfer();
 
 	[[nodiscard]] rpl::producer<Data::ConnectionState> connectionStateValue() const;
+	// New messages so far while catching up, 0 once it's done.
+	[[nodiscard]] rpl::producer<int> catchingUpValue() const;
+
+	// Events come in batches, up to thousands when catching up: what's
+	// costly to redo for each, like sorting the chats or laying out the
+	// history, waits while this is true for eventsHandled().
+	[[nodiscard]] bool handlingEvents() const;
+	[[nodiscard]] rpl::producer<> eventsHandled() const;
+	// Calls `callback` now, or once after the batch of events being
+	// handled, however often that asks for it.
+	[[nodiscard]] Fn<void()> afterEvents(
+		Fn<void()> callback,
+		rpl::lifetime &lifetime);
 
 	void loadConversations();
 	void loadMessages(
@@ -405,6 +418,9 @@ private:
 	rpl::event_stream<LinkFailure> _linkFailures;
 	rpl::variable<TransferProgress> _transferProgress;
 	rpl::event_stream<TransferFailure> _transferFailures;
+	rpl::variable<int> _catchingUp = 0;
+	bool _handlingEvents = false;
+	rpl::event_stream<> _eventsHandled;
 	rpl::variable<Data::ConnectionState> _connectionState
 		= Data::ConnectionState::Offline;
 	rpl::event_stream<std::vector<Data::Conversation>> _conversationsLoaded;

@@ -71,10 +71,28 @@ pub struct Receiver {
     trust_roots: Vec<PublicKey>,
     /// Our ACI identity key without its type byte, for calls.
     identity_key: Vec<u8>,
+    /// Chats with new messages, whose updates go once for all of them.
+    changed: std::sync::Mutex<Vec<String>>,
 }
 
 struct GroupContext {
     change: Option<groups::GroupChange>,
+}
+
+/// A chat's update carries all of it, so of those a batch brings only the
+/// last one goes, in its place after the messages it counts.
+fn last_updates_only(events: Vec<Event>) -> Vec<Event> {
+    let mut seen = std::collections::HashSet::new();
+    let mut kept = events
+        .into_iter()
+        .rev()
+        .filter(|event| match event {
+            Event::ConversationUpdated { conversation } => seen.insert(conversation.id.clone()),
+            _ => true,
+        })
+        .collect::<Vec<_>>();
+    kept.reverse();
+    kept
 }
 
 /// Who sent a decrypted message, and how.
@@ -355,6 +373,7 @@ impl Receiver {
             pni,
             trust_roots,
             identity_key,
+            changed: Default::default(),
         }
     }
 
@@ -362,7 +381,9 @@ impl Receiver {
     #[cfg(test)]
     pub fn process(&self, bytes: &[u8]) -> Result<Vec<Event>> {
         let _lock = self.store.protocol_lock();
-        futures::executor::block_on(self.process_async(bytes))
+        let result = futures::executor::block_on(self.process_async(bytes));
+        let changed = self.changed_conversations();
+        result.map(|events| events.into_iter().chain(changed).collect())
     }
 
     /// Handles envelopes that arrived together in one transaction, like
@@ -389,7 +410,8 @@ impl Receiver {
                     Err(_) => log::error!("envelope processing panicked"),
                 }
             }
-            events
+            events.extend(self.changed_conversations());
+            last_updates_only(events)
         })
     }
 
@@ -1971,11 +1993,29 @@ impl Receiver {
         let Some(message) = stored else {
             return Ok(Vec::new());
         };
-        let mut events = vec![Event::MessageAdded { message }];
-        if let Some(conversation) = self.store.conversation(conversation_id)? {
-            events.push(Event::ConversationUpdated { conversation });
+        let mut changed = self.changed.lock().expect("not poisoned");
+        if !changed.iter().any(|id| id == conversation_id) {
+            changed.push(conversation_id.to_owned());
         }
-        Ok(events)
+        Ok(vec![Event::MessageAdded { message }])
+    }
+
+    /// The updates of chats that got messages, after them: catching up
+    /// brings many to the same chats, and counting their unread ones again
+    /// for each would take longer the more there are.
+    fn changed_conversations(&self) -> Vec<Event> {
+        let changed = std::mem::take(&mut *self.changed.lock().expect("not poisoned"));
+        changed
+            .iter()
+            .filter_map(|id| {
+                self.store
+                    .conversation(id)
+                    .inspect_err(|error| log::error!("database error: {error}"))
+                    .ok()
+                    .flatten()
+            })
+            .map(|conversation| Event::ConversationUpdated { conversation })
+            .collect()
     }
 }
 
@@ -2142,6 +2182,16 @@ mod tests {
 
         let events = receiver.process_batch(&envelopes).unwrap();
         assert_eq!(added_bodies(&events), ["one", "two", "three"]);
+        // The chat's update comes once, after its messages.
+        assert!(matches!(
+            &events[..],
+            [
+                Event::MessageAdded { .. },
+                Event::MessageAdded { .. },
+                Event::MessageAdded { .. },
+                Event::ConversationUpdated { conversation },
+            ] if conversation.unread == 3
+        ));
         assert!(receiver.store.connection().is_autocommit());
         let conversations = receiver.store.conversations().unwrap();
         assert_eq!(conversations[0].unread, 3);

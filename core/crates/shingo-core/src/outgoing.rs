@@ -143,7 +143,7 @@ async fn seal_for_sender_key(
     .await?)
 }
 
-fn pad(content: &proto::Content) -> Vec<u8> {
+pub(crate) fn pad(content: &proto::Content) -> Vec<u8> {
     let mut bytes = content.encode_to_vec();
     bytes.push(0x80);
     bytes.resize(bytes.len().next_multiple_of(PADDING_BLOCK), 0);

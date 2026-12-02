@@ -47,6 +47,16 @@ are in `CLAUDE.md`.
   the server's queue is empty, then only the newest one shows
   (`window_notifications.cpp`, Desktop's
   `pauseQueuesAndNotificationsOnSocketConnect`).
+- Catching up brings thousands of messages, so nothing is redone for
+  each: a batch's chats get one `conversation_updated` each, after their
+  messages (`Receiver::changed_conversations`), and the UI handles a
+  batch of events before it sorts the chat list, lays out the open chat
+  from its first new message or reloads the info, which waits while
+  hidden (`Service::handlingEvents`, `eventsHandled`, `afterEvents`).
+  Meanwhile the chat list's corner counts the new messages
+  (`catching_up`), and the log says `caught up: N envelopes in X ms`,
+  like Desktop's "App loaded - messages: N". `SHINGO_FAKE_BACKLOG`
+  replays one offline to time it.
 - Message requests: whether a chat is accepted is `accepted_sql` in
   `messages.rs` (Signal-Desktop's `isConversationAccepted`; calls use
   `trusted_sql`). Until then the chat shows Block / Delete / Accept

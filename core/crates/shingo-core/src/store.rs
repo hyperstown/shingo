@@ -418,6 +418,12 @@ const MIGRATIONS: &[&str] = &[
     // as failed fetches cleared names that should have stayed.
     "ALTER TABLE conversations ADD COLUMN last_profile_key BLOB;
     UPDATE conversations SET profile_fetched_key = NULL;",
+    // 40: whether we wrote in a chat or they did, which decides message
+    // requests, and the messages whose disappearing timer waits to start
+    // when the chat is read, without going through all its messages.
+    "CREATE INDEX messages_by_direction ON messages (conversation_id, kind, outgoing);
+    CREATE INDEX messages_expiry_unstarted ON messages (conversation_id)
+        WHERE expire_timer > 0 AND expires_at IS NULL;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

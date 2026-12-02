@@ -27,6 +27,15 @@ Session::Session(not_null<Core::Service*> service)
 		apply(std::move(conversation));
 	}, _lifetime);
 
+	_service->eventsHandled(
+	) | rpl::filter([=] {
+		return _sortPending;
+	}) | rpl::on_next([=] {
+		_sortPending = false;
+		sort();
+		_conversationsChanged.fire({});
+	}, _lifetime);
+
 	_service->loadConversations();
 }
 
@@ -157,7 +166,15 @@ void Session::apply(Conversation conversation) {
 	if (const auto i = _indices.find(conversation.id); i != end(_indices)) {
 		_conversations[i->second] = conversation;
 	} else {
+		_indices.emplace(conversation.id, int(_conversations.size()));
 		_conversations.push_back(conversation);
+	}
+	// Sorted once for a batch of updates, as catching up brings one for
+	// each new message.
+	if (_service->handlingEvents()) {
+		_sortPending = true;
+		_conversationUpdated.fire(std::move(conversation));
+		return;
 	}
 	sort();
 	_conversationUpdated.fire(std::move(conversation));

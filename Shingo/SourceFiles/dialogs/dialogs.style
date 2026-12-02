@@ -79,6 +79,12 @@ dialogsConnecting: FlatLabel(defaultFlatLabel) {
 dialogsConnectingPadding: margins(12px, 7px, 12px, 7px);
 dialogsConnectingMargin: 10px;
 dialogsConnectingRadius: 6px;
+dialogsConnectingRadial: InfiniteRadialAnimation(defaultInfiniteRadialAnimation) {
+	color: windowSubTextFg;
+	thickness: 2px;
+	size: size(14px, 14px);
+}
+dialogsConnectingRadialSkip: 8px;
 dialogsMenuToggleLeft: 8px;
 dialogsHeaderStatusSkip: 8px;
 

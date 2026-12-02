@@ -2217,12 +2217,18 @@ void Widget::updateGeometry() {
 	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
 	_scroll->setGeometry(_leftInset, 0, contentWidth, height() - bottom);
 	if (_list) {
-		_list->setTopSkip((cards.empty()
+		const auto topSkipChanged = _list->setTopSkip((cards.empty()
 			? barHeight
 			: (topCard.y() + topCard.height()))
 			+ st::historyTopDockSkip);
-		_list->setBottomSkip(skip);
-		_list->resizeToWidth(contentWidth);
+		const auto bottomSkipChanged = _list->setBottomSkip(skip);
+		// Laid out again only when it changes: this comes with every
+		// update of the chat, and catching up brings thousands.
+		if (topSkipChanged
+			|| bottomSkipChanged
+			|| _list->width() != contentWidth) {
+			_list->resizeToWidth(contentWidth);
+		}
 		if (wasAtBottom) {
 			_scroll->scrollToY(_scroll->scrollTopMax());
 		}

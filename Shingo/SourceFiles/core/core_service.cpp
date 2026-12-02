@@ -532,10 +532,15 @@ void Service::processEvents() {
 	const auto events = QCborValue::fromCbor(QByteArray::fromRawData(
 		reinterpret_cast<const char*>(buffer.data),
 		qsizetype(buffer.len))).toArray();
+	const auto was = std::exchange(_handlingEvents, true);
 	for (const auto &event : events) {
 		handleEvent(event.toMap());
 	}
+	_handlingEvents = was;
 	shingo_buffer_free(buffer);
+	if (!_handlingEvents) {
+		_eventsHandled.fire({});
+	}
 }
 
 void Service::handleEvent(const QCborMap &event) {
@@ -605,6 +610,11 @@ void Service::handleEvent(const QCborMap &event) {
 		}
 	} else if (type == u"connection_state"_q) {
 		_connectionState = ParseConnectionState(event[u"state"_q].toString());
+		if (_connectionState.current() != Data::ConnectionState::Updating) {
+			_catchingUp = 0;
+		}
+	} else if (type == u"catching_up"_q) {
+		_catchingUp = int(event[u"messages"_q].toInteger());
 	} else if (type == u"conversations"_q) {
 		auto list = std::vector<Data::Conversation>();
 		for (const auto &item : event[u"conversations"_q].toArray()) {
@@ -887,6 +897,38 @@ void Service::cancelTransfer() {
 
 rpl::producer<Data::ConnectionState> Service::connectionStateValue() const {
 	return _connectionState.value();
+}
+
+rpl::producer<int> Service::catchingUpValue() const {
+	return _catchingUp.value();
+}
+
+bool Service::handlingEvents() const {
+	return _handlingEvents;
+}
+
+rpl::producer<> Service::eventsHandled() const {
+	return _eventsHandled.events();
+}
+
+Fn<void()> Service::afterEvents(
+		Fn<void()> callback,
+		rpl::lifetime &lifetime) {
+	const auto pending = lifetime.make_state<bool>(false);
+	eventsHandled(
+	) | rpl::filter([=] {
+		return *pending;
+	}) | rpl::on_next([=] {
+		*pending = false;
+		callback();
+	}, lifetime);
+	return [=] {
+		if (_handlingEvents) {
+			*pending = true;
+		} else {
+			callback();
+		}
+	};
 }
 
 void Service::loadConversations() {

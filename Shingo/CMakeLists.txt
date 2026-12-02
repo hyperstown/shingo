@@ -157,6 +157,8 @@ PRIVATE
     info/info_peer_list.h
     info/info_labeled_row.cpp
     info/info_labeled_row.h
+    info/info_load_when_seen.cpp
+    info/info_load_when_seen.h
     info/info_profile.cpp
     info/info_profile.h
     info/info_safety_box.cpp

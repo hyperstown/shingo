@@ -35,8 +35,9 @@ public:
 	void setVisibleTopBottom(int top, int bottom);
 	// Room over the oldest message and under the newest, for what floats
 	// over the list.
-	void setTopSkip(int skip);
-	void setBottomSkip(int skip);
+	// Whether the skip changed, and the messages need laying out again.
+	bool setTopSkip(int skip);
+	bool setBottomSkip(int skip);
 	// Our bubbles in the chat's theme, or the palette's without one.
 	void setBubbleColors(
 		std::optional<Window::Theme::BubbleColors> colors);
@@ -215,9 +216,14 @@ private:
 	void updateMessage(const Data::Message &message);
 	void removeMessage(int64 id);
 	[[nodiscard]] bool canEdit(const Data::Message &message) const;
-	void refreshGrouping();
+	void refreshGrouping(int from = 0);
 	void relayout();
-	[[nodiscard]] int layout(int width);
+	// Regroups (with `regroup`) and lays out the messages from `index` on,
+	// right away or once a batch of events is handled: catching up adds
+	// them by thousands, to the end.
+	void relayoutFrom(int index, bool regroup);
+	void applyPendingLayout();
+	[[nodiscard]] int layout(int width, int from = 0);
 	void layoutElement(Element &element, int width, int top) const;
 	[[nodiscard]] int layoutPreview(
 		Preview &preview,
@@ -348,6 +354,10 @@ private:
 	std::vector<Element> _elements;
 	bool _loading = false;
 	bool _loadedAll = false;
+	int _regroupFrom = -1;
+	int _relayoutFrom = -1;
+	// No shown message is newer, so newer ones need no looking for.
+	int64 _newestId = 0;
 	int _topSkip = 0;
 	int _bottomSkip = 0;
 	int _visibleTop = 0;

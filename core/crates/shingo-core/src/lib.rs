@@ -17,6 +17,7 @@ mod database_key;
 mod disappearing;
 mod encoding;
 mod export;
+mod fake_backlog;
 mod group_send;
 mod groups;
 mod https;
@@ -755,6 +756,8 @@ pub enum Event {
     ConnectionState { state: ConnectionState },
     Conversations { conversations: Vec<Conversation> },
     ConversationUpdated { conversation: Conversation },
+    /// New messages so far while catching up on the server's queue.
+    CatchingUp { messages: usize },
     Messages {
         conversation_id: String,
         before_id: Option<i64>,
@@ -1042,6 +1045,9 @@ impl Shared {
             // Development aid for screenshots: shown as connected.
             if std::env::var_os("SHINGO_FAKE_ONLINE").is_some() {
                 self.set_connection_state(ConnectionState::Online);
+            }
+            if let Ok(spec) = std::env::var("SHINGO_FAKE_BACKLOG") {
+                fake_backlog::start(self, account.clone(), &spec);
             }
             // Development aid: "chat:sender,chat:sender" start typing, once
             // the chats are shown.

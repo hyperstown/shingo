@@ -409,6 +409,11 @@ ListWidget::ListWidget(
 		removeMessage(removed.messageId);
 	}, lifetime());
 
+	service->eventsHandled(
+	) | rpl::on_next([=] {
+		applyPendingLayout();
+	}, lifetime());
+
 	const auto audio = &_session->audio();
 	audio->updates(
 	) | rpl::on_next([=] {
@@ -427,7 +432,7 @@ ListWidget::ListWidget(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return isGroup() && !conversation.group;
 	}) | rpl::on_next([=] {
-		relayout();
+		relayoutFrom(0, false);
 	}, lifetime());
 
 	QObject::connect(
@@ -715,6 +720,7 @@ void ListWidget::applySlice(Data::MessagesSlice &&slice) {
 		});
 		if (!known) {
 			added.push_back(makeElement(message));
+			_newestId = std::max(_newestId, message.id);
 		}
 	}
 	if (added.empty()) {
@@ -735,25 +741,28 @@ void ListWidget::applySlice(Data::MessagesSlice &&slice) {
 }
 
 void ListWidget::addMessage(const Data::Message &message) {
-	const auto known = ranges::any_of(_elements, [&](const Element &e) {
-		return (e.data.id == message.id);
-	});
+	const auto known = (message.id <= _newestId)
+		&& ranges::any_of(_elements, [&](const Element &e) {
+			return (e.data.id == message.id);
+		});
 	if (known) {
 		updateMessage(message);
 		return;
 	}
+	_newestId = std::max(_newestId, message.id);
 	const auto position = ranges::upper_bound(
 		_elements,
 		message.sentAt,
 		ranges::less(),
 		[](const Element &e) { return e.data.sentAt; });
+	const auto index = int(position - begin(_elements));
 	_elements.insert(position, makeElement(message));
-	refreshGrouping();
-	relayout();
+	relayoutFrom(index, true);
 }
 
 void ListWidget::updateMessage(const Data::Message &message) {
-	for (auto &element : _elements) {
+	for (auto i = 0, count = int(_elements.size()); i != count; ++i) {
+		auto &element = _elements[i];
 		if (element.data.id == message.id) {
 			const auto attachedTop = element.attachedTop;
 			const auto attachedBottom = element.attachedBottom;
@@ -766,7 +775,7 @@ void ListWidget::updateMessage(const Data::Message &message) {
 			element.dayTitle = dayTitle;
 			element.showName = showName;
 			element.showUserpic = showUserpic;
-			relayout();
+			relayoutFrom(i, false);
 			return;
 		}
 	}
@@ -779,16 +788,16 @@ void ListWidget::removeMessage(int64 id) {
 	if (i == end(_elements)) {
 		return;
 	}
+	const auto index = int(i - begin(_elements));
 	_elements.erase(i);
 	_over = _pressed = Hit();
-	refreshGrouping();
-	relayout();
+	relayoutFrom(index, true);
 }
 
-void ListWidget::refreshGrouping() {
+void ListWidget::refreshGrouping(int from) {
 	const auto group = isGroup();
 	const auto count = int(_elements.size());
-	for (auto i = 0; i != count; ++i) {
+	for (auto i = from; i < count; ++i) {
 		auto &element = _elements[i];
 		const auto previous = (i > 0) ? &_elements[i - 1] : nullptr;
 		const auto next = (i + 1 < count) ? &_elements[i + 1] : nullptr;
@@ -809,6 +818,35 @@ void ListWidget::refreshGrouping() {
 	}
 }
 
+void ListWidget::relayoutFrom(int index, bool regroup) {
+	const auto mark = [&](int &from) {
+		from = (from < 0) ? index : std::min(from, index);
+	};
+	if (regroup) {
+		mark(_regroupFrom);
+	}
+	mark(_relayoutFrom);
+	if (!_session->service()->handlingEvents()) {
+		applyPendingLayout();
+	}
+}
+
+void ListWidget::applyPendingLayout() {
+	const auto count = int(_elements.size());
+	// Whether a message is attached to the one before it changes both.
+	if (const auto from = std::exchange(_regroupFrom, -1); from >= 0) {
+		refreshGrouping(std::clamp(from - 1, 0, count));
+	}
+	const auto from = std::exchange(_relayoutFrom, -1);
+	if (from < 0) {
+		return;
+	}
+	resize(width(), layout(width(), std::clamp(from - 1, 0, count)));
+	crl::on_main(base::make_weak(this), [=] { refreshGifs(); });
+	updateLoadingAnimation();
+	update();
+}
+
 void ListWidget::relayout() {
 	crl::on_main(base::make_weak(this), [=] { refreshGifs(); });
 	resizeToWidth(width());
@@ -820,19 +858,21 @@ int ListWidget::resizeGetHeight(int newWidth) {
 	return layout(newWidth);
 }
 
-void ListWidget::setTopSkip(int skip) {
-	_topSkip = skip;
+bool ListWidget::setTopSkip(int skip) {
+	return (std::exchange(_topSkip, skip) != skip);
 }
 
-void ListWidget::setBottomSkip(int skip) {
-	_bottomSkip = skip;
+bool ListWidget::setBottomSkip(int skip) {
+	return (std::exchange(_bottomSkip, skip) != skip);
 }
 
-int ListWidget::layout(int width) {
-	auto top = st::historyPadding.top() + _topSkip;
-	for (auto &element : _elements) {
-		layoutElement(element, width, top);
-		top = element.bottom;
+int ListWidget::layout(int width, int from) {
+	auto top = (from > 0)
+		? _elements[from - 1].bottom
+		: (st::historyPadding.top() + _topSkip);
+	for (auto i = from, count = int(_elements.size()); i < count; ++i) {
+		layoutElement(_elements[i], width, top);
+		top = _elements[i].bottom;
 	}
 	return top + st::historyPadding.bottom() + _bottomSkip;
 }

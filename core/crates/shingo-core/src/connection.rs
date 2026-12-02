@@ -2,7 +2,7 @@
 //! the [`Receiver`] in order, those that arrived together in one batch.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use libsignal_bridge_types::net::chat::{
@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::account::Account;
 use crate::receiver::Receiver;
-use crate::Shared;
+use crate::{Event, Shared};
 
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -36,8 +36,9 @@ pub enum ConnectionState {
     Offline,
 }
 
-enum Incoming {
-    Envelope(Bytes, ServerMessageAck),
+pub(crate) enum Incoming {
+    /// With no ack when it doesn't come from the server.
+    Envelope(Bytes, Option<ServerMessageAck>),
     QueueEmpty,
     Closed(Option<String>),
 }
@@ -46,7 +47,7 @@ struct Forwarder(mpsc::UnboundedSender<Incoming>);
 
 impl ChatListener for Forwarder {
     fn received_incoming_message(&mut self, envelope: Bytes, _: Timestamp, ack: ServerMessageAck) {
-        let _ = self.0.send(Incoming::Envelope(envelope, ack));
+        let _ = self.0.send(Incoming::Envelope(envelope, Some(ack)));
     }
 
     fn received_queue_empty(&mut self) {
@@ -92,8 +93,8 @@ async fn connect(
     Ok((Arc::new(connection), receiver))
 }
 
-fn ack(ack: ServerMessageAck) {
-    if let Some(send) = ack.take()
+fn ack(ack: Option<ServerMessageAck>) {
+    if let Some(send) = ack.and_then(|ack| ack.take())
         && let Err(error) = send(http::StatusCode::OK)
     {
         log::warn!("failed to ack envelope: {error}");
@@ -105,7 +106,7 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
     let mut backoff = MIN_BACKOFF;
     loop {
         shared.set_connection_state(ConnectionState::Connecting);
-        let (connection, mut incoming) = match connect(&shared, &account).await {
+        let (connection, incoming) = match connect(&shared, &account).await {
             Ok(connected) => connected,
             Err(error) => {
                 log::warn!("chat connection failed: {error}, retrying in {backoff:?}");
@@ -118,82 +119,115 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         backoff = MIN_BACKOFF;
         shared.set_connection_state(ConnectionState::Updating);
         *shared.chat.write().await = Some(connection.clone());
-        let mut caught_up = false;
-
-        let mut next = incoming.recv().await;
-        while let Some(event) = next.take() {
-            match event {
-                Incoming::Envelope(bytes, envelope_ack) => {
-                    // The ones already waiting go along, without waiting
-                    // for more: a batch when catching up, one at a time
-                    // otherwise.
-                    let mut envelopes = vec![bytes];
-                    let mut acks = vec![envelope_ack];
-                    while envelopes.len() < MAX_BATCH {
-                        match incoming.try_recv() {
-                            Ok(Incoming::Envelope(bytes, envelope_ack)) => {
-                                envelopes.push(bytes);
-                                acks.push(envelope_ack);
-                            }
-                            Ok(other) => {
-                                next = Some(other);
-                                break;
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    let receiver = receiver.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        receiver.process_batch(&envelopes)
-                    })
-                    .await;
-                    match result {
-                        Ok(Ok(events)) => {
-                            for event in events {
-                                shared.queue.push(event);
-                            }
-                            // Acked even when processing failed: the server
-                            // would only redeliver the same undecryptable
-                            // envelope forever.
-                            for envelope_ack in acks {
-                                ack(envelope_ack);
-                            }
-                        }
-                        // Not kept, so not acked: the server sends them again.
-                        Ok(Err(error)) => log::error!("failed to store envelopes: {error}"),
-                        Err(panic) => log::error!("envelope processing panicked: {panic}"),
-                    }
-                    if caught_up {
-                        shared.wanted.profiles.notify_one();
-                    }
-                }
-                Incoming::QueueEmpty => {
-                    shared.set_connection_state(ConnectionState::Online);
-                    if !caught_up {
-                        caught_up = true;
-                        shared.wanted.storage.notify_one();
-                        shared.wanted.contacts.notify_one();
-                        shared.wanted.keys.notify_one();
-                        shared.wanted.device_name.notify_one();
-                    }
-                    shared.wanted.groups.notify_one();
-                    shared.wanted.profiles.notify_one();
-                }
-                Incoming::Closed(cause) => {
-                    log::info!(
-                        "chat connection closed: {}",
-                        cause.as_deref().unwrap_or("locally")
-                    );
-                    break;
-                }
-            }
-            if next.is_none() {
-                next = incoming.recv().await;
-            }
-        }
+        receive(&shared, &receiver, incoming).await;
         *shared.chat.write().await = None;
         connection.disconnect().await;
         shared.set_connection_state(ConnectionState::Offline);
         tokio::time::sleep(MIN_BACKOFF).await;
+    }
+}
+
+/// Processes what comes in until the connection closes: envelopes in
+/// batches of those already waiting, then the server's queue running
+/// empty.
+pub(crate) async fn receive(
+    shared: &Arc<Shared>,
+    receiver: &Arc<Receiver>,
+    mut incoming: mpsc::UnboundedReceiver<Incoming>,
+) {
+    let mut caught_up = false;
+    // Like Signal-Desktop's "App loaded - messages: N", for how long
+    // catching up takes.
+    let mut catching_up = (Instant::now(), 0usize);
+    let mut new_messages = 0;
+
+    let mut next = incoming.recv().await;
+    while let Some(event) = next.take() {
+        match event {
+            Incoming::Envelope(bytes, envelope_ack) => {
+                // The ones already waiting go along, without waiting
+                // for more: a batch when catching up, one at a time
+                // otherwise.
+                let mut envelopes = vec![bytes];
+                let mut acks = vec![envelope_ack];
+                while envelopes.len() < MAX_BATCH {
+                    match incoming.try_recv() {
+                        Ok(Incoming::Envelope(bytes, envelope_ack)) => {
+                            envelopes.push(bytes);
+                            acks.push(envelope_ack);
+                        }
+                        Ok(other) => {
+                            next = Some(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !caught_up {
+                    catching_up.1 += envelopes.len();
+                }
+                let receiver = receiver.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    receiver.process_batch(&envelopes)
+                })
+                .await;
+                match result {
+                    Ok(Ok(events)) => {
+                        let added = events
+                            .iter()
+                            .filter(|event| matches!(event, Event::MessageAdded { .. }))
+                            .count();
+                        for event in events {
+                            shared.queue.push(event);
+                        }
+                        if !caught_up && added > 0 {
+                            new_messages += added;
+                            shared.queue.push(Event::CatchingUp {
+                                messages: new_messages,
+                            });
+                        }
+                        // Acked even when processing failed: the server
+                        // would only redeliver the same undecryptable
+                        // envelope forever.
+                        for envelope_ack in acks {
+                            ack(envelope_ack);
+                        }
+                    }
+                    // Not kept, so not acked: the server sends them again.
+                    Ok(Err(error)) => log::error!("failed to store envelopes: {error}"),
+                    Err(panic) => log::error!("envelope processing panicked: {panic}"),
+                }
+                if caught_up {
+                    shared.wanted.profiles.notify_one();
+                }
+            }
+            Incoming::QueueEmpty => {
+                shared.set_connection_state(ConnectionState::Online);
+                if !caught_up {
+                    caught_up = true;
+                    log::info!(
+                        "caught up: {} envelopes in {} ms",
+                        catching_up.1,
+                        catching_up.0.elapsed().as_millis()
+                    );
+                    shared.wanted.storage.notify_one();
+                    shared.wanted.contacts.notify_one();
+                    shared.wanted.keys.notify_one();
+                    shared.wanted.device_name.notify_one();
+                }
+                shared.wanted.groups.notify_one();
+                shared.wanted.profiles.notify_one();
+            }
+            Incoming::Closed(cause) => {
+                log::info!(
+                    "chat connection closed: {}",
+                    cause.as_deref().unwrap_or("locally")
+                );
+                return;
+            }
+        }
+        if next.is_none() {
+            next = incoming.recv().await;
+        }
     }
 }

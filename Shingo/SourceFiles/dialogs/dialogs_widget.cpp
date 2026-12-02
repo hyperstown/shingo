@@ -11,6 +11,7 @@
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
+#include "ui/effects/radial_animation.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
@@ -24,12 +25,18 @@
 namespace Dialogs {
 namespace {
 
-[[nodiscard]] QString ConnectionStatusText(Data::ConnectionState state) {
+[[nodiscard]] QString ConnectionStatusText(
+		Data::ConnectionState state,
+		int messages) {
 	using State = Data::ConnectionState;
 	switch (state) {
 	case State::Offline: return u"Waiting for network…"_q;
 	case State::Connecting: return u"Connecting…"_q;
-	case State::Updating: return u"Updating…"_q;
+	case State::Updating: return !messages
+		? u"Updating…"_q
+		: (messages == 1)
+		? u"Updating… 1 new message"_q
+		: u"Updating… %1 new messages"_q.arg(QLocale().toString(messages));
 	case State::Online: return QString();
 	}
 	Unexpected("State in ConnectionStatusText.");
@@ -281,6 +288,11 @@ void Widget::setupConnectionState() {
 		QString(),
 		st::dialogsConnecting);
 	label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	// Spinning like Telegram Desktop's while it isn't connected.
+	const auto &radialSt = st::dialogsConnectingRadial;
+	const auto radial = state->lifetime().make_state<
+		Ui::InfiniteRadialAnimation
+	>([=] { state->update(); }, radialSt);
 	state->paintRequest(
 	) | rpl::on_next([=] {
 		auto p = QPainter(state);
@@ -292,18 +304,35 @@ void Widget::setupConnectionState() {
 			QRectF(state->rect()).marginsRemoved({ 0.5, 0.5, 0.5, 0.5 }),
 			radius,
 			radius);
+		radial->draw(
+			p,
+			QPoint(
+				st::dialogsConnectingPadding.left(),
+				(state->height() - radialSt.size.height()) / 2),
+			state->width());
 	}, state->lifetime());
+	const auto service = _session->service();
 	rpl::combine(
 		sizeValue(),
-		_session->service()->connectionStateValue(
+		rpl::combine(
+			service->connectionStateValue(),
+			service->catchingUpValue()
 		) | rpl::map(ConnectionStatusText)
 	) | rpl::on_next([=](QSize size, const QString &text) {
 		state->setVisible(!text.isEmpty());
+		if (text.isEmpty()) {
+			radial->stop(anim::type::instant);
+		} else if (!radial->animating()) {
+			radial->start();
+		}
 		label->setText(text);
 		const auto &padding = st::dialogsConnectingPadding;
-		label->moveToLeft(padding.left(), padding.top());
+		const auto left = padding.left()
+			+ radialSt.size.width()
+			+ st::dialogsConnectingRadialSkip;
+		label->moveToLeft(left, padding.top());
 		state->resize(
-			padding.left() + label->width() + padding.right(),
+			left + label->width() + padding.right(),
 			padding.top() + label->height() + padding.bottom());
 		const auto margin = st::dialogsConnectingMargin;
 		state->moveToLeft(margin, size.height() - state->height() - margin);

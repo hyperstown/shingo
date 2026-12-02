@@ -3,6 +3,7 @@
 
 #include "core/core_service.h"
 #include "data/data_session.h"
+#include "info/info_load_when_seen.h"
 #include "media/media_files.h"
 #include "media/media_player.h"
 #include "media/media_probe.h"
@@ -90,9 +91,9 @@ MediaWidget::MediaWidget(
 		update();
 	}, lifetime());
 
-	const auto reload = [=] {
+	const auto reload = LoadWhenSeen(this, service, [=] {
 		service->loadMedia(_id, _kind);
-	};
+	});
 	rpl::merge(
 		service->messageAdded(),
 		service->messageUpdated()
@@ -103,7 +104,7 @@ MediaWidget::MediaWidget(
 	) | rpl::filter([=](const Data::MessageRemoved &removed) {
 		return (removed.conversationId == _id);
 	}) | rpl::on_next(reload, lifetime());
-	reload();
+	service->loadMedia(_id, _kind);
 
 	_session->audio().updates(
 	) | rpl::filter([=] {

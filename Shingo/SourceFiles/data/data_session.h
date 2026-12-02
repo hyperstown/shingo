@@ -71,6 +71,7 @@ private:
 	const not_null<Core::Service*> _service;
 	std::vector<Conversation> _conversations;
 	base::flat_map<QString, int> _indices;
+	bool _sortPending = false;
 	mutable base::flat_map<QString, Photo> _photos;
 	rpl::variable<int> _unreadCount = 0;
 	rpl::event_stream<> _conversationsChanged;

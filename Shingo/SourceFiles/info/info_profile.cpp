@@ -9,6 +9,7 @@
 #include "info/info_edit_group_box.h"
 #include "info/info_group_link_box.h"
 #include "info/info_labeled_row.h"
+#include "info/info_load_when_seen.h"
 #include "info/info_nickname_box.h"
 #include "info/info_peer_list.h"
 #include "info/info_safety_box.h"
@@ -395,9 +396,9 @@ ProfileWidget::ProfileWidget(
 		refresh();
 	}, lifetime());
 
-	const auto reload = [=] {
+	const auto reload = LoadWhenSeen(this, service, [=] {
 		service->loadInfo(_id);
-	};
+	});
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
 		return (conversation.id == _id);
@@ -430,7 +431,7 @@ ProfileWidget::ProfileWidget(
 		_blocked = conversation->blocked;
 	}
 	refresh();
-	reload();
+	service->loadInfo(_id);
 }
 
 ProfileWidget::~ProfileWidget() = default;

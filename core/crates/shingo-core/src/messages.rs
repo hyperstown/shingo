@@ -517,7 +517,7 @@ macro_rules! trusted_sql {
         "(c.profile_sharing
             OR (c.kind = 0 AND c.contact_name IS NOT NULL)
             OR EXISTS (SELECT 1 FROM messages s
-                WHERE s.conversation_id = c.id AND s.outgoing AND s.kind = 0)
+                WHERE s.conversation_id = c.id AND s.kind = 0 AND s.outgoing = 1)
             OR EXISTS (SELECT 1 FROM groups ag JOIN conversations a ON a.id = ag.added_by
                 WHERE ag.id = c.id AND (a.profile_sharing OR a.contact_name IS NOT NULL)))"
     };
@@ -528,7 +528,7 @@ macro_rules! accepted_sql {
             "(",
             trusted_sql!(),
             " OR (c.kind = 0 AND NOT EXISTS (SELECT 1 FROM messages r
-                WHERE r.conversation_id = c.id AND NOT r.outgoing AND r.kind = 0)))"
+                WHERE r.conversation_id = c.id AND r.kind = 0 AND r.outgoing = 0)))"
         )
     };
 }
@@ -1339,12 +1339,10 @@ impl Store {
 
     pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
         let connection = self.connection();
+        // Cached, as each message that comes in asks for its chat again.
         let row = connection
-            .query_row(
-                &format!("{CONVERSATION_QUERY} WHERE c.id = ?1"),
-                [id],
-                conversation_from_row,
-            )
+            .prepare_cached(&format!("{CONVERSATION_QUERY} WHERE c.id = ?1"))?
+            .query_row([id], conversation_from_row)
             .optional()?;
         Ok(row.map(|row| row.finish(self, &connection)))
     }
@@ -2291,8 +2289,10 @@ impl Store {
     /// unread, as (author, sent_at), to send read receipts for.
     pub fn mark_read(&self, conversation_id: &str) -> Result<Vec<(String, u64)>> {
         let connection = self.connection();
+        // The unread ones only: SQLite would go through every message they
+        // sent by `messages_by_direction`.
         let mut statement = connection.prepare(
-            "SELECT author, sent_at FROM messages
+            "SELECT author, sent_at FROM messages INDEXED BY unread_messages
              WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0 AND kind = 0",
         )?;
         let unread = statement
