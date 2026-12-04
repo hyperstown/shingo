@@ -2,7 +2,7 @@
 
 Notes on the subsystems and the Signal-Desktop code each one follows. Read
 the part you're changing first, and keep it current. Build rules and traps
-are in `CLAUDE.md`.
+are in `AGENTS.md`.
 
 ## Sending
 
