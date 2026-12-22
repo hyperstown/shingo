@@ -1371,17 +1371,27 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Message>> {
         let connection = self.connection();
+        // Older than the message given in the order they show, by when
+        // they were sent: ids are the order they came in, and a history
+        // transfer or a late envelope brings older ones after newer.
+        let before = match before_id {
+            Some(id) => connection
+                .query_row("SELECT sent_at FROM messages WHERE id = ?1", [id], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .optional()?
+                .map(|sent_at| (sent_at, id)),
+            None => None,
+        };
+        let (sent_at, id) = before.unwrap_or((i64::MAX, i64::MAX));
         let mut statement = connection.prepare(&format!(
             "{MESSAGE_QUERY}
-             WHERE conversation_id = ?1 AND id < ?2
+             WHERE conversation_id = ?1 AND (sent_at, id) < (?2, ?3)
              ORDER BY sent_at DESC, id DESC
-             LIMIT ?3"
+             LIMIT ?4"
         ))?;
         let rows = statement
-            .query_map(
-                params![conversation_id, before_id.unwrap_or(i64::MAX), limit],
-                message_from_row,
-            )?
+            .query_map(params![conversation_id, sent_at, id, limit], message_from_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut result = rows
             .into_iter()
@@ -2979,6 +2989,25 @@ mod tests {
         assert_eq!(conversation.last_activity, 104);
         store.mark_read("them").unwrap();
         assert_eq!(store.conversations().unwrap()[0].unread, 0);
+    }
+
+    #[test]
+    fn pages_follow_sent_time_when_messages_came_out_of_order() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        // Ids in this order, like a history transfer or a late envelope.
+        for sent_at in [100, 300, 400, 200] {
+            store.insert_message(&message("them", sent_at, "")).unwrap();
+        }
+        let mut sent = Vec::new();
+        let mut before = None;
+        loop {
+            let page = store.messages("them", before, 2).unwrap();
+            let Some(oldest) = page.first() else { break };
+            before = Some(oldest.id);
+            sent.splice(0..0, page.iter().map(|message| message.sent_at));
+        }
+        assert_eq!(sent, [100, 200, 300, 400]);
     }
 
     #[test]
