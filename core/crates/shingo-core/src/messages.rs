@@ -1807,19 +1807,30 @@ impl Store {
         Ok(())
     }
 
-    /// The author deleted the message for everyone: only a notice stays.
+    /// The author deleted the message for everyone: only a notice stays,
+    /// who and when, as Signal-Desktop's deleteForEveryone keeps nothing of
+    /// what it said, quoted, linked or got as reactions.
     pub fn mark_deleted(&self, id: i64) -> Result<()> {
         self.remove_attachments(id)?;
-        self.connection()
-            .execute("DELETE FROM pinned_messages WHERE message_id = ?1", [id])?;
-        self.connection().execute(
-            "UPDATE messages SET deleted = 1, body = NULL, data = NULL WHERE id = ?1",
+        let connection = self.connection();
+        crate::send_log::forget_sent_message(&connection, id)?;
+        for table in [
+            "pinned_messages",
+            "polls",
+            "message_revisions",
+            "reactions",
+            "link_previews",
+            "shared_contacts",
+        ] {
+            connection.execute(&format!("DELETE FROM {table} WHERE message_id = ?1"), [id])?;
+        }
+        connection.execute(
+            "UPDATE messages SET deleted = 1, body = NULL, data = NULL, body_ranges = NULL,
+                quote_sent_at = NULL, quote_author = NULL, quote_text = NULL,
+                quote_content_type = NULL, quote_file_name = NULL
+             WHERE id = ?1",
             [id],
         )?;
-        self.connection()
-            .execute("DELETE FROM polls WHERE message_id = ?1", [id])?;
-        self.connection()
-            .execute("DELETE FROM message_revisions WHERE message_id = ?1", [id])?;
         Ok(())
     }
 
@@ -1831,6 +1842,7 @@ impl Store {
         };
         self.remove_attachments(id)?;
         let connection = self.connection();
+        crate::send_log::forget_sent_message(&connection, id)?;
         connection.execute("DELETE FROM messages WHERE id = ?1", [id])?;
         connection.execute(
             "UPDATE conversations SET last_activity = COALESCE(
@@ -1922,6 +1934,7 @@ impl Store {
         };
         {
             let connection = self.connection();
+            crate::send_log::forget_sent_in(&connection, conversation_id, until)?;
             connection.execute(
                 "DELETE FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2",
                 params![conversation_id, until],
@@ -2989,6 +3002,38 @@ mod tests {
         assert_eq!(conversation.last_activity, 104);
         store.mark_read("them").unwrap();
         assert_eq!(store.conversations().unwrap()[0].unread, 0);
+    }
+
+    #[test]
+    fn deleting_for_everyone_keeps_nothing_it_said() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let quote = NewQuote {
+            sent_at: 50,
+            author: "me".into(),
+            text: "what we said before".into(),
+            ..Default::default()
+        };
+        let mut new = message("them", 100, "a secret");
+        new.quote = Some(&quote);
+        let id = store.insert_message(&new).unwrap().unwrap().id;
+        store.set_reaction(id, "me", Some("👍"), 101).unwrap();
+        store
+            .log_sent(100, "them", b"a secret", true, &["them".to_owned()], 100)
+            .unwrap();
+        store.mark_deleted(id).unwrap();
+        let kept: (Option<String>, Option<String>, i64) = store
+            .connection()
+            .query_row(
+                "SELECT body, quote_text,
+                    (SELECT COUNT(*) FROM reactions WHERE message_id = ?1)
+                 FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (None, None, 0));
+        assert!(store.sent_to("them", 100).unwrap().is_none());
     }
 
     #[test]

@@ -933,6 +933,9 @@ const PROFILE_OPEN_AGE: u64 = 60 * 60 * 1000;
 const DELETE_FOR_EVERYONE_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
 const EDIT_MAX_AGE: u64 = 24 * 60 * 60 * 1000;
 const MAX_EDITS: u32 = 10;
+/// How often what's kept only so long is swept while Shingo runs, like
+/// Signal-Desktop's interval for its sent messages.
+const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// How many calls the list of calls shows.
 const CALLS_LIMIT: u32 = 200;
@@ -4230,6 +4233,30 @@ impl Shared {
         }
     }
 
+    /// What's kept only so long goes while Shingo runs too, not just when
+    /// it starts: sent messages kept for retry requests, and view-once
+    /// media left unopened.
+    async fn sweep(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(SWEEP_INTERVAL).await;
+            let now = now_millis();
+            if let Err(error) = self.store.prune_send_log(now.saturating_sub(send_log::MAX_AGE)) {
+                log::error!("database error: {error}");
+            }
+            match self
+                .store
+                .erase_expired_view_once(now.saturating_sub(view_once::MAX_AGE))
+            {
+                Ok(erased) => {
+                    for id in erased {
+                        self.push_message(id);
+                    }
+                }
+                Err(error) => log::error!("database error: {error}"),
+            }
+        }
+    }
+
     /// Sends again what someone's device couldn't decrypt, when we still
     /// have it and they're still in its group; Signal-Desktop's
     /// `onRetryRequest`.
@@ -4244,6 +4271,12 @@ impl Shared {
                 continue;
             };
             for (requester, timestamp) in requests {
+                // However long it's kept, like Signal-Desktop's
+                // retryRespondMaxAge check.
+                if now_millis().saturating_sub(timestamp) > send_log::MAX_AGE {
+                    log::info!("not sending again a message older than two weeks");
+                    continue;
+                }
                 let sent = match self.store.sent_to(&requester, timestamp) {
                     Ok(Some(sent)) => sent,
                     Ok(None) => {
@@ -5353,6 +5386,7 @@ impl Shared {
                 tokio::spawn(shared.clone().refresh_keys(account.clone())),
                 tokio::spawn(shared.clone().refresh_device_name()),
                 tokio::spawn(shared.clone().answer_retry_requests()),
+                tokio::spawn(shared.clone().sweep()),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
