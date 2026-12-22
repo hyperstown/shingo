@@ -87,6 +87,13 @@ it to the members as a group update with the change in its
 `GroupContextV2`. Who is invited or asks to join is in `group_pending`,
 our role per group in `Conversation.group`.
 
+A message with content is dropped when we know its group at the
+message's revision and we or its sender aren't in it, or only admins
+send and the sender isn't one (`Receiver::group_refuses`, Desktop's
+`handleDataMessage`). From a newer revision it's taken and the group
+fetched, as the receiver can't fetch before going on; a group change it
+carries shows as a notice either way.
+
 ## Kinds of messages
 
 - Pins and group admins' deletes are in `pins.rs` (Signal-Desktop's

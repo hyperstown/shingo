@@ -1123,6 +1123,33 @@ impl Receiver {
         Ok((id, Some(GroupContext { change })))
     }
 
+    /// Why a message can't come from `sender` in a group we know at its
+    /// revision: we or they aren't in it, or only admins may send. Like
+    /// Signal-Desktop's handleDataMessage; when we're behind, it's taken
+    /// and the group fetched, as we can't fetch it before going on.
+    fn group_refuses(
+        &self,
+        conversation_id: &str,
+        sender: &str,
+        revision: u32,
+    ) -> Result<Option<&'static str>> {
+        let Some(group) = self.store.group_senders(conversation_id, sender)? else {
+            return Ok(None);
+        };
+        if group.revision < i64::from(revision) {
+            return Ok(None);
+        }
+        Ok(if !group.we_member {
+            Some("we're not in the group")
+        } else if !group.sender_member {
+            Some("its sender isn't in the group")
+        } else if group.announcements_only && !group.sender_admin {
+            Some("only admins may send")
+        } else {
+            None
+        })
+    }
+
     fn handle_data_message(
         &self,
         envelope: &proto::Envelope,
@@ -1223,6 +1250,13 @@ impl Receiver {
         }
         let content = content(message, false);
         if content.body.is_empty() && content.attachments.is_empty() && !content.view_once {
+            return Ok(events);
+        }
+        if let Some(context) = &message.group_v2
+            && let Some(why) =
+                self.group_refuses(&conversation_id, &sender.service_id, context.revision())?
+        {
+            log::warn!("dropping a group message: {why}");
             return Ok(events);
         }
         // The countdown starts once we read it.
@@ -2840,6 +2874,57 @@ mod tests {
         let deleted = receiver.store.message(carols).unwrap().unwrap();
         assert!(deleted.deleted);
         assert_eq!(deleted.deleted_by.as_deref(), Some(alice_id.as_str()));
+    }
+
+    #[test]
+    fn group_messages_need_members_and_admins_where_they_must_be() {
+        let (receiver, our_address, mut alice) = setup();
+        let us = Aci::parse_from_service_id_string(our_address.name()).unwrap();
+        receiver.store.set_local_aci(our_address.name());
+        let master_key = vec![8u8; 32];
+        let group = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
+        receiver.store.ensure_group(&group, &master_key, 1).unwrap();
+        let carol = Aci::from_uuid_bytes([3; 16]);
+        let alice_aci = alice.aci;
+        let state = |revision, alice_in: bool, alice_admin, announcements_only| groups::GroupState {
+            revision,
+            members: [(us, false), (alice_aci, alice_admin), (carol, false)]
+                .into_iter()
+                .filter(|(aci, _)| alice_in || *aci != alice_aci)
+                .map(|(aci, admin)| groups::Member { aci, admin, profile_key: [0; 32] })
+                .collect(),
+            announcements_only,
+            ..Default::default()
+        };
+        let said = |body: &str, revision, timestamp| proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                body: Some(body.into()),
+                timestamp: Some(timestamp),
+                group_v2: Some(proto::GroupContextV2 {
+                    master_key: Some(master_key.clone()),
+                    revision: Some(revision),
+                    group_change: None,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut send = |body: &str, revision, timestamp| {
+            added_bodies(&deliver(&receiver, &our_address, &mut alice, &said(body, revision, timestamp), timestamp))
+        };
+
+        receiver.store.apply_group_state(&group, &state(1, true, false, false)).unwrap();
+        assert_eq!(send("member", 1, 1000), ["member"]);
+        // She left at revision 2.
+        receiver.store.apply_group_state(&group, &state(2, false, false, false)).unwrap();
+        assert!(send("left", 2, 1100).is_empty());
+        // From a revision we haven't fetched, it's taken.
+        assert_eq!(send("back", 3, 1200), ["back"]);
+        // Only admins send in an announcement group.
+        receiver.store.apply_group_state(&group, &state(4, true, false, true)).unwrap();
+        assert!(send("not admin", 4, 1300).is_empty());
+        receiver.store.apply_group_state(&group, &state(5, true, true, true)).unwrap();
+        assert_eq!(send("admin", 5, 1400), ["admin"]);
     }
 
     #[test]

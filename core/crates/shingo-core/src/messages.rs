@@ -2705,6 +2705,15 @@ fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMe
     })
 }
 
+/// Who may send in a group, `Store::group_senders`.
+pub struct GroupSenders {
+    pub revision: i64,
+    pub we_member: bool,
+    pub sender_member: bool,
+    pub sender_admin: bool,
+    pub announcements_only: bool,
+}
+
 /// What we know about a group locally.
 pub struct GroupRecord {
     pub master_key: Vec<u8>,
@@ -2770,6 +2779,31 @@ impl Store {
             .query_map([id], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         Ok(Some(record))
+    }
+
+    /// Who may send in a group as we know it: its revision (-1 until
+    /// fetched), whether we're in it, whether `sender` is and is an admin,
+    /// and whether only admins may send.
+    pub fn group_senders(&self, id: &str, sender: &str) -> Result<Option<GroupSenders>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT revision, is_member, announcements_only,
+                    (SELECT admin FROM group_members WHERE group_id = g.id AND member = ?2)
+                 FROM groups g WHERE id = ?1",
+                params![id, sender],
+                |row| {
+                    let admin: Option<bool> = row.get(3)?;
+                    Ok(GroupSenders {
+                        revision: row.get(0)?,
+                        we_member: row.get(1)?,
+                        announcements_only: row.get(2)?,
+                        sender_member: admin.is_some(),
+                        sender_admin: admin.unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Stores a freshly fetched group state. Members become contacts, with
