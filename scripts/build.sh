@@ -10,7 +10,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 image=localhost/shingo-build:latest
 
 build_image() {
-	podman build --pull=newer -t "$image" -f "$root/podman/Containerfile" "$root/podman"
+	# Without the cache: the packages layer never changes, so it would keep
+	# the Qt it was first built with.
+	podman build --pull=newer --no-cache -t "$image" \
+		-f "$root/podman/Containerfile" "$root/podman"
 }
 
 run() {
