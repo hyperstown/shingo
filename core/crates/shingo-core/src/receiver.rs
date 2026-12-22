@@ -415,8 +415,114 @@ impl Receiver {
         })
     }
 
+    /// Handles again what was kept from before, ahead of what comes new:
+    /// what failed for a reason that may have passed, like
+    /// Signal-Desktop's queueAllCached at startup. Blocking, like
+    /// `process_batch`.
+    pub fn retry_unprocessed(&self) -> std::result::Result<Vec<Event>, StoreError> {
+        let _lock = self.store.protocol_lock();
+        self.store.in_transaction(|| {
+            let kept = self.store.take_unprocessed(now_millis())?;
+            let mut events = Vec::new();
+            for item in kept {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    futures::executor::block_on(self.retry(&item))
+                }));
+                match result {
+                    Ok(Ok(more)) => {
+                        events.extend(more);
+                        self.store.forget_unprocessed(item.id)?;
+                    }
+                    Ok(Err(error)) => log::error!("failed again to handle an envelope: {error}"),
+                    Err(_) => log::error!("handling an envelope again panicked"),
+                }
+            }
+            events.extend(self.changed_conversations());
+            Ok(last_updates_only(events))
+        })?
+    }
+
+    async fn retry(&self, item: &crate::unprocessed::Unprocessed) -> Result<Vec<Event>> {
+        let envelope = proto::Envelope::decode(item.envelope.as_slice())?;
+        let (sender, content) = match &item.decrypted {
+            Some((service_id, device, e164, content)) => (
+                Sender {
+                    service_id: service_id.clone(),
+                    device: DeviceId::try_from(*device)
+                        .map_err(|_| ReceiveError::Malformed("device"))?,
+                    e164: e164.clone(),
+                },
+                proto::Content::decode(content.as_slice())?,
+            ),
+            None => match self.open(&envelope).await {
+                Ok(Some((sender, plaintext, content))) => {
+                    self.store.set_unprocessed_decrypted(
+                        item.id,
+                        &sender.service_id,
+                        u32::from(sender.device),
+                        sender.e164.as_deref(),
+                        &plaintext,
+                    )?;
+                    (sender, content)
+                }
+                Ok(None) => return Ok(Vec::new()),
+                Err(error @ ReceiveError::Store(_)) => return Err(error),
+                // It never will.
+                Err(error) => {
+                    log::warn!("an envelope kept to decrypt again didn't: {error}");
+                    return Ok(Vec::new());
+                }
+            },
+        };
+        self.handle_content(&envelope, &sender, content)
+    }
+
     async fn process_async(&self, bytes: &[u8]) -> Result<Vec<Event>> {
         let envelope = proto::Envelope::decode(bytes)?;
+        if envelope.r#type() == envelope::Type::ServerDeliveryReceipt {
+            let changed = self
+                .store
+                .update_outgoing_status(&[envelope.client_timestamp()], MessageStatus::Delivered)?;
+            return Ok(changed
+                .into_iter()
+                .map(|message| Event::MessageUpdated { message })
+                .collect());
+        }
+        let (sender, plaintext, content) = match self.open(&envelope).await {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return Ok(Vec::new()),
+            // Not a message that can't be read but one we couldn't keep:
+            // kept to decrypt again, like those Signal-Desktop's
+            // decryptAndCacheBatch fails on.
+            Err(error @ ReceiveError::Store(_)) => {
+                self.store.keep_unprocessed(bytes, None, now_millis())?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        // Kept with the session state its decryption moved, until it's
+        // handled: if that fails, it's tried again instead of lost.
+        let kept = self.store.keep_unprocessed(
+            bytes,
+            Some((
+                &sender.service_id,
+                u32::from(sender.device),
+                sender.e164.as_deref(),
+                &plaintext,
+            )),
+            now_millis(),
+        )?;
+        let events = self.handle_content(&envelope, &sender, content)?;
+        self.store.forget_unprocessed(kept)?;
+        Ok(events)
+    }
+
+    /// Decrypts an envelope, handling what's only for the protocol: the
+    /// sender and content to handle next, or none when that was all.
+    async fn open(
+        &self,
+        envelope: &proto::Envelope,
+    ) -> Result<Option<(Sender, Vec<u8>, proto::Content)>> {
         let kind = envelope.r#type();
         let destination = parse_service_id(
             envelope.destination_service_id_binary.as_deref(),
@@ -428,7 +534,7 @@ impl Receiver {
             }
             (None, Some(ServiceId::Pni(_))) => {
                 log::info!("dropping envelope for our PNI, we have no PNI identity");
-                return Ok(Vec::new());
+                return Ok(None);
             }
             _ => (ServiceId::from(self.aci), self.aci_store.clone()),
         };
@@ -442,21 +548,14 @@ impl Receiver {
             .source_device_id
             .and_then(|device| DeviceId::try_from(device).ok());
 
-        if kind == envelope::Type::ServerDeliveryReceipt {
-            let changed = self
-                .store
-                .update_outgoing_status(&[envelope.client_timestamp()], MessageStatus::Delivered)?;
-            return Ok(changed
-                .into_iter()
-                .map(|message| Event::MessageUpdated { message })
-                .collect());
-        }
         if matches!(local, ServiceId::Pni(_)) && kind != envelope::Type::PrekeyMessage {
             log::warn!("dropping non-prekey envelope sent to our PNI");
-            return Ok(Vec::new());
+            return Ok(None);
         }
 
-        let (sender, plaintext) = match kind {
+        // Whether the content came out of a session or sender key, or was
+        // sent as it is, like Signal-Desktop's `wasEncrypted`.
+        let (sender, plaintext, was_encrypted) = match kind {
             envelope::Type::UnidentifiedSender => {
                 if matches!(local, ServiceId::Pni(_)) {
                     return Err(ReceiveError::Malformed("sealed sender to PNI"));
@@ -514,7 +613,8 @@ impl Receiver {
                         PlaintextContent::try_from(contents)?.body().to_vec()
                     }
                 };
-                (sender, plaintext)
+                let was_encrypted = usmc.msg_type()? != CiphertextMessageType::Plaintext;
+                (sender, plaintext, was_encrypted)
             }
             envelope::Type::DoubleRatchet
             | envelope::Type::PrekeyMessage
@@ -524,7 +624,7 @@ impl Receiver {
                 };
                 if matches!(source, ServiceId::Pni(_)) {
                     log::warn!("dropping non-receipt envelope from a PNI");
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 let sender = Sender {
                     service_id: source.service_id_string(),
@@ -560,16 +660,30 @@ impl Receiver {
                     }
                     _ => PlaintextContent::try_from(content)?.body().to_vec(),
                 };
-                (sender, plaintext)
+                (sender, plaintext, kind != envelope::Type::PlaintextContent)
             }
             _ => return Err(ReceiveError::Malformed("unknown envelope type")),
         };
 
-        let content = proto::Content::decode(unpad(plaintext)?.as_slice())?;
+        let plaintext = unpad(plaintext)?;
+        let content = proto::Content::decode(plaintext.as_slice())?;
+        // Content sent as it is can only ask for a message again, like in
+        // Signal-Desktop's MessageReceiver: anything else must come out of
+        // a session, or anyone could send it.
+        if !was_encrypted
+            && !matches!(
+                &content.content,
+                Some(proto::content::Content::DecryptionErrorMessage(request))
+                    if !request.is_empty()
+            )
+        {
+            log::warn!("dropping unencrypted content that isn't a retry request");
+            return Ok(None);
+        }
         if let Some(distribution) = content
             .sender_key_distribution_message
             .as_deref()
-            .filter(|bytes| !bytes.is_empty())
+            .filter(|bytes| was_encrypted && !bytes.is_empty())
         {
             let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
             process_sender_key_distribution_message(
@@ -581,7 +695,7 @@ impl Receiver {
         }
         if let Some(proto::content::Content::DecryptionErrorMessage(request)) = &content.content {
             self.handle_retry_request(&store, &sender, request).await?;
-            return Ok(Vec::new());
+            return Ok(None);
         }
         if let Some(token) = envelope.report_spam_token.as_deref().filter(|token| !token.is_empty())
             && sender.service_id != self.aci.service_id_string()
@@ -590,7 +704,7 @@ impl Receiver {
                 .ensure_conversation(&sender.service_id, ConversationKind::Direct)?;
             self.store.set_report_spam_token(&sender.service_id, token)?;
         }
-        self.handle_content(&envelope, &sender, content)
+        Ok(Some((sender, plaintext, content)))
     }
 
     /// Someone couldn't decrypt a message of ours, like Signal-Desktop's
@@ -2193,6 +2307,8 @@ mod tests {
             ] if conversation.unread == 3
         ));
         assert!(receiver.store.connection().is_autocommit());
+        // Handled, so nothing is kept to try again.
+        assert_eq!(receiver.store.unprocessed_count().unwrap(), 0);
         let conversations = receiver.store.conversations().unwrap();
         assert_eq!(conversations[0].unread, 3);
     }
@@ -2724,6 +2840,53 @@ mod tests {
         let deleted = receiver.store.message(carols).unwrap().unwrap();
         assert!(deleted.deleted);
         assert_eq!(deleted.deleted_by.as_deref(), Some(alice_id.as_str()));
+    }
+
+    #[test]
+    fn unencrypted_content_is_dropped() {
+        let (receiver, our_address, alice) = setup();
+        // PlaintextContent's own framing around a message nobody encrypted.
+        let mut content = vec![0xC0];
+        content.extend(pad(&text("sneaky", 1000)));
+        let envelope = proto::Envelope {
+            r#type: Some(envelope::Type::PlaintextContent.into()),
+            source_service_id: Some(alice.aci.service_id_string()),
+            source_device_id: Some(1),
+            destination_service_id: Some(our_address.name().to_owned()),
+            client_timestamp: Some(1000),
+            server_timestamp: Some(1001),
+            content: Some(content),
+            ..Default::default()
+        };
+        assert!(receiver.process(&envelope.encode_to_vec()).unwrap().is_empty());
+        assert_eq!(receiver.store.unprocessed_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn kept_envelopes_are_handled_again() {
+        let (receiver, our_address, alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let envelope = proto::Envelope {
+            r#type: Some(envelope::Type::DoubleRatchet.into()),
+            source_service_id: Some(alice_id.clone()),
+            source_device_id: Some(1),
+            destination_service_id: Some(our_address.name().to_owned()),
+            client_timestamp: Some(1000),
+            server_timestamp: Some(1001),
+            ..Default::default()
+        };
+        let content = text("kept", 1000).encode_to_vec();
+        receiver
+            .store
+            .keep_unprocessed(
+                &envelope.encode_to_vec(),
+                Some((&alice_id, 1, None, &content)),
+                now_millis(),
+            )
+            .unwrap();
+        let events = receiver.retry_unprocessed().unwrap();
+        assert_eq!(added_bodies(&events), ["kept"]);
+        assert_eq!(receiver.store.unprocessed_count().unwrap(), 0);
     }
 
     #[test]

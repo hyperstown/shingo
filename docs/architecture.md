@@ -47,6 +47,14 @@ are in `AGENTS.md`.
   the server's queue is empty, then only the newest one shows
   (`window_notifications.cpp`, Desktop's
   `pauseQueuesAndNotificationsOnSocketConnect`).
+- What decrypts is kept in `unprocessed` (`unprocessed.rs`, Desktop's
+  table of that name) with the session state it moved, and forgotten
+  once handled; one that couldn't be, or that failed to decrypt for a
+  database error, is tried again at the next start, up to 10 times or 45
+  days (`Receiver::retry_unprocessed`, Desktop's queueAllCached).
+- Content that wasn't encrypted (a `PlaintextContent` envelope, or sealed
+  sender's plaintext) is dropped unless it's a retry request, and sender
+  keys come only from encrypted content, as Desktop's `wasEncrypted`.
 - Catching up brings thousands of messages, so nothing is redone for
   each: a batch's chats get one `conversation_updated` each, after their
   messages (`Receiver::changed_conversations`), and the UI handles a

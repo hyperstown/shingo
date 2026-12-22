@@ -103,6 +103,17 @@ fn ack(ack: Option<ServerMessageAck>) {
 
 /// Runs until the task is aborted, reconnecting whenever the socket drops.
 pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>) {
+    // What was kept last time because it couldn't be handled goes first.
+    let retrying = receiver.clone();
+    match tokio::task::spawn_blocking(move || retrying.retry_unprocessed()).await {
+        Ok(Ok(events)) => {
+            for event in events {
+                shared.queue.push(event);
+            }
+        }
+        Ok(Err(error)) => log::error!("failed to handle kept envelopes: {error}"),
+        Err(panic) => log::error!("handling kept envelopes panicked: {panic}"),
+    }
     let mut backoff = MIN_BACKOFF;
     loop {
         shared.set_connection_state(ConnectionState::Connecting);

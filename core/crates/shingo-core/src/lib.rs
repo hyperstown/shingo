@@ -45,6 +45,7 @@ mod storage;
 mod store;
 mod text;
 mod transfer;
+mod unprocessed;
 mod unsupported;
 mod view_once;
 mod voice;

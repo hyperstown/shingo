@@ -424,6 +424,18 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX messages_by_direction ON messages (conversation_id, kind, outgoing);
     CREATE INDEX messages_expiry_unstarted ON messages (conversation_id)
         WHERE expire_timer > 0 AND expires_at IS NULL;",
+    // 41: envelopes taken from the server but not yet handled,
+    // Signal-Desktop's `unprocessed` (`unprocessed.rs`).
+    "CREATE TABLE unprocessed (
+        id INTEGER PRIMARY KEY,
+        envelope BLOB NOT NULL,
+        sender TEXT,
+        sender_device INTEGER,
+        sender_e164 TEXT,
+        content BLOB,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        received_at INTEGER NOT NULL
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";
