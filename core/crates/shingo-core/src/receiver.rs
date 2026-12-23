@@ -31,7 +31,7 @@ use crate::view_once;
 use crate::{long_text, send_log, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
-    NewQuote, StoredMessage,
+    NewQuote, Receipted, StoredMessage,
 };
 use crate::proto::{self, envelope, receipt_message, sync_message};
 use crate::{Event, Wanted, groups};
@@ -550,14 +550,19 @@ impl Receiver {
 
     async fn process_async(&self, bytes: &[u8]) -> Result<Vec<Event>> {
         let envelope = proto::Envelope::decode(bytes)?;
+        // The server's own word that something sent unsealed arrived.
         if envelope.r#type() == envelope::Type::ServerDeliveryReceipt {
-            let changed = self
-                .store
-                .update_outgoing_status(&[envelope.client_timestamp()], MessageStatus::Delivered)?;
-            return Ok(changed
-                .into_iter()
-                .map(|message| Event::MessageUpdated { message })
-                .collect());
+            let recipient = parse_service_id(
+                envelope.source_service_id_binary.as_deref(),
+                envelope.source_service_id.as_deref(),
+            )
+            .ok_or(ReceiveError::Malformed("receipt source"))?;
+            return self.handle_receipts(
+                &recipient.service_id_string(),
+                &[envelope.client_timestamp()],
+                MessageStatus::Delivered,
+                envelope.server_timestamp(),
+            );
         }
         let (sender, plaintext, content) = match self.open(&envelope).await {
             Ok(Some(opened)) => opened,
@@ -987,21 +992,34 @@ impl Receiver {
                         MessageStatus::Read
                     }
                 };
-                Ok(self
-                    .store
-                    .record_receipts(
-                        Some(&sender.service_id),
-                        &receipt.timestamp,
-                        status,
-                        envelope.server_timestamp(),
-                    )?
-                    .into_iter()
-                    .map(|message| Event::MessageUpdated { message })
-                    .collect())
+                self.handle_receipts(
+                    &sender.service_id,
+                    &receipt.timestamp,
+                    status,
+                    envelope.server_timestamp(),
+                )
             }
             Some(Content::TypingMessage(typing)) => self.handle_typing(sender, &typing),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// `recipient` got or read what we sent at these times.
+    fn handle_receipts(
+        &self,
+        recipient: &str,
+        sent_at: &[u64],
+        status: MessageStatus,
+        at: u64,
+    ) -> Result<Vec<Event>> {
+        let mut events = Vec::new();
+        for &sent_at in sent_at {
+            match self.store.record_receipt(recipient, sent_at, status, at)? {
+                Receipted::Status(message) => events.push(Event::MessageUpdated { message }),
+                Receipted::NoMessage | Receipted::Nothing => {}
+            }
+        }
+        Ok(events)
     }
 
     /// Someone started or stopped typing to us or in a group. Mirrors
@@ -1880,7 +1898,15 @@ impl Receiver {
             log::warn!("dropping an edit of a message we can't show");
             return Ok(Vec::new());
         }
+        if self.store.find_message(author, edit.timestamp())?.is_some() {
+            log::info!("dropping an edit we have");
+            return Ok(Vec::new());
+        }
         self.store.edit_message(message.id, edit.body(), &body_ranges(edit), edit.timestamp())?;
+        // The quote can be taken away, not changed.
+        if edit.quote.is_none() {
+            self.store.remove_quote(message.id)?;
+        }
         // An edit's long text takes the place of the message's.
         let long_text = attachments(edit).into_iter().find(long_text::is_long_text);
         self.store.replace_long_text(message.id, long_text.as_ref())?;
@@ -2336,15 +2362,54 @@ mod tests {
         bytes
     }
 
-    fn text(body: &str, timestamp: u64) -> proto::Content {
+    /// A data message sent at `timestamp` with what `fill` puts in it.
+    fn data(timestamp: u64, fill: impl FnOnce(&mut proto::DataMessage)) -> proto::Content {
+        let mut message = proto::DataMessage {
+            timestamp: Some(timestamp),
+            ..Default::default()
+        };
+        fill(&mut message);
         proto::Content {
-            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
-                body: Some(body.into()),
-                timestamp: Some(timestamp),
-                ..Default::default()
+            content: Some(proto::content::Content::DataMessage(message)),
+            ..Default::default()
+        }
+    }
+
+    fn text(body: &str, timestamp: u64) -> proto::Content {
+        data(timestamp, |message| message.body = Some(body.into()))
+    }
+
+    fn edit(target: u64, body: &str, timestamp: u64) -> proto::Content {
+        proto::Content {
+            content: Some(proto::content::Content::EditMessage(proto::EditMessage {
+                target_sent_timestamp: Some(target),
+                data_message: Some(proto::DataMessage {
+                    body: Some(body.into()),
+                    timestamp: Some(timestamp),
+                    ..Default::default()
+                }),
             })),
             ..Default::default()
         }
+    }
+
+    fn delete(target: u64, timestamp: u64) -> proto::Content {
+        data(timestamp, |message| {
+            message.delete = Some(proto::data_message::Delete {
+                target_sent_timestamp: Some(target),
+            });
+        })
+    }
+
+    fn react(author: Aci, target: u64, emoji: &str, timestamp: u64) -> proto::Content {
+        data(timestamp, |message| {
+            message.reaction = Some(proto::data_message::Reaction {
+                emoji: Some(emoji.into()),
+                target_author_aci_binary: Some(author.service_id_binary()),
+                target_sent_timestamp: Some(target),
+                ..Default::default()
+            });
+        })
     }
 
     fn account(aci: Aci, identity: &IdentityKeyPair) -> Account {
@@ -2804,18 +2869,7 @@ mod tests {
         let (receiver, our_address, mut alice) = setup();
         let now = 1_700_000_000_000;
         deliver(&receiver, &our_address, &mut alice, &text("frist", now), now);
-        let edit = proto::Content {
-            content: Some(proto::content::Content::EditMessage(proto::EditMessage {
-                target_sent_timestamp: Some(now),
-                data_message: Some(proto::DataMessage {
-                    body: Some("first".into()),
-                    timestamp: Some(now + 10),
-                    ..Default::default()
-                }),
-            })),
-            ..Default::default()
-        };
-        deliver(&receiver, &our_address, &mut alice, &edit, now + 10);
+        deliver(&receiver, &our_address, &mut alice, &edit(now, "first", now + 10), now + 10);
         let alice_id = alice.aci.service_id_string();
         let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
         assert_eq!(messages.len(), 1);
@@ -2824,25 +2878,40 @@ mod tests {
 
         // Someone else can't delete Alice's message: it's addressed by
         // author, so Alice's delete is the only one that finds it.
-        let delete = |target| proto::Content {
-            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
-                timestamp: Some(now + 20),
-                delete: Some(proto::data_message::Delete {
-                    target_sent_timestamp: Some(target),
-                }),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        deliver(&receiver, &our_address, &mut alice, &delete(now + 999), now + 20);
+        deliver(&receiver, &our_address, &mut alice, &delete(now + 999, now + 20), now + 20);
         assert!(!receiver.store.messages(&alice_id, None, 10).unwrap()[0].deleted);
-        deliver(&receiver, &our_address, &mut alice, &delete(now), now + 21);
+        deliver(&receiver, &our_address, &mut alice, &delete(now, now + 21), now + 21);
         let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
         assert_eq!(messages.len(), 1, "the delete itself isn't a message");
         assert!(messages[0].deleted);
         assert_eq!(messages[0].body, "");
         let conversation = receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!(conversation.preview, "This message was deleted.");
+    }
+
+    /// Others name an edited message by the version they saw, mostly the
+    /// newest: Signal-Desktop's getMessageSentTimestamp.
+    #[test]
+    fn changes_find_edited_messages_by_their_edits() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let alice_id = alice.aci.service_id_string();
+        let message = || receiver.store.messages(&alice_id, None, 10).unwrap().remove(0);
+        let aci = alice.aci;
+        deliver(&receiver, &our_address, &mut alice, &text("one", now), now);
+        deliver(&receiver, &our_address, &mut alice, &edit(now, "two", now + 10), now + 10);
+        for _ in 0..2 {
+            let three = edit(now + 10, "three", now + 20);
+            deliver(&receiver, &our_address, &mut alice, &three, now + 20);
+        }
+        assert_eq!(message().body, "three");
+        let versions = receiver.store.edit_history(message().id).unwrap();
+        assert_eq!(versions.len(), 3, "the same edit twice is one");
+        let reaction = react(aci, now + 20, "👍", now + 30);
+        deliver(&receiver, &our_address, &mut alice, &reaction, now + 30);
+        assert_eq!(message().reactions.len(), 1);
+        deliver(&receiver, &our_address, &mut alice, &delete(now + 10, now + 40), now + 40);
+        assert!(message().deleted);
     }
 
     #[test]
@@ -3031,19 +3100,7 @@ mod tests {
             })
             .unwrap();
         let our_aci = Aci::parse_from_service_id_string(&us).unwrap();
-        let reaction = proto::Content {
-            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
-                timestamp: Some(1000),
-                reaction: Some(proto::data_message::Reaction {
-                    emoji: Some("👍".into()),
-                    target_author_aci_binary: Some(our_aci.service_id_binary()),
-                    target_sent_timestamp: Some(500),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
+        let reaction = react(our_aci, 500, "👍", 1000);
         let events = deliver(&receiver, &our_address, &mut alice, &reaction, 1000);
         assert!(events.iter().any(|event| matches!(
             event,

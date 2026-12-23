@@ -480,6 +480,11 @@ const MIGRATIONS: &[&str] = &[
         missing_at INTEGER,
         PRIMARY KEY (sender, device, sent_at)
     ) WITHOUT ROWID;",
+    // 45: finding a message by when any of its versions was sent, and
+    // whether we saw the newest edit of one someone else sent.
+    "CREATE INDEX message_revisions_by_time ON message_revisions (sent_at);
+    ALTER TABLE messages ADD COLUMN edit_unread INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX unread_edits ON messages (conversation_id) WHERE edit_unread = 1;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

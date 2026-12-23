@@ -436,7 +436,7 @@ pub(crate) fn can_send_again(
         .is_some())
 }
 
-fn quote_to_proto(quote: &NewQuote) -> proto::data_message::Quote {
+pub(crate) fn quote_to_proto(quote: &NewQuote) -> proto::data_message::Quote {
     proto::data_message::Quote {
         id: Some(quote.sent_at),
         author_aci: Some(quote.author.clone()),

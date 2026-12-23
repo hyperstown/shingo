@@ -97,6 +97,12 @@ closes the socket once its data is closed, and the new one goes on.
   (`catching_up`), and the log says `caught up: N envelopes in X ms`,
   like Desktop's "App loaded - messages: N". `SHINGO_FAKE_BACKLOG`
   replays one offline to time it.
+- Others name an edited message by the version they saw, mostly the
+  newest, so it's found by any of them (`messages.rs` `sent_message`,
+  Desktop's `getMessagesBySentAt`), and what we send names the newest
+  (`version_sent_at`, its `getMessageSentTimestamp`). Each version is
+  read and receipted on its own: `messages.edit_unread` for theirs, and
+  the receipts of ours start over with an edit.
 - Reactions someone else makes are unread until their chat is read
   (`reactions.unread`, Desktop's `ReactionReadStatus`). One to a message
   of ours notifies like a message (`Event::Reacted`), and reading the

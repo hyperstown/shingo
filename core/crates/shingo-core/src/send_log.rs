@@ -68,14 +68,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Forgets what was sent at `timestamp`, as when it was deleted for
-    /// everyone and mustn't go again.
-    pub fn forget_sent(&self, timestamp: u64) -> Result<()> {
-        self.connection()
-            .execute("DELETE FROM send_log WHERE timestamp = ?1", [timestamp as i64])?;
-        Ok(())
-    }
-
     /// Forgets a message we kept, as it reached nobody.
     pub(crate) fn forget_logged(&self, id: i64) -> Result<()> {
         self.connection().execute("DELETE FROM send_log WHERE id = ?1", [id])?;
@@ -99,7 +91,7 @@ pub(crate) fn forget_sent_message(
     connection.execute(
         "DELETE FROM send_log WHERE id IN (
             SELECT l.id FROM send_log l JOIN messages m ON m.conversation_id = l.conversation_id
-            WHERE m.id = ?1 AND (l.timestamp = m.sent_at OR l.timestamp IN (
+            WHERE m.id = ?1 AND (l.timestamp IN (m.sent_at, m.edited_at) OR l.timestamp IN (
                 SELECT sent_at FROM message_revisions WHERE message_id = ?1)))",
         [message_id],
     )?;
@@ -115,6 +107,8 @@ pub(crate) fn forget_sent_in(
     connection.execute(
         "DELETE FROM send_log WHERE conversation_id = ?1 AND timestamp IN (
             SELECT sent_at FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2
+            UNION SELECT edited_at FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2
+                AND edited_at IS NOT NULL
             UNION SELECT r.sent_at FROM message_revisions r JOIN messages m ON m.id = r.message_id
             WHERE m.conversation_id = ?1 AND m.sent_at <= ?2)",
         params![conversation_id, until],
@@ -139,8 +133,5 @@ mod tests {
         assert!(store.logged_for("alice", 100).unwrap().is_some());
         store.prune_send_log(1001).unwrap();
         assert!(store.logged_for("alice", 100).unwrap().is_none());
-        store.log_sent(200, "alice", b"hi", false, &recipients[..1], 2000).unwrap();
-        store.forget_sent(200).unwrap();
-        assert!(store.logged_for("alice", 200).unwrap().is_none());
     }
 }

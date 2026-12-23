@@ -109,6 +109,7 @@ namespace {
 		.lastActivity = uint64(map[u"last_activity"_q].toInteger()),
 		.unread = int(map[u"unread"_q].toInteger()),
 		.unreadReactions = int(map[u"unread_reactions"_q].toInteger()),
+		.unreadEdits = int(map[u"unread_edits"_q].toInteger()),
 		.preview = map[u"preview"_q].toString(),
 		.previewMedia = map[u"preview_media"_q].toString(),
 		.previewAuthor = map[u"preview_author"_q].toString(),

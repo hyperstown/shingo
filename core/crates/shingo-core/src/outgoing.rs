@@ -2314,6 +2314,49 @@ mod tests {
 
     use super::*;
     use crate::account;
+    use crate::fake_server::Us;
+    use crate::outbox::Extras;
+
+    /// Others may have only the newest version of an edited message, so
+    /// that's the one we name: Signal-Desktop's getMessageSentTimestamp.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edited_messages_go_by_their_newest_version() {
+        let us = Us::new();
+        let alice = us.meet(1);
+        us.connect().await;
+        let quote = crate::QuoteRef::new(Some(us.write(&alice, "really?")), None);
+        us.shared.send_message(&alice, "yse", &[], Extras { quote, ..Default::default() });
+        let id = us.last(&alice).id;
+        us.settles_as(id, MessageStatus::Sent).await;
+        let mut versions = vec![us.message(id).sent_at];
+        for text in ["yep", "yes"] {
+            us.shared.clone().edit_message(id, text.into(), Vec::new(), None).await;
+            versions.push(us.message(id).edited_at.unwrap());
+        }
+        us.shared.clone().react(id, Some("👍".into())).await;
+        us.shared.clone().delete_messages(vec![id], true).await;
+
+        let mut edits = Vec::new();
+        let mut others = Vec::new();
+        for received in us.server.inbox(&alice).split_off(2) {
+            match received.content.content.unwrap() {
+                proto::content::Content::EditMessage(edit) => {
+                    let quote = edit.data_message.as_ref().unwrap().quote.as_ref();
+                    assert_eq!(quote.unwrap().text(), "really?", "it goes without");
+                    edits.push(edit.target_sent_timestamp());
+                }
+                proto::content::Content::DataMessage(data) => others.push(
+                    data.reaction
+                        .map(|reaction| reaction.target_sent_timestamp())
+                        .or(data.delete.map(|delete| delete.target_sent_timestamp()))
+                        .unwrap(),
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(edits, versions[..2]);
+        assert_eq!(others, [versions[2], versions[2]]);
+    }
 
     fn unpadded(bytes: &[u8]) -> String {
         BASE64.encode(bytes).trim_end_matches('=').to_owned()

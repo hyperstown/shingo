@@ -79,6 +79,8 @@ pub struct Conversation {
     pub unread: u32,
     /// Reactions someone else made here that we haven't seen yet.
     pub unread_reactions: u32,
+    /// Edits of messages we read that we haven't seen yet.
+    pub unread_edits: u32,
     pub preview: String,
     /// "Photo", "Voice message"... when the last message has media.
     pub preview_media: Option<String>,
@@ -275,11 +277,29 @@ pub struct StoredMessage {
     pub author: String,
     pub outgoing: bool,
     pub sent_at: u64,
+    pub edited_at: Option<u64>,
     pub status: MessageStatus,
     pub service: bool,
     pub deleted: bool,
     pub edit_count: u32,
     pub unsupported: bool,
+}
+
+impl StoredMessage {
+    /// When what it says now was sent, which is how others know it:
+    /// Signal-Desktop's `getMessageSentTimestamp`.
+    pub fn version_sent_at(&self) -> u64 {
+        self.edited_at.unwrap_or(self.sent_at)
+    }
+}
+
+/// What a receipt changed, `Store::record_receipt`.
+pub enum Receipted {
+    /// We have no message sent then.
+    NoMessage,
+    /// Nothing that shows.
+    Nothing,
+    Status(Message),
 }
 
 const KIND_GROUP_CHANGE: i64 = 1;
@@ -1315,65 +1335,44 @@ impl Store {
         }))
     }
 
-    /// Raises the status of our messages with the given timestamps, returns
-    /// the messages that changed.
-    pub fn update_outgoing_status(
+    /// `recipient` got or read what we sent at `sent_at`, their receipt
+    /// coming at `at`: raises our message's status and remembers who got
+    /// or read it. One for what it said before an edit doesn't count for
+    /// what it says now, as in Signal-Desktop, where each version has its
+    /// own `sendStateByConversationId`.
+    pub fn record_receipt(
         &self,
-        sent_at: &[u64],
-        status: MessageStatus,
-    ) -> Result<Vec<Message>> {
-        self.record_receipts(None, sent_at, status, 0)
-    }
-
-    /// A receipt from `recipient` for our messages sent at `sent_at`,
-    /// arriving at `at`. Raises the messages' status and remembers who
-    /// got or read them; returns the messages whose status changed.
-    pub fn record_receipts(
-        &self,
-        recipient: Option<&str>,
-        sent_at: &[u64],
+        recipient: &str,
+        sent_at: u64,
         status: MessageStatus,
         at: u64,
-    ) -> Result<Vec<Message>> {
-        let mut changed = Vec::new();
-        for &timestamp in sent_at {
-            let message = {
-                let connection = self.connection();
-                if let Some(recipient) = recipient {
-                    let read = status >= MessageStatus::Read;
-                    connection.execute(
-                        "INSERT INTO receipts (message_id, recipient, delivered_at, read_at)
-                         SELECT id, ?2, ?3, CASE WHEN ?4 THEN ?3 END FROM messages
-                         WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1)
-                         ON CONFLICT (message_id, recipient) DO UPDATE SET
-                            delivered_at = COALESCE(delivered_at, excluded.delivered_at),
-                            read_at = COALESCE(read_at, excluded.read_at)",
-                        params![timestamp as i64, recipient, at as i64, read],
-                    )?;
-                }
-                let updated = connection.execute(
-                    "UPDATE messages SET status = ?2
-                     WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1) AND status < ?2",
-                    params![timestamp as i64, status.column()],
-                )?;
-                if updated == 0 {
-                    continue;
-                }
-                connection
-                    .query_row(
-                        &format!(
-                            "{MESSAGE_QUERY} WHERE outgoing = 1 AND (sent_at = ?1 OR edited_at = ?1)"
-                        ),
-                        [timestamp as i64],
-                        message_from_row,
-                    )
-                    .optional()?
-                    .map(|row| self.finish_message(&connection, row))
-                    .transpose()?
+    ) -> Result<Receipted> {
+        let id = {
+            let connection = self.connection();
+            let Some(id) = sent_message(&connection, &self.local_aci(), sent_at)? else {
+                return Ok(Receipted::NoMessage);
             };
-            changed.extend(message);
-        }
-        Ok(changed)
+            let read = status >= MessageStatus::Read;
+            connection.execute(
+                "INSERT INTO receipts (message_id, recipient, delivered_at, read_at)
+                 SELECT id, ?3, ?4, CASE WHEN ?5 THEN ?4 END FROM messages
+                 WHERE id = ?1 AND COALESCE(edited_at, sent_at) = ?2
+                 ON CONFLICT (message_id, recipient) DO UPDATE SET
+                    delivered_at = COALESCE(delivered_at, excluded.delivered_at),
+                    read_at = COALESCE(read_at, excluded.read_at)",
+                params![id, sent_at as i64, recipient, at as i64, read],
+            )?;
+            let raised = connection.execute(
+                "UPDATE messages SET status = ?3
+                 WHERE id = ?1 AND COALESCE(edited_at, sent_at) = ?2 AND status < ?3",
+                params![id, sent_at as i64, status.column()],
+            )?;
+            if raised == 0 {
+                return Ok(Receipted::Nothing);
+            }
+            id
+        };
+        Ok(self.message(id)?.map_or(Receipted::Nothing, Receipted::Status))
     }
 
     pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
@@ -1546,14 +1545,17 @@ impl Store {
     /// Finds the quoted message here, for jumping to it and showing its
     /// photo.
     fn resolve_quote(&self, connection: &rusqlite::Connection, quote: NewQuote) -> Result<Quote> {
-        let original: Option<(i64, bool)> = connection
-            .query_row(
-                "SELECT id, view_once FROM messages
-                 WHERE author = ?1 AND sent_at = ?2 AND deleted = 0",
-                params![quote.author, quote.sent_at as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
+        let original: Option<(i64, bool)> =
+            match sent_message(connection, &quote.author, quote.sent_at)? {
+                Some(id) => connection
+                    .query_row(
+                        "SELECT id, view_once FROM messages WHERE id = ?1 AND deleted = 0",
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?,
+                None => None,
+            };
         // Signal-Desktop's copyQuote: a view-once photo or video shows
         // only as what it is.
         if let Some((id, true)) = original {
@@ -1593,8 +1595,8 @@ impl Store {
         let connection = self.connection();
         let found = connection
             .query_row(
-                "SELECT author, sent_at, body, body_ranges, view_once FROM messages
-                 WHERE id = ?1 AND kind = 0 AND deleted = 0",
+                "SELECT author, COALESCE(edited_at, sent_at), body, body_ranges, view_once
+                 FROM messages WHERE id = ?1 AND kind = 0 AND deleted = 0",
                 [id],
                 |row| {
                     Ok((
@@ -1638,6 +1640,26 @@ impl Store {
             content_type: first.as_ref().map(|(content_type, _)| content_type.clone()),
             file_name: first.and_then(|(_, file_name)| file_name),
         }))
+    }
+
+    /// What message `id` quotes, which its edits have to repeat to keep.
+    pub fn quote_in(&self, id: i64) -> Result<Option<NewQuote>> {
+        Ok(self
+            .connection()
+            .query_row(&format!("{MESSAGE_QUERY} WHERE id = ?1"), [id], message_from_row)
+            .optional()?
+            .and_then(|row| row.quote))
+    }
+
+    /// An edit took away what the message quoted.
+    pub fn remove_quote(&self, id: i64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE messages SET quote_sent_at = NULL, quote_author = NULL, quote_text = NULL,
+                quote_content_type = NULL, quote_file_name = NULL
+             WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
     }
 
     /// The text, its formatting and the attachments of message `id`, to
@@ -1751,16 +1773,11 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Looks a message up the way other clients address it.
+    /// Looks a message up the way other clients address it: by its author
+    /// and when it, or the version of it they saw, was sent.
     pub fn find_message(&self, author: &str, sent_at: u64) -> Result<Option<StoredMessage>> {
-        Ok(self
-            .connection()
-            .query_row(
-                &format!("{STORED_MESSAGE_QUERY} WHERE author = ?1 AND sent_at = ?2"),
-                params![author, sent_at as i64],
-                stored_message_from_row,
-            )
-            .optional()?)
+        let id = sent_message(&self.connection(), author, sent_at)?;
+        id.map_or(Ok(None), |id| self.stored_message(id))
     }
 
     pub fn stored_message(&self, id: i64) -> Result<Option<StoredMessage>> {
@@ -1775,7 +1792,9 @@ impl Store {
     }
 
     /// Replaces the text of a message with an edit sent at `edited_at`.
-    /// Our own edits start their delivery status over.
+    /// Our own edits start their delivery status over; someone else's are
+    /// to be seen, like Signal-Desktop's `edited_messages` which start
+    /// unread.
     pub fn edit_message(
         &self,
         id: i64,
@@ -1793,7 +1812,8 @@ impl Store {
         self.connection().execute(
             "UPDATE messages
              SET body = ?2, body_ranges = ?3, edited_at = ?4, edit_count = edit_count + 1,
-                status = CASE WHEN outgoing = 1 THEN ?5 ELSE status END
+                status = CASE WHEN outgoing = 1 THEN ?5 ELSE status END,
+                edit_unread = NOT outgoing
              WHERE id = ?1",
             params![
                 id,
@@ -1803,6 +1823,8 @@ impl Store {
                 MessageStatus::Sent.column()
             ],
         )?;
+        self.connection()
+            .execute("DELETE FROM receipts WHERE message_id = ?1", [id])?;
         Ok(())
     }
 
@@ -1938,12 +1960,14 @@ impl Store {
         let connection = self.connection();
         let mut newest = None;
         for (author, sent_at) in messages {
+            let Some(id) = sent_message(&connection, author, *sent_at)? else {
+                continue;
+            };
             let found = connection
                 .query_row(
-                    "SELECT 1 FROM messages
-                     WHERE conversation_id = ?1 AND author = ?2 AND sent_at = ?3",
-                    params![conversation_id, author, *sent_at as i64],
-                    |_| Ok(*sent_at),
+                    "SELECT sent_at FROM messages WHERE id = ?1 AND conversation_id = ?2",
+                    params![id, conversation_id],
+                    |row| Ok(row.get::<_, i64>(0)? as u64),
                 )
                 .optional()?;
             newest = newest.max(found);
@@ -2305,19 +2329,13 @@ impl Store {
     /// Marks the message `author` sent at `sent_at` played, as our other
     /// device did. Returns it unless it was already.
     pub fn mark_viewed_by(&self, author: &str, sent_at: u64) -> Result<Option<i64>> {
-        let id: Option<i64> = self
-            .connection()
-            .query_row(
-                "SELECT id FROM messages WHERE author = ?1 AND sent_at = ?2 AND viewed = 0",
-                params![author, sent_at as i64],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = id {
-            self.connection()
-                .execute("UPDATE messages SET viewed = 1 WHERE id = ?1", [id])?;
-        }
-        Ok(id)
+        let connection = self.connection();
+        let Some(id) = sent_message(&connection, author, sent_at)? else {
+            return Ok(None);
+        };
+        let changed = connection
+            .execute("UPDATE messages SET viewed = 1 WHERE id = ?1 AND viewed = 0", [id])?;
+        Ok((changed > 0).then_some(id))
     }
 
     /// Downloads cut off by a restart start over. Messages go on from the
@@ -2347,14 +2365,18 @@ impl Store {
         Ok(())
     }
 
-    /// Marks a conversation read, its messages and the reactions in it.
+    /// Marks a conversation read, its messages, their edits and the
+    /// reactions in it.
     pub fn mark_read(&self, conversation_id: &str) -> Result<ChatRead> {
         let connection = self.connection();
         // The unread ones only: SQLite would go through every message they
         // sent by `messages_by_direction`.
         let mut statement = connection.prepare(
             "SELECT author, sent_at FROM messages INDEXED BY unread_messages
-             WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0 AND kind = 0",
+             WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0 AND kind = 0
+             UNION ALL
+             SELECT author, edited_at FROM messages INDEXED BY unread_edits
+             WHERE conversation_id = ?1 AND edit_unread = 1",
         )?;
         let messages = statement
             .query_map([conversation_id], |row| {
@@ -2362,7 +2384,8 @@ impl Store {
             })?
             .collect::<std::result::Result<_, _>>()?;
         let mut statement = connection.prepare(
-            "SELECT DISTINCT m.author, m.sent_at FROM reactions r INDEXED BY unread_reactions
+            "SELECT DISTINCT m.author, COALESCE(m.edited_at, m.sent_at)
+             FROM reactions r INDEXED BY unread_reactions
              JOIN messages m ON m.id = r.message_id
              WHERE r.unread = 1 AND m.conversation_id = ?1",
         )?;
@@ -2375,11 +2398,7 @@ impl Store {
             "UPDATE conversations SET marked_unread = 0 WHERE id = ?1",
             [conversation_id],
         )?;
-        connection.execute(
-            "UPDATE messages SET read = 1 WHERE conversation_id = ?1 AND read = 0",
-            [conversation_id],
-        )?;
-        mark_reactions_read(&connection, conversation_id, i64::MAX)?;
+        mark_messages_read(&connection, conversation_id, i64::MAX)?;
         start_expiry(&connection, conversation_id, now_millis())?;
         Ok(ChatRead { messages, reacted })
     }
@@ -2387,24 +2406,13 @@ impl Store {
     /// Our other device read the message `(author, sent_at)` and so
     /// everything before it in that conversation. Returns the conversation.
     pub fn mark_read_until(&self, author: &str, sent_at: u64) -> Result<Option<String>> {
+        let Some(message) = self.find_message(author, sent_at)? else {
+            return Ok(None);
+        };
         let connection = self.connection();
-        let conversation_id: Option<String> = connection
-            .query_row(
-                "SELECT conversation_id FROM messages WHERE author = ?1 AND sent_at = ?2",
-                params![author, sent_at as i64],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(conversation_id) = &conversation_id {
-            connection.execute(
-                "UPDATE messages SET read = 1
-                 WHERE conversation_id = ?1 AND sent_at <= ?2 AND read = 0",
-                params![conversation_id, sent_at as i64],
-            )?;
-            mark_reactions_read(&connection, conversation_id, sent_at as i64)?;
-            start_expiry(&connection, conversation_id, now_millis())?;
-        }
-        Ok(conversation_id)
+        mark_messages_read(&connection, &message.conversation_id, message.sent_at as i64)?;
+        start_expiry(&connection, &message.conversation_id, now_millis())?;
+        Ok(Some(message.conversation_id))
     }
 }
 
@@ -2455,6 +2463,8 @@ const CONVERSATION_QUERY: &str = concat!(
         (SELECT COUNT(*) FROM reactions r INDEXED BY unread_reactions
             JOIN messages rm ON rm.id = r.message_id
             WHERE r.unread = 1 AND rm.conversation_id = c.id),
+        (SELECT COUNT(*) FROM messages e INDEXED BY unread_edits
+            WHERE e.conversation_id = c.id AND e.edit_unread = 1),
         EXISTS (SELECT 1 FROM outbox o JOIN messages om ON om.id = o.message_id
                 WHERE o.held = 1 AND om.conversation_id = c.id)
             OR EXISTS (SELECT 1 FROM undelivered u JOIN send_log l ON l.id = u.log_id
@@ -2631,7 +2641,8 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             last_activity: row.get::<_, i64>(4)? as u64,
             unread: row.get(6)?,
             unread_reactions: row.get(28)?,
-            held_up: row.get(29)?,
+            unread_edits: row.get(29)?,
+            held_up: row.get(30)?,
             preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
             preview_media: match row.get::<_, Option<String>>(27)? {
                 Some(media) => Some(media),
@@ -2747,8 +2758,32 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
 }
 
 const STORED_MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at,
-        status, kind, deleted, edit_count, unsupported
+        status, kind, deleted, edit_count, unsupported, edited_at
     FROM messages";
+
+/// The message `author` sent at `sent_at`. Others name an edited one by the
+/// version they saw, so any of them counts, like in Signal-Desktop's
+/// `getMessagesBySentAt`.
+pub(crate) fn sent_message(
+    connection: &rusqlite::Connection,
+    author: &str,
+    sent_at: u64,
+) -> rusqlite::Result<Option<i64>> {
+    connection
+        .prepare_cached(
+            "SELECT id FROM messages WHERE author = ?1 AND sent_at = ?2
+             UNION ALL
+             SELECT id FROM messages INDEXED BY messages_by_edit
+             WHERE edited_at = ?2 AND author = ?1
+             UNION ALL
+             SELECT m.id FROM message_revisions r INDEXED BY message_revisions_by_time
+             CROSS JOIN messages m ON m.id = r.message_id
+             WHERE r.sent_at = ?2 AND m.author = ?1
+             LIMIT 1",
+        )?
+        .query_row(params![author, sent_at as i64], |row| row.get(0))
+        .optional()
+}
 
 fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
@@ -2762,6 +2797,7 @@ fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMe
         deleted: row.get(7)?,
         edit_count: row.get(8)?,
         unsupported: row.get(9)?,
+        edited_at: row.get::<_, Option<i64>>(10)?.map(|at| at as u64),
     })
 }
 
@@ -2774,8 +2810,8 @@ pub struct GroupSenders {
     pub announcements_only: bool,
 }
 
-/// What reading a chat read: incoming messages, as (author, sent_at),
-/// for read receipts and our other devices; and the messages reacted to,
+/// What reading a chat read: incoming messages and edits, as (author,
+/// sent_at), for read receipts and our other devices; and the messages reacted to,
 /// for our other devices only, so they stop notifying about it, like
 /// Signal-Desktop's markConversationRead.
 #[derive(Debug, Default, PartialEq)]
@@ -2784,12 +2820,23 @@ pub struct ChatRead {
     pub reacted: Vec<(String, u64)>,
 }
 
-/// Reactions in a chat to messages sent up to `until` are seen.
-fn mark_reactions_read(
+/// Messages in a chat sent up to `until` are seen, with their edits and the
+/// reactions to them.
+fn mark_messages_read(
     connection: &rusqlite::Connection,
     conversation_id: &str,
     until: i64,
 ) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE messages SET read = 1
+         WHERE conversation_id = ?1 AND sent_at <= ?2 AND read = 0",
+        params![conversation_id, until],
+    )?;
+    connection.execute(
+        "UPDATE messages INDEXED BY unread_edits SET edit_unread = 0
+         WHERE conversation_id = ?1 AND sent_at <= ?2 AND edit_unread = 1",
+        params![conversation_id, until],
+    )?;
     connection.execute(
         "UPDATE reactions SET unread = 0 WHERE rowid IN (
             SELECT r.rowid FROM reactions r INDEXED BY unread_reactions
@@ -3138,9 +3185,14 @@ mod tests {
         new.quote = Some(&quote);
         let id = store.insert_message(&new).unwrap().unwrap().id;
         store.set_reaction(id, "me", Some("👍"), 101).unwrap();
-        store
-            .log_sent(100, "them", b"a secret", true, &["them".to_owned()], 100)
-            .unwrap();
+        for (sent_at, text) in [(100, "a secret"), (110, "an edit"), (120, "another")] {
+            if sent_at > 100 {
+                store.edit_message(id, text, &[], sent_at).unwrap();
+            }
+            store
+                .log_sent(sent_at, "them", text.as_bytes(), true, &["them".to_owned()], 100)
+                .unwrap();
+        }
         store.mark_deleted(id).unwrap();
         let kept: (Option<String>, Option<String>, i64) = store
             .connection()
@@ -3153,7 +3205,45 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, (None, None, 0));
-        assert!(store.logged_for("them", 100).unwrap().is_none());
+        for sent_at in [100, 110, 120] {
+            assert!(store.logged_for("them", sent_at).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn edits_are_read_and_receipted_on_their_own() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_local_aci("me");
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let id = store.insert_message(&message("them", 100, "helo")).unwrap().unwrap().id;
+        let read = |sent_at: &[u64]| {
+            let read = store.mark_read("them").unwrap().messages;
+            assert_eq!(read.iter().map(|(_, sent_at)| *sent_at).collect::<Vec<_>>(), sent_at);
+        };
+        read(&[100]);
+        store.edit_message(id, "hello", &[], 110).unwrap();
+        let chat = store.conversation("them").unwrap().unwrap();
+        assert_eq!((chat.unread, chat.unread_edits), (0, 1));
+        read(&[110]);
+        read(&[]);
+        assert_eq!(store.conversation("them").unwrap().unwrap().unread_edits, 0);
+
+        let mut ours = message("them", 200, "yse");
+        ours.author = "me";
+        ours.outgoing = true;
+        ours.status = MessageStatus::Sent;
+        let id = store.insert_message(&ours).unwrap().unwrap().id;
+        let receipt = |sent_at| {
+            store.record_receipt("them", sent_at, MessageStatus::Read, 300).unwrap();
+            let status = store.message(id).unwrap().unwrap().status;
+            (status, store.receipts(id).unwrap().len())
+        };
+        assert_eq!(receipt(200), (MessageStatus::Read, 1));
+        // What it says now nobody read yet, whatever they read before.
+        store.edit_message(id, "yes", &[], 210).unwrap();
+        assert_eq!(receipt(200), (MessageStatus::Sent, 0));
+        assert_eq!(receipt(210), (MessageStatus::Read, 1));
+        assert_eq!(store.conversation("them").unwrap().unwrap().unread_edits, 0);
     }
 
     #[test]
@@ -3647,26 +3737,25 @@ mod tests {
     fn receipts_are_kept_per_recipient() {
         let store = Store::open_in_memory().unwrap();
         store.ensure_conversation("group", ConversationKind::Group).unwrap();
+        store.set_local_aci("me");
         let mut sent = message("group", 100, "hello all");
         sent.author = "me";
         sent.outgoing = true;
         sent.status = MessageStatus::Sent;
         let sent = store.insert_message(&sent).unwrap().unwrap();
 
-        let changed = store
-            .record_receipts(Some("alice"), &[100], MessageStatus::Delivered, 1000)
-            .unwrap();
-        assert_eq!(changed.len(), 1);
-        store
-            .record_receipts(Some("bob"), &[100], MessageStatus::Read, 2000)
-            .unwrap();
-        store
-            .record_receipts(Some("alice"), &[100], MessageStatus::Read, 3000)
-            .unwrap();
+        let receipt = |from, sent_at, status, at| {
+            store.record_receipt(from, sent_at, status, at).unwrap()
+        };
+        assert!(matches!(
+            receipt("alice", 100, MessageStatus::Delivered, 1000),
+            Receipted::Status(message) if message.status == MessageStatus::Delivered
+        ));
+        receipt("bob", 100, MessageStatus::Read, 2000);
+        receipt("alice", 100, MessageStatus::Read, 3000);
         // A late duplicate doesn't move the times.
-        store
-            .record_receipts(Some("alice"), &[100], MessageStatus::Read, 4000)
-            .unwrap();
+        assert!(matches!(receipt("alice", 100, MessageStatus::Read, 4000), Receipted::Nothing));
+        assert!(matches!(receipt("alice", 101, MessageStatus::Read, 4000), Receipted::NoMessage));
         assert_eq!(
             store.receipts(sent.id).unwrap(),
             [

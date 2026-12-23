@@ -117,6 +117,7 @@ impl Picture {
 pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     let store = open(data_dir)?;
     let us = seed_account(&store)?;
+    store.set_local_aci(us);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after 1970")
@@ -231,15 +232,14 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
                 &[],
                 message.sent_at + MINUTE,
             )?;
-            store.record_receipts(
-                Some(alice),
-                &[message.sent_at],
+            store.record_receipt(
+                alice,
+                message.sent_at + MINUTE,
                 MessageStatus::Read,
                 message.sent_at + 5 * MINUTE,
             )?;
         }
     }
-    store.set_local_aci(us);
     store.ensure_conversation(us, ConversationKind::Direct)?;
     store.put_item(
         crate::SELF_PROFILE_ITEM,
@@ -1055,9 +1055,9 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
         })?;
         if author == us {
             for (recipient, status, received_ago) in receipts {
-                store.record_receipts(
-                    Some(recipient),
-                    &[now - 80 * MINUTE],
+                store.record_receipt(
+                    recipient,
+                    now - 80 * MINUTE,
                     status,
                     now - received_ago,
                 )?;

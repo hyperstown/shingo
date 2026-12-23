@@ -98,6 +98,12 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 	return u"Music (*.mp3 *.m4a *.aac *.ogg *.oga *.opus *.flac *.wav)"_q;
 }
 
+[[nodiscard]] bool HasUnread(const Data::Conversation &conversation) {
+	return (conversation.unread > 0)
+		|| (conversation.unreadReactions > 0)
+		|| (conversation.unreadEdits > 0);
+}
+
 [[nodiscard]] QString Status(const Data::Conversation &conversation) {
 	if (conversation.group) {
 		if (conversation.invited) {
@@ -1698,7 +1704,7 @@ void Widget::showConversation(const QString &id) {
 	// Signal-Desktop's onConversationOpened.
 	const auto conversation = _session->conversation(_id);
 	if (conversation
-		&& (conversation->unread > 0 || conversation->markedUnread)) {
+		&& (HasUnread(*conversation) || conversation->markedUnread)) {
 		_session->service()->markRead(_id);
 	}
 	askAboutHeldUp();
@@ -1970,8 +1976,7 @@ void Widget::layoutRequest(int width) {
 
 void Widget::markRead() {
 	const auto conversation = _session->conversation(_id);
-	if (conversation
-		&& (conversation->unread > 0 || conversation->unreadReactions > 0)) {
+	if (conversation && HasUnread(*conversation)) {
 		_session->service()->markRead(_id);
 	}
 }

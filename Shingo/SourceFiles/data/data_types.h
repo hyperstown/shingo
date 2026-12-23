@@ -33,8 +33,10 @@ struct Conversation {
 	QString avatar;
 	uint64 lastActivity = 0;
 	int unread = 0;
-	// Reactions someone else made here that we haven't seen yet.
+	// Reactions someone else made here that we haven't seen yet, and edits
+	// of messages we read.
 	int unreadReactions = 0;
+	int unreadEdits = 0;
 	QString preview;
 	QString previewMedia;
 	QString previewAuthor;

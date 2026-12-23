@@ -3159,7 +3159,7 @@ impl Shared {
         };
         let timestamp = now_millis();
         let target_author_aci_binary = Some(author.service_id_binary());
-        let target_sent_timestamp = Some(message.sent_at);
+        let target_sent_timestamp = Some(message.edited_at.unwrap_or(message.sent_at));
         let changed = match pin {
             Some(duration) => {
                 let expires_at = duration.map(|seconds| timestamp + u64::from(seconds) * 1000);
@@ -3357,14 +3357,14 @@ impl Shared {
                                     &message.author,
                                 )
                                 .map(|aci| aci.service_id_binary()),
-                                target_sent_timestamp: Some(message.sent_at),
+                                target_sent_timestamp: Some(message.version_sent_at()),
                             }),
                             ..Default::default()
                         }
                     } else {
                         proto::DataMessage {
                             delete: Some(proto::data_message::Delete {
-                                target_sent_timestamp: Some(message.sent_at),
+                                target_sent_timestamp: Some(message.version_sent_at()),
                             }),
                             ..Default::default()
                         }
@@ -3383,12 +3383,6 @@ impl Shared {
                 });
                 match deleted {
                     Ok(()) => {
-                        // Never to be sent again on request.
-                        if message.outgoing
-                            && let Err(error) = self.store.forget_sent(message.sent_at)
-                        {
-                            log::error!("database error: {error}");
-                        }
                         self.push_message(id);
                         self.push_conversation(&message.conversation_id);
                         // It's unpinned, if it was.
@@ -3728,7 +3722,7 @@ impl Shared {
                     emoji: Some(sent_emoji),
                     remove: Some(remove),
                     target_author_aci: Some(message.author.clone()),
-                    target_sent_timestamp: Some(message.sent_at),
+                    target_sent_timestamp: Some(message.version_sent_at()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -3849,6 +3843,14 @@ impl Shared {
                 return;
             }
         };
+        // An edit without the message's quote takes it away.
+        let quote = match self.store.quote_in(id) {
+            Ok(quote) => quote,
+            Err(error) => {
+                log::error!("database error: {error}");
+                return;
+            }
+        };
         let timestamp = now_millis();
         let result = async {
             let destination = self.destination(&chat, &message.conversation_id).await?;
@@ -3872,6 +3874,7 @@ impl Shared {
                 body: Some(sent_body),
                 body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
                 attachments: long_text.into_iter().chain(attachments).collect(),
+                quote: quote.as_ref().map(outbox::quote_to_proto),
                 expire_timer: (expire_timer > 0).then_some(expire_timer),
                 preview: preview
                     .iter()
@@ -3885,7 +3888,7 @@ impl Shared {
                     &destination,
                     timestamp,
                     Outbound::Edit {
-                        target: message.sent_at,
+                        target: message.version_sent_at(),
                         data,
                         started: expires_at.map(|at| at - u64::from(expire_timer) * 1000),
                     },
