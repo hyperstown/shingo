@@ -917,6 +917,16 @@ pub(crate) struct Wanted {
     pub decryption_errors: tokio::sync::Notify,
 }
 
+impl Wanted {
+    /// A chat may be no message request anymore: its files and photos
+    /// that waited for that can be downloaded.
+    pub fn accepted(&self) {
+        self.attachments.notify_one();
+        self.profiles.notify_one();
+        self.groups.notify_one();
+    }
+}
+
 struct Shared {
     runtime: tokio::runtime::Handle,
     queue: EventQueue,
@@ -1378,6 +1388,7 @@ impl Shared {
         let profile = match answer {
             ProfileAnswer::Found(profile) => profile,
             ProfileAnswer::NotFound | ProfileAnswer::Refused => {
+                self.store.hold_avatar(id, false)?;
                 self.store.mark_profile_fetched(id, key, now, None)?;
                 return Ok(());
             }
@@ -1420,7 +1431,8 @@ impl Shared {
                 }
             }
         }
-        if let Some(request_key) = request_key
+        if !self.store.hold_avatar(id, profile.avatar.is_some())?
+            && let Some(request_key) = request_key
             && self
                 .update_profile_avatar(id, profile.avatar.as_deref(), request_key)
                 .await
@@ -1788,6 +1800,7 @@ impl Shared {
                 }
                 let cached = self.store.avatar_remote(id)?;
                 match (&state.avatar, cached) {
+                    _ if self.store.hold_avatar(id, state.avatar.is_some())? => {}
                     (Some(key), Some(cached)) if *key == cached => {}
                     (Some(key), _) => match groups::download_avatar(&secret, key).await {
                         Ok(image) => self.store.set_avatar(id, Some((key, &image)))?,
@@ -1835,8 +1848,7 @@ impl Shared {
                         self.queue.push(self.self_profile_event(&account));
                         self.queue.push(self.preferred_reactions_event());
                     }
-                    self.wanted.groups.notify_one();
-                    self.wanted.profiles.notify_one();
+                    self.wanted.accepted();
                 }
                 Err(error) => log::warn!("storage service sync failed: {error}"),
             }
@@ -2921,6 +2933,7 @@ impl Shared {
         if let Err(error) = self.store.accept(&conversation_id) {
             log::error!("database error: {error}");
         }
+        self.wanted.accepted();
         self.push_conversation(&conversation_id);
         self.queue.push(Event::GroupJoined { conversation_id });
     }
@@ -3997,18 +4010,20 @@ impl Shared {
     /// Signal-Desktop's `blockConversation` and `acceptConversation`.
     async fn set_blocked(self: Arc<Self>, conversation_id: String, blocked: bool) {
         use proto::sync_message::message_request_response::Type;
-        if let Err(error) = self.store.set_blocked(&conversation_id, blocked) {
+        if !blocked {
+            return self
+                .answer_message_request(conversation_id, MessageRequestAnswer::Accept)
+                .await;
+        }
+        if let Err(error) = self.store.set_blocked(&conversation_id, true) {
             log::error!("database error: {error}");
             return;
         }
         self.push_conversation(&conversation_id);
-        let response = if blocked { Type::Block } else { Type::Accept };
-        self.sync_message_request_response(&conversation_id, response)
+        self.sync_message_request_response(&conversation_id, Type::Block)
             .await;
         // Blocking a group leaves it, Signal's "Block and Leave".
-        if blocked {
-            self.leave_group_if_in(&conversation_id).await;
-        }
+        self.leave_group_if_in(&conversation_id).await;
     }
 
     /// Leaves a group we're in or invited to; nothing for anything else.
@@ -4067,10 +4082,17 @@ impl Shared {
             return;
         }
         self.push_conversation(&conversation_id);
-        if matches!(answer, MessageRequestAnswer::Delete) {
-            self.queue.push(Event::ConversationCleared {
-                conversation_id: conversation_id.clone(),
-            });
+        match answer {
+            MessageRequestAnswer::Accept => {
+                self.wanted.accepted();
+                self.wanted.receipts.notify_one();
+            }
+            MessageRequestAnswer::Block => {}
+            MessageRequestAnswer::Delete => {
+                self.queue.push(Event::ConversationCleared {
+                    conversation_id: conversation_id.clone(),
+                });
+            }
         }
         self.sync_message_request_response(&conversation_id, response)
             .await;
@@ -4841,6 +4863,9 @@ impl Shared {
         }
         let mut running = futures::stream::FuturesUnordered::new();
         loop {
+            if let Err(error) = self.store.queue_accepted_downloads() {
+                log::error!("database error: {error}");
+            }
             while running.len() < PARALLEL && !self.quitting() {
                 match self.store.claim_next_download(now_millis()) {
                     Ok(Some((id, attempts))) => {

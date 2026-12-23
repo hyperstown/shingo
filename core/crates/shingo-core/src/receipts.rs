@@ -462,6 +462,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn who_asks_to_write_learns_what_we_read_once_accepted() {
+        let us = Us::new();
+        us.receive_receipts(true);
+        let alice = us.meet(1);
+        us.connect().await;
+        us.wrote(&alice, &alice, 100);
+        let edited = us.wrote(&alice, &alice, 200);
+        us.shared.store.edit_message(edited, "hello", &[], 210).unwrap();
+        us.read(&alice, None);
+        us.wrote(&alice, &alice, 300);
+        until(|| us.synced_reads().len() == 3).await;
+        until(|| us.waiting() == 0).await;
+        assert!(us.receipts(&alice).is_empty());
+
+        let accept = || {
+            let shared = us.shared.clone();
+            shared.answer_message_request(alice.clone(), crate::MessageRequestAnswer::Accept)
+        };
+        accept().await;
+        until(|| us.receipts(&alice).len() == 1).await;
+        assert_eq!(us.receipts(&alice), [(receipt_message::Type::Read, vec![100, 210])]);
+        // Only the first time.
+        accept().await;
+        us.read(&alice, None);
+        until(|| us.receipts(&alice).len() == 2).await;
+        until(|| us.waiting() == 0).await;
+        assert_eq!(us.receipts(&alice)[1], (receipt_message::Type::Read, vec![300]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_group_is_told_author_by_author() {
         let us = Us::new();
         us.receive_receipts(true);

@@ -1908,11 +1908,7 @@ void Widget::askAboutHeldUp() {
 
 bool Widget::canSend() const {
 	const auto conversation = _session->conversation(_id);
-	return !conversation
-		|| (!conversation->left
-			&& !conversation->blocked
-			&& conversation->accepted
-			&& (!conversation->announcementsOnly || conversation->admin));
+	return !conversation || conversation->canWrite();
 }
 
 void Widget::updateRequest() {

@@ -138,7 +138,12 @@ closes the socket once its data is closed, and the new one goes on.
 - Message requests: whether a chat is accepted is `accepted_sql` in
   `messages.rs` (Signal-Desktop's `isConversationAccepted`; calls use
   `trusted_sql`). Until then the chat shows Block / Delete / Accept
-  instead of a composer, and we send no read receipts or typing there.
+  instead of a composer, notifications offer no reply, and we send no
+  read receipts or typing there. Files and photos from there wait
+  (`AttachmentState::Held`, `avatar_waits`), as in Signal-Desktop's
+  `queueAttachmentDownloads.preload.ts`. However a chat is accepted,
+  `Wanted::accepted` downloads them; accepting here also sends read
+  receipts for what was read before.
 - Others' profiles are fetched like Signal-Desktop's `doGetProfile`
   (`Shared::fetch_profile`): sealed with their access key, versioned;
   refused, sealed sender to them stops and the last key their profile

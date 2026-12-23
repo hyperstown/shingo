@@ -463,16 +463,21 @@ pub enum AttachmentState {
     Ready,
     Failed,
     Uploading,
+    /// To be queued once its chat, a message request, is accepted. Until
+    /// then the user can ask for it.
+    #[serde(rename = "pending")]
+    Held,
 }
 
 impl AttachmentState {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Pending,
         Self::Queued,
         Self::Downloading,
         Self::Ready,
         Self::Failed,
         Self::Uploading,
+        Self::Held,
     ];
 
     pub(crate) fn column(self) -> i64 {
@@ -600,6 +605,23 @@ macro_rules! accepted_sql {
             trusted_sql!(),
             " OR (c.kind = 0 AND NOT EXISTS (SELECT 1 FROM messages r
                 WHERE r.conversation_id = c.id AND r.kind = 0 AND r.outgoing = 0)))"
+        )
+    };
+}
+/// Whether `c` is someone we trust or share an accepted group with, or
+/// such a group.
+macro_rules! may_show_avatar_sql {
+    () => {
+        concat!(
+            "((",
+            trusted_sql!(),
+            " AND (c.kind = 0 OR c.id IN (SELECT id FROM groups WHERE is_member)))
+            OR c.id IN (SELECT gm.member FROM group_members gm
+                JOIN groups g ON g.id = gm.group_id AND g.is_member
+                JOIN conversations c ON c.id = g.id
+                WHERE ",
+            trusted_sql!(),
+            "))"
         )
     };
 }
@@ -875,13 +897,47 @@ impl Store {
     }
 
     /// We accepted a message request: we share our profile there and it's
-    /// unblocked, like Signal-Desktop's applyMessageRequestResponse.
+    /// unblocked, like Signal-Desktop's applyMessageRequestResponse. Who
+    /// wrote there learns now what we read of it.
     pub fn accept(&self, id: &str) -> Result<()> {
-        self.connection().execute(
+        let request = !self.is_accepted(id)?;
+        let mut connection = self.connection();
+        let connection = connection.savepoint()?;
+        connection.execute(
             "UPDATE conversations SET profile_sharing = 1, blocked = 0, hidden = 0 WHERE id = ?1",
             [id],
         )?;
+        if request {
+            let mut statement = connection.prepare(
+                "SELECT author, IIF(edit_unread, sent_at, COALESCE(edited_at, sent_at))
+                 FROM messages
+                 WHERE conversation_id = ?1 AND read = 1 AND outgoing = 0 AND kind = 0
+                 ORDER BY id",
+            )?;
+            let read = statement
+                .query_map([id], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(statement);
+            receipts::queue(&connection, ReceiptKind::Read, id, &read, now_millis())?;
+        }
+        connection.commit()?;
         Ok(())
+    }
+
+    /// Whether someone's photo, or a group's, has to wait: until we accept
+    /// them or share a group with them, like in Signal-Desktop's
+    /// `setAndMaybeFetchProfileAvatar` and `applyNewAvatar`.
+    pub fn hold_avatar(&self, id: &str, has_avatar: bool) -> Result<bool> {
+        let hold = has_avatar
+            && !self.check(
+                id,
+                concat!("SELECT ", may_show_avatar_sql!(), " FROM conversations c WHERE c.id = ?1"),
+            )?;
+        self.connection().execute(
+            "UPDATE conversations SET avatar_waits = ?2 WHERE id = ?1 AND avatar_waits != ?2",
+            params![id, hold],
+        )?;
+        Ok(hold)
     }
 
     pub fn has_group(&self, id: &str) -> Result<bool> {
@@ -1191,14 +1247,19 @@ impl Store {
     ) -> Result<Vec<(String, Vec<u8>, Option<Vec<u8>>)>> {
         let connection = self.connection();
         let mut statement = connection.prepare(
-            "SELECT c.id, c.profile_key, c.last_profile_key FROM conversations c
-             WHERE c.kind = 0 AND c.profile_key IS NOT NULL
-                AND (c.profile_fetched_key IS NULL
-                    OR c.profile_fetched_key != c.profile_key
-                    OR c.profile_fetched_at < ?1)
-                AND (c.last_activity > 0
-                    OR EXISTS (SELECT 1 FROM group_members g WHERE g.member = c.id)
-                    OR EXISTS (SELECT 1 FROM messages m WHERE m.author = c.id))",
+            concat!(
+                "SELECT c.id, c.profile_key, c.last_profile_key FROM conversations c
+                 WHERE c.kind = 0 AND c.profile_key IS NOT NULL
+                    AND (c.profile_fetched_key IS NULL
+                        OR c.profile_fetched_key != c.profile_key
+                        OR c.profile_fetched_at < ?1
+                        OR (c.avatar_waits AND ",
+                may_show_avatar_sql!(),
+                "))
+                    AND (c.last_activity > 0
+                        OR EXISTS (SELECT 1 FROM group_members g WHERE g.member = c.id)
+                        OR EXISTS (SELECT 1 FROM messages m WHERE m.author = c.id))"
+            ),
         )?;
         let rows = statement.query_map([stale_before as i64], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -2203,6 +2264,26 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Queues what waited for its chat to be accepted, once it is.
+    pub fn queue_accepted_downloads(&self) -> Result<()> {
+        self.connection().execute(
+            concat!(
+                "UPDATE attachments SET state = ?2, queued_at = ?3
+                 WHERE state = ?1 AND EXISTS (
+                    SELECT 1 FROM messages held JOIN conversations c ON c.id = held.conversation_id
+                    WHERE held.id = attachments.message_id AND ",
+                trusted_sql!(),
+                ")"
+            ),
+            params![
+                AttachmentState::Held.column(),
+                AttachmentState::Queued.column(),
+                now_millis() as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Takes the next attachment to download and marks it downloading:
     /// the one queued last, like Signal-Desktop's
     /// `getNextAttachmentDownloadJobs` takes the newest, so new messages
@@ -2311,12 +2392,13 @@ impl Store {
     pub fn unqueue_stale_downloads(&self, before: u64) -> Result<usize> {
         Ok(self.connection().execute(
             "UPDATE attachments SET state = ?2
-             WHERE state = ?1 AND message_id IN (
+             WHERE state IN (?1, ?4) AND message_id IN (
                 SELECT id FROM messages WHERE sent_at < ?3)",
             params![
                 AttachmentState::Queued.column(),
                 AttachmentState::Pending.column(),
                 before as i64,
+                AttachmentState::Held.column(),
             ],
         )?)
     }
@@ -2349,13 +2431,14 @@ impl Store {
         let changed = connection.execute(
             "UPDATE attachments SET state = ?2, queued_at = ?5, attempts = 0, retry_after = NULL
              WHERE id = ?1 AND pointer IS NOT NULL
-                AND (state IN (?3, ?4) OR (state = ?2 AND retry_after IS NOT NULL))",
+                AND (state IN (?3, ?4, ?6) OR (state = ?2 AND retry_after IS NOT NULL))",
             params![
                 id,
                 AttachmentState::Queued.column(),
                 AttachmentState::Pending.column(),
                 AttachmentState::Failed.column(),
                 now_millis() as i64,
+                AttachmentState::Held.column(),
             ],
         )?;
         if changed == 0 {
@@ -3070,12 +3153,17 @@ impl Store {
         Ok(())
     }
 
-    /// Groups whose state is older than a revision we heard of.
+    /// Groups whose state is older than a revision we heard of, or whose
+    /// photo waited for us to accept them.
     pub fn groups_to_fetch(&self) -> Result<Vec<(String, Vec<u8>)>> {
         let connection = self.connection();
-        let mut statement = connection.prepare(
-            "SELECT id, master_key FROM groups WHERE revision < wanted_revision OR revision < 0",
-        )?;
+        let mut statement = connection.prepare(concat!(
+            "SELECT id, master_key FROM groups
+             WHERE revision < wanted_revision OR revision < 0
+                OR id IN (SELECT c.id FROM conversations c WHERE c.avatar_waits AND ",
+            may_show_avatar_sql!(),
+            ")"
+        ))?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -3973,6 +4061,52 @@ mod tests {
         let conversation = store.conversation("them").unwrap().unwrap();
         assert_eq!(conversation.last_activity, 0, "a deleted chat leaves the list");
         assert!(!conversation.archived);
+    }
+
+    #[test]
+    fn a_strangers_photo_waits_for_us_to_accept() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["them", "member"] {
+            store.ensure_conversation(id, ConversationKind::Direct).unwrap();
+            store.set_conversation_profile_key(id, &[1; 32]).unwrap();
+            let hi = NewMessage { author: id, ..message(id, 100, "hi") };
+            store.insert_message(&hi).unwrap().unwrap();
+        }
+        let to_fetch = || -> Vec<String> {
+            store.profiles_to_fetch(0).unwrap().into_iter().map(|(id, ..)| id).collect()
+        };
+        assert_eq!(to_fetch(), ["them", "member"]);
+        for id in ["them", "member"] {
+            assert!(store.hold_avatar(id, true).unwrap());
+            store.mark_profile_fetched(id, &[1; 32], 1000, None).unwrap();
+        }
+        assert!(to_fetch().is_empty());
+        store.accept("them").unwrap();
+        assert_eq!(to_fetch(), ["them"]);
+        assert!(!store.hold_avatar("them", true).unwrap());
+        assert!(to_fetch().is_empty());
+
+        // Someone we're in a group with, once that's accepted.
+        store.ensure_group("group", &[3; 32], 0).unwrap();
+        store
+            .connection()
+            .execute_batch(
+                "UPDATE groups SET revision = 0, is_member = 1;
+                 INSERT INTO group_members (group_id, member, admin) VALUES ('group', 'member', 0);",
+            )
+            .unwrap();
+        assert!(store.hold_avatar("member", true).unwrap());
+        assert!(store.hold_avatar("group", true).unwrap());
+        assert!(store.groups_to_fetch().unwrap().is_empty());
+        store.accept("group").unwrap();
+        assert_eq!(to_fetch(), ["member"]);
+        assert_eq!(store.groups_to_fetch().unwrap().len(), 1);
+        assert!(!store.hold_avatar("member", true).unwrap());
+        assert!(!store.hold_avatar("group", true).unwrap());
+        assert!(store.groups_to_fetch().unwrap().is_empty());
+        // Without a photo there's nothing to wait for.
+        store.set_blocked("them", true).unwrap();
+        assert!(!store.hold_avatar("them", false).unwrap());
     }
 
     #[test]

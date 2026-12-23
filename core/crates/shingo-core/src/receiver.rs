@@ -337,6 +337,23 @@ struct Content {
     view_once: bool,
 }
 
+/// Doesn't download a message request's files before it's accepted.
+fn hold<'a>(attachments: impl IntoIterator<Item = &'a mut NewAttachment>) {
+    for attachment in attachments {
+        if attachment.state == AttachmentState::Queued {
+            attachment.state = AttachmentState::Held;
+        }
+    }
+}
+
+impl Content {
+    fn hold_downloads(&mut self) {
+        let preview = self.preview.as_mut().and_then(|preview| preview.image.as_mut());
+        let avatar = self.contact.as_mut().and_then(|(_, avatar)| avatar.as_mut());
+        hold(self.attachments.iter_mut().chain(preview).chain(avatar));
+    }
+}
+
 fn content(message: &proto::DataMessage, outgoing: bool) -> Content {
     if let Some(notice) = unsupported::of_message(message, outgoing) {
         return Content {
@@ -1529,9 +1546,12 @@ impl Receiver {
         if direct {
             events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
         }
-        let content = content(message, false);
+        let mut content = content(message, false);
         if content.body.is_empty() && content.attachments.is_empty() && !content.view_once {
             return Ok(events);
+        }
+        if !self.store.is_trusted(&conversation_id)? {
+            content.hold_downloads();
         }
         if let Some(context) = &message.group_v2
             && let Some(why) =
@@ -1702,6 +1722,8 @@ impl Receiver {
         self.wanted.expiry.notify_one();
         if stored.is_some() {
             self.store.unarchive_for_message(&conversation_id)?;
+            // Writing there accepts it.
+            self.wanted.accepted();
         }
         self.queue_downloads(&content.attachments);
         self.queue_preview_download(content.preview.as_ref());
@@ -1756,6 +1778,7 @@ impl Receiver {
         self.store.ensure_conversation(&id, kind)?;
         if let Some(blocked) = blocked {
             self.store.set_blocked(&id, blocked)?;
+            self.wanted.accepted();
         }
         if delete {
             self.store.delete_conversation_messages(&id, None, false)?;
@@ -2068,14 +2091,18 @@ impl Receiver {
             self.store.remove_quote(message.id)?;
         }
         // An edit's long text takes the place of the message's.
-        let long_text = attachments(edit).into_iter().find(long_text::is_long_text);
+        let mut long_text = attachments(edit).into_iter().find(long_text::is_long_text);
+        // An edit comes with the preview of its text, like Signal-Desktop's
+        // handleEditMessage takes it.
+        let mut preview = link_preview(edit);
+        if !message.outgoing && !self.store.is_trusted(conversation_id)? {
+            let image = preview.as_mut().and_then(|preview| preview.image.as_mut());
+            hold(long_text.as_mut().into_iter().chain(image));
+        }
         self.store.replace_long_text(message.id, long_text.as_ref())?;
         if let Some(long_text) = &long_text {
             self.queue_downloads(std::slice::from_ref(long_text));
         }
-        // An edit comes with the preview of its text, like Signal-Desktop's
-        // handleEditMessage takes it.
-        let preview = link_preview(edit);
         self.store.replace_link_preview(message.id, preview.as_ref())?;
         self.queue_preview_download(preview.as_ref());
         // What changes this version may have come before it.
@@ -3592,6 +3619,57 @@ mod tests {
     }
 
     #[test]
+    fn a_strangers_files_wait_for_us_to_accept() {
+        let photo = |timestamp: u64| {
+            data(timestamp, |message| {
+                message.attachments = vec![proto::AttachmentPointer {
+                    content_type: Some("image/jpeg".into()),
+                    attachment_identifier: Some(
+                        proto::attachment_pointer::AttachmentIdentifier::CdnKey("key".into()),
+                    ),
+                    size: Some(1000),
+                    ..Default::default()
+                }];
+            })
+        };
+        // Accepted on the phone, or by writing back there.
+        for answered in [true, false] {
+            let (receiver, our_address, mut alice) = setup();
+            let alice_id = alice.aci.service_id_string();
+            let queued = || {
+                receiver.store.queue_accepted_downloads().unwrap();
+                receiver.store.attachments_to_download().unwrap().len()
+            };
+            deliver(&receiver, &our_address, &mut alice, &photo(1000), 1000);
+            deliver(&receiver, &our_address, &mut alice, &photo(2000), 2000);
+            assert_eq!(queued(), 0);
+            // They show like something to ask for, which we can.
+            let file = receiver.store.messages(&alice_id, None, 10).unwrap()[0].attachments[0].clone();
+            assert_eq!(serde_json::to_value(file.state).unwrap(), "pending");
+            receiver.store.queue_download(file.id).unwrap().unwrap();
+            assert_eq!(queued(), 1);
+
+            let accept = proto::sync_message::MessageRequestResponse {
+                thread_aci: Some(alice_id.clone()),
+                r#type: Some(sync_message::message_request_response::Type::Accept.into()),
+                ..Default::default()
+            };
+            let ours = if answered {
+                sync(proto::SyncMessage {
+                    content: Some(sync_message::Content::MessageRequestResponse(accept)),
+                    ..Default::default()
+                })
+            } else {
+                sent_sync(&alice_id, text("hi", 3000), 3000)
+            };
+            from_phone(&receiver, ours, 3000);
+            assert_eq!(queued(), 2);
+            deliver(&receiver, &our_address, &mut alice, &photo(4000), 4000);
+            assert_eq!(receiver.store.attachments_to_download().unwrap().len(), 3);
+        }
+    }
+
+    #[test]
     fn pins_and_admin_deletes_follow_who_may() {
         let (receiver, our_address, mut alice) = setup();
         let alice_id = alice.aci.service_id_string();
@@ -4323,8 +4401,10 @@ mod tests {
             content: Some(proto::content::Content::DataMessage(message)),
             ..Default::default()
         };
-        deliver(&receiver, &our_address, &mut alice, &content(long), now);
         let alice_id = alice.aci.service_id_string();
+        receiver.store.ensure_conversation(&alice_id, ConversationKind::Direct).unwrap();
+        receiver.store.accept(&alice_id).unwrap();
+        deliver(&receiver, &our_address, &mut alice, &content(long), now);
         let message = |index: usize| receiver.store.messages(&alice_id, None, 10).unwrap()[index].clone();
         assert!(message(0).attachments.is_empty());
         assert!(message(0).body_ranges.is_empty());

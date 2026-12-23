@@ -524,6 +524,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX messages_in_chat ON messages (conversation_id);
     DROP INDEX messages_by_conversation;
     ALTER TABLE decryption_errors ADD COLUMN place INTEGER NOT NULL DEFAULT 0;",
+    // 49: whether a chat has a photo we get only once it's accepted.
+    "ALTER TABLE conversations ADD COLUMN avatar_waits INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

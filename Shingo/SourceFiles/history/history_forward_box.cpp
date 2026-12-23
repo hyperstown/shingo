@@ -16,7 +16,7 @@ namespace {
 	auto chats = std::vector<Contacts::PeerRow>();
 	auto others = std::vector<Contacts::PeerRow>();
 	for (const auto &conversation : session->conversations()) {
-		if (conversation.left) {
+		if (!conversation.canWrite()) {
 			continue;
 		}
 		auto row = Contacts::PeerRow{

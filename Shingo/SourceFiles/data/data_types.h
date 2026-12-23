@@ -77,6 +77,13 @@ struct Conversation {
 	bool editAdminsOnly = false;
 	bool addAdminsOnly = false;
 	bool announcementsOnly = false;
+
+	[[nodiscard]] bool canWrite() const {
+		return !left
+			&& !blocked
+			&& accepted
+			&& (!announcementsOnly || admin);
+	}
 };
 
 enum class AttachmentKind {

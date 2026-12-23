@@ -281,7 +281,9 @@ void Notifications::show(
 		u"mark-read"_q,
 		u"Mark as Read"_q,
 	};
-	if (_capabilities.contains(u"inline-reply"_q)) {
+	if (_capabilities.contains(u"inline-reply"_q)
+		&& conversation
+		&& conversation->canWrite()) {
 		actions << u"inline-reply"_q << u"Reply"_q;
 	}
 	auto hints = QVariantMap{
@@ -435,9 +437,15 @@ void Notifications::notificationReplied(uint id, const QString &text) {
 	if (i == end(_ids) || text.trimmed().isEmpty()) {
 		return;
 	}
+	const auto conversationId = i->first;
+	const auto conversation = _session->conversation(conversationId);
+	if (!conversation || !conversation->canWrite()) {
+		_activations.fire_copy(conversationId);
+		return;
+	}
 	const auto service = _session->service();
-	service->sendText(i->first, { text.trimmed() });
-	service->markRead(i->first);
+	service->sendText(conversationId, { text.trimmed() });
+	service->markRead(conversationId);
 }
 
 void Notifications::notificationClosed(uint id, uint reason) {
