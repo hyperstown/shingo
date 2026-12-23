@@ -53,23 +53,17 @@ impl Store {
         Ok(Some(id))
     }
 
-    /// What we sent `recipient` at `timestamp`, if we kept it.
-    pub fn sent_to(&self, recipient: &str, timestamp: u64) -> Result<Option<Sent>> {
+    /// The id of what we sent `recipient` at `timestamp`, if we kept it.
+    pub fn logged_for(&self, recipient: &str, timestamp: u64) -> Result<Option<i64>> {
         Ok(self
             .connection()
             .query_row(
-                "SELECT l.conversation_id, l.content, l.urgent FROM send_log l
+                "SELECT l.id FROM send_log l
                  JOIN send_log_recipients r ON r.log_id = l.id
                  WHERE r.recipient = ?1 AND l.timestamp = ?2
                  ORDER BY l.id DESC LIMIT 1",
                 params![recipient, timestamp as i64],
-                |row| {
-                    Ok(Sent {
-                        conversation_id: row.get(0)?,
-                        content: row.get(1)?,
-                        urgent: row.get(2)?,
-                    })
-                },
+                |row| row.get(0),
             )
             .optional()?)
     }
@@ -136,21 +130,17 @@ mod tests {
     fn sent_messages_are_kept_for_their_recipients() {
         let store = Store::open_in_memory().unwrap();
         let recipients = ["alice".to_owned(), "bob".to_owned()];
-        store.log_sent(100, "group", b"hello", true, &recipients, 1000).unwrap();
-        let sent = Sent {
-            conversation_id: "group".into(),
-            content: b"hello".to_vec(),
-            urgent: true,
-        };
-        assert_eq!(store.sent_to("bob", 100).unwrap(), Some(sent));
-        assert_eq!(store.sent_to("carol", 100).unwrap(), None);
-        assert_eq!(store.sent_to("bob", 101).unwrap(), None);
+        let id = store.log_sent(100, "group", b"hello", true, &recipients, 1000).unwrap();
+        assert!(id.is_some());
+        assert_eq!(store.logged_for("bob", 100).unwrap(), id);
+        assert_eq!(store.logged_for("carol", 100).unwrap(), None);
+        assert_eq!(store.logged_for("bob", 101).unwrap(), None);
         store.prune_send_log(1000).unwrap();
-        assert!(store.sent_to("alice", 100).unwrap().is_some());
+        assert!(store.logged_for("alice", 100).unwrap().is_some());
         store.prune_send_log(1001).unwrap();
-        assert!(store.sent_to("alice", 100).unwrap().is_none());
+        assert!(store.logged_for("alice", 100).unwrap().is_none());
         store.log_sent(200, "alice", b"hi", false, &recipients[..1], 2000).unwrap();
         store.forget_sent(200).unwrap();
-        assert!(store.sent_to("alice", 200).unwrap().is_none());
+        assert!(store.logged_for("alice", 200).unwrap().is_none());
     }
 }

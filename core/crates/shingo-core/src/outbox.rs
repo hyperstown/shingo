@@ -17,7 +17,7 @@ use prost::Message as _;
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::messages::{AttachmentKind, AttachmentState, MessageStatus, NewAttachment, NewQuote};
-use crate::outgoing::{Outbound, SendError};
+use crate::outgoing::{Outbound, SendError, null_message};
 use crate::send_log::Sent;
 use crate::store::{self, Store};
 use crate::text::BodyRange;
@@ -44,7 +44,7 @@ fn backoff(attempts: u32) -> u64 {
 }
 
 /// How long until trying again: longer when the server says so.
-fn next_try(attempts: u32, error: &SendError) -> u64 {
+pub(crate) fn next_try(attempts: u32, error: &SendError) -> u64 {
     match error {
         SendError::RateLimited(seconds) => backoff(attempts).max(seconds.max(&1) * 1000),
         // Signal-Desktop waits a minute when it isn't told.
@@ -301,6 +301,22 @@ impl Store {
              VALUES (?1, ?2, ?3, 1, ?4, ?5)",
             params![log_id, recipient, now as i64, (now + backoff(1)) as i64, held],
         )?;
+        Ok(())
+    }
+
+    /// Queues an empty message to someone, which carries a session we
+    /// started anew: Signal-Desktop's `NullMessage` job.
+    pub(crate) fn queue_null_message(&self, recipient: &str, now: u64) -> store::Result<()> {
+        let content = proto::Content {
+            content: Some(proto::content::Content::NullMessage(null_message())),
+            ..Default::default()
+        };
+        let content = content.encode_to_vec();
+        if let Some(log_id) =
+            self.log_sent(now, recipient, &content, false, &[recipient.to_owned()], now)?
+        {
+            self.add_undelivered(log_id, recipient, false, now)?;
+        }
         Ok(())
     }
 
@@ -865,165 +881,15 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use libsignal_core::Aci;
-    use libsignal_protocol::IdentityKeyPair;
 
     use super::*;
-    use crate::account::{self, Account};
-    use crate::fake_server::{FakeServer, OUR_ACI, OUR_DEVICE};
-    use crate::groups;
-    use crate::messages::{ConversationKind, Message};
-    use crate::outgoing::Outgoing;
-    use crate::protocol_store::ProtocolStore;
-    use crate::sealed_sender::SealedSender;
-    use crate::store::IdentityKind;
-
-    struct Quiet;
-
-    impl crate::Waker for Quiet {
-        fn wake(&self) {}
-    }
-
-    fn key() -> IdentityKeyPair {
-        IdentityKeyPair::generate(&mut rand::rng())
-    }
-
-    /// Shingo with an account, and a server that knows our phone.
-    struct Us {
-        shared: Arc<Shared>,
-        server: FakeServer,
-        account: Account,
-        sending: tokio::task::JoinHandle<()>,
-    }
+    use crate::fake_server::{OUR_ACI, Us, a_moment, key, until};
+    use crate::messages::ConversationKind;
 
     impl Us {
-        fn new() -> Self {
-            let identity = key();
-            let mut account = account::tests::sample(&identity);
-            account.aci = OUR_ACI.into();
-            account.device_id = OUR_DEVICE;
-            let server = FakeServer::default();
-            server.register(OUR_ACI, identity, &[1]);
-            let store = Arc::new(Store::open_in_memory().unwrap());
-            account.save(&store).unwrap();
-            Self::started(store, server, account)
-        }
-
-        fn started(store: Arc<Store>, server: FakeServer, account: Account) -> Self {
-            let _ = env_logger::builder().is_test(true).try_init();
-            store.reset_interrupted_work().unwrap();
-            store.set_local_aci(&account.aci);
-            let runtime = tokio::runtime::Handle::current();
-            let shared = Shared::new(runtime, store.clone(), Arc::new(Quiet));
-            let identity = IdentityKeyPair::try_from(account.aci_identity.as_slice()).unwrap();
-            let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, identity, 1234);
-            let outgoing = Outgoing::new(store, protocol, &account, shared.network.clone());
-            *shared.account.lock().unwrap() = Some(account.clone());
-            *shared.outgoing.lock().unwrap() = Some(Arc::new(outgoing));
-            let sending = tokio::spawn(shared.clone().run_outbox());
-            Self {
-                shared,
-                server,
-                account,
-                sending,
-            }
-        }
-
-        /// Quits and starts Shingo again, not connected yet.
-        fn restart(self) -> Self {
-            self.sending.abort();
-            Self::started(self.shared.store.clone(), self.server.clone(), self.account.clone())
-        }
-
-        async fn connect(&self) {
-            *self.shared.chat.write().await = Some(Arc::new(self.server.connect()));
-            self.shared.wanted.outbox.notify_one();
-        }
-
-        async fn disconnect(&self) {
-            *self.shared.chat.write().await = None;
-        }
-
-        /// Someone with one device whose key we don't have yet.
-        fn meet(&self, id: u8) -> String {
-            let aci = Aci::from_uuid_bytes([id; 16]).service_id_string();
-            self.server.register(&aci, key(), &[1]);
-            self.shared.store.ensure_conversation(&aci, ConversationKind::Direct).unwrap();
-            self.shared.store.set_sealed_sender(&aci, SealedSender::Disabled).unwrap();
-            aci
-        }
-
-        fn group(&self, members: &[&str]) -> String {
-            let master_key = vec![6; 32];
-            let group = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
-            self.shared.store.ensure_group(&group, &master_key, 1).unwrap();
-            let state = groups::GroupState {
-                revision: 1,
-                members: members
-                    .iter()
-                    .chain([&OUR_ACI])
-                    .map(|aci| groups::Member {
-                        aci: Aci::parse_from_service_id_string(aci).unwrap(),
-                        admin: false,
-                        profile_key: [0; 32],
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            self.shared.store.apply_group_state(&group, &state).unwrap();
-            for member in members {
-                self.shared.store.set_sealed_sender(member, SealedSender::Disabled).unwrap();
-            }
-            // As if its endorsements were just asked for.
-            self.shared.endorsements_due(&group);
-            group
-        }
-
-        /// Writes something. Returns the message's id.
-        fn write(&self, chat: &str, text: &str) -> i64 {
-            self.shared.send_message(chat, text, &[], Extras::default());
-            self.last(chat).id
-        }
-
-        fn last(&self, chat: &str) -> Message {
-            self.shared.store.messages(chat, None, 1).unwrap().pop().unwrap()
-        }
-
-        fn message(&self, id: i64) -> Message {
-            self.shared.store.message(id).unwrap().unwrap()
-        }
-
-        /// Whose changed key the user is asked about in a chat.
-        fn untrusted(&self, chat: &str) -> Vec<String> {
-            self.shared.store.conversation(chat).unwrap().unwrap().untrusted
-        }
-
-        fn held_up(&self, chat: &str) -> bool {
-            self.shared.store.conversation(chat).unwrap().unwrap().held_up
-        }
-
         fn undelivered(&self) -> usize {
             self.shared.store.undelivered(u64::MAX / 4).unwrap().len()
         }
-
-        async fn settles_as(&self, id: i64, status: MessageStatus) {
-            until(|| self.message(id).status == status).await;
-        }
-    }
-
-    /// Waits for something that takes a moment.
-    async fn until(done: impl Fn() -> bool) {
-        for _ in 0..500 {
-            if done() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("it didn't happen in five seconds");
-    }
-
-    /// Gives something that mustn't happen the time to.
-    async fn a_moment() {
-        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

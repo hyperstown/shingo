@@ -31,7 +31,6 @@ Still to check against Signal-Desktop's code:
 - Attachment uploads: CDN 2 and 3, resuming, retries.
 - Sending: reactions, edits and deletes waiting like messages do,
   receipts and syncs.
-- Asking for a resend when a message doesn't decrypt.
 - Pre-key refills and key rotation.
 - When profiles are refreshed, and people without a profile key.
 - Groups: change logs, credentials.

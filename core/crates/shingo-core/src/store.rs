@@ -463,6 +463,23 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (log_id, recipient)
     );
     ALTER TABLE identities ADD COLUMN approval INTEGER NOT NULL DEFAULT 0;",
+    // 44: messages that didn't decrypt (`decryption_errors.rs`): what asks
+    // for them and when to (`ask_at`), how often that was done, and when
+    // they're missing (`missing_at`) if they haven't come again.
+    "CREATE TABLE decryption_errors (
+        sender TEXT NOT NULL,
+        device INTEGER NOT NULL,
+        sent_at INTEGER NOT NULL,
+        conversation_id TEXT NOT NULL,
+        hint INTEGER NOT NULL,
+        request BLOB NOT NULL,
+        since INTEGER NOT NULL,
+        asked INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        ask_at INTEGER,
+        missing_at INTEGER,
+        PRIMARY KEY (sender, device, sent_at)
+    ) WITHOUT ROWID;",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -932,7 +949,7 @@ mod tests {
             .unwrap();
         assert!(result.is_ok());
         assert!(store.connection().is_autocommit());
-        assert!(store.sent_to("alice", 100).unwrap().is_some());
+        assert!(store.logged_for("alice", 100).unwrap().is_some());
     }
 
     #[test]

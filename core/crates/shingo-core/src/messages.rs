@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 use crate::disappearing::start_expiry;
-use crate::groups::{GroupChange, GroupState, describe_change};
+use crate::groups::{GroupChange, GroupState, GroupUpdate, describe_change};
 use crate::link_previews::{self, LinkPreview, NewLinkPreview};
 use crate::long_text;
 use crate::safety::VerifiedState;
@@ -155,6 +155,8 @@ pub struct Message {
     pub send_again: bool,
     /// A centered notice, like a group change, instead of a bubble.
     pub service: bool,
+    /// A notice to hear about like about a message: one that got lost.
+    pub alert: bool,
     pub edited: bool,
     /// When the newest edit was sent.
     pub edited_at: Option<u64>,
@@ -588,6 +590,13 @@ fn render_service(connection: &rusqlite::Connection, local_aci: &str, data: &str
         }),
         Err(_) => "The group was updated.".to_owned(),
     }
+}
+
+fn is_alert(change: &GroupChange) -> bool {
+    change
+        .updates
+        .iter()
+        .any(|update| matches!(update, GroupUpdate::DeliveryIssue { .. }))
 }
 
 /// Stores a message and its attachments unless we have it already, and
@@ -1283,6 +1292,7 @@ impl Store {
             body: render_service(&connection, &local_aci, &data),
             status: MessageStatus::Delivered,
             service: true,
+            alert: is_alert(change),
             edited: false,
             edited_at: None,
             deleted: false,
@@ -1442,6 +1452,7 @@ impl Store {
         let mut message = row.message;
         if let Some(data) = row.data {
             message.body = render_service(connection, &self.local_aci(), &data);
+            message.alert = serde_json::from_str(&data).is_ok_and(|change| is_alert(&change));
             message.notice_target = pin_target(connection, &data)?;
         }
         message.attachments = self.attachments_of(connection, message.id)?;
@@ -2695,6 +2706,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             body,
             status: MessageStatus::from_column(row.get(6)?),
             service,
+            alert: false,
             edited: row.get::<_, Option<i64>>(9)?.is_some(),
             edited_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
             deleted: row.get(10)?,
@@ -3141,7 +3153,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, (None, None, 0));
-        assert!(store.sent_to("them", 100).unwrap().is_none());
+        assert!(store.logged_for("them", 100).unwrap().is_none());
     }
 
     #[test]

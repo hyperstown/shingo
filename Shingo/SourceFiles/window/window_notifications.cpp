@@ -180,7 +180,9 @@ rpl::producer<QString> Notifications::activations() const {
 }
 
 void Notifications::handle(const Data::Message &message) {
-	if (message.outgoing || message.service || !Core::NotificationsSetting()) {
+	if (message.outgoing
+		|| (message.service && !message.alert)
+		|| !Core::NotificationsSetting()) {
 		return;
 	}
 	const auto conversation = _session->conversation(message.conversationId);
@@ -265,7 +267,7 @@ void Notifications::show(
 		: _session->name(conversationId);
 	auto body = !preview
 		? u"New message"_q
-		: group
+		: (group && !message.service)
 		? (_session->name(message.author) + u": "_q + text)
 		: text;
 	if (_capabilities.contains(u"body-markup"_q)) {

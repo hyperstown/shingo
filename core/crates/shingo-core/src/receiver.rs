@@ -1,12 +1,14 @@
 //! Turns envelopes from the server into stored messages. Mirrors the
 //! decryption half of Signal-Desktop's `ts/textsecure/MessageReceiver.preload.ts`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use libsignal_core::{Aci, DeviceId, ServiceId};
 use libsignal_protocol::{
-    CiphertextMessageType, DecryptionErrorMessage, IdentityKey, IdentityKeyPair, PlaintextContent,
+    CiphertextMessageType, ContentHint, DecryptionErrorMessage, IdentityKey, IdentityKeyPair,
+    PlaintextContent,
     PreKeySignalMessage, SessionStore as _,
     ProtocolAddress,
     PublicKey,
@@ -17,6 +19,7 @@ use libsignal_protocol::{
 use prost::Message as _;
 
 use crate::account::Account;
+use crate::decryption_errors::{DecryptionError, RETRY_LIMIT};
 use crate::disappearing::Timer;
 use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
@@ -24,9 +27,8 @@ use crate::text;
 use crate::polls::NewPoll;
 use crate::pins;
 use crate::shared_contacts::SharedContact;
-use crate::store::IdentityKind;
 use crate::view_once;
-use crate::{long_text, unsupported};
+use crate::{long_text, send_log, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
     NewQuote, StoredMessage,
@@ -59,6 +61,18 @@ pub enum ReceiveError {
     Store(#[from] StoreError),
 }
 
+impl ReceiveError {
+    /// Whether it's not the message but our storage that failed, also in
+    /// the middle of decrypting (`protocol_store::store_error`).
+    fn is_ours(&self) -> bool {
+        match self {
+            Self::Store(_) => true,
+            Self::Protocol(error) => crate::protocol_store::is_store_error(error),
+            _ => false,
+        }
+    }
+}
+
 type Result<T> = std::result::Result<T, ReceiveError>;
 
 pub struct Receiver {
@@ -73,6 +87,9 @@ pub struct Receiver {
     identity_key: Vec<u8>,
     /// Chats with new messages, whose updates go once for all of them.
     changed: std::sync::Mutex<Vec<String>>,
+    /// How often a device asked for a message of ours again, as (who,
+    /// device, when it was sent).
+    asked: std::sync::Mutex<HashMap<(String, u32, u64), u32>>,
 }
 
 struct GroupContext {
@@ -125,6 +142,59 @@ fn unpad(mut plaintext: Vec<u8>) -> Result<Vec<u8>> {
         }
     }
     Err(ReceiveError::Malformed("padding"))
+}
+
+/// What an envelope has to decrypt.
+struct Ciphertext {
+    kind: CiphertextMessageType,
+    contents: Vec<u8>,
+    /// What it is, when its sender said.
+    hint: Option<ContentHint>,
+    group_id: Option<Vec<u8>>,
+}
+
+/// Takes a message out of its session or sender key.
+async fn decrypt(
+    ciphertext: &Ciphertext,
+    sender: &ProtocolAddress,
+    local: &ProtocolAddress,
+    store: &ProtocolStore,
+) -> Result<Vec<u8>> {
+    let contents = ciphertext.contents.as_slice();
+    let plaintext = match ciphertext.kind {
+        CiphertextMessageType::Whisper => {
+            message_decrypt_signal(
+                &SignalMessage::try_from(contents)?,
+                sender,
+                local,
+                &mut store.clone(),
+                &mut store.clone(),
+                &mut rand::rng(),
+            )
+            .await?
+        }
+        CiphertextMessageType::PreKey => {
+            message_decrypt_prekey(
+                &PreKeySignalMessage::try_from(contents)?,
+                sender,
+                local,
+                &mut store.clone(),
+                &mut store.clone(),
+                &mut store.clone(),
+                store,
+                &mut store.clone(),
+                &mut rand::rng(),
+            )
+            .await?
+        }
+        CiphertextMessageType::SenderKey => {
+            group_decrypt(contents, &mut store.clone(), sender).await?
+        }
+        CiphertextMessageType::Plaintext => {
+            PlaintextContent::try_from(contents)?.body().to_vec()
+        }
+    };
+    unpad(plaintext)
 }
 
 /// The server's id for an envelope, which spam reports name messages by.
@@ -374,6 +444,7 @@ impl Receiver {
             trust_roots,
             identity_key,
             changed: Default::default(),
+            asked: Default::default(),
         }
     }
 
@@ -466,7 +537,7 @@ impl Receiver {
                     (sender, content)
                 }
                 Ok(None) => return Ok(Vec::new()),
-                Err(error @ ReceiveError::Store(_)) => return Err(error),
+                Err(error) if error.is_ours() => return Err(error),
                 // It never will.
                 Err(error) => {
                     log::warn!("an envelope kept to decrypt again didn't: {error}");
@@ -494,7 +565,7 @@ impl Receiver {
             // Not a message that can't be read but one we couldn't keep:
             // kept to decrypt again, like those Signal-Desktop's
             // decryptAndCacheBatch fails on.
-            Err(error @ ReceiveError::Store(_)) => {
+            Err(error) if error.is_ours() => {
                 self.store.keep_unprocessed(bytes, None, now_millis())?;
                 return Err(error);
             }
@@ -553,9 +624,7 @@ impl Receiver {
             return Ok(None);
         }
 
-        // Whether the content came out of a session or sender key, or was
-        // sent as it is, like Signal-Desktop's `wasEncrypted`.
-        let (sender, plaintext, was_encrypted) = match kind {
+        let (sender, ciphertext) = match kind {
             envelope::Type::UnidentifiedSender => {
                 if matches!(local, ServiceId::Pni(_)) {
                     return Err(ReceiveError::Malformed("sealed sender to PNI"));
@@ -578,43 +647,13 @@ impl Receiver {
                 )? {
                     return Err(ReceiveError::Malformed("sender certificate"));
                 }
-                let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
-                let contents = usmc.contents()?;
-                let plaintext = match usmc.msg_type()? {
-                    CiphertextMessageType::Whisper => {
-                        message_decrypt_signal(
-                            &SignalMessage::try_from(contents)?,
-                            &address,
-                            &local_address,
-                            &mut store.clone(),
-                            &mut store.clone(),
-                            &mut rand::rng(),
-                        )
-                        .await?
-                    }
-                    CiphertextMessageType::PreKey => {
-                        message_decrypt_prekey(
-                            &PreKeySignalMessage::try_from(contents)?,
-                            &address,
-                            &local_address,
-                            &mut store.clone(),
-                            &mut store.clone(),
-                            &mut store.clone(),
-                            &store.clone(),
-                            &mut store.clone(),
-                            &mut rand::rng(),
-                        )
-                        .await?
-                    }
-                    CiphertextMessageType::SenderKey => {
-                        group_decrypt(contents, &mut store, &address).await?
-                    }
-                    CiphertextMessageType::Plaintext => {
-                        PlaintextContent::try_from(contents)?.body().to_vec()
-                    }
+                let ciphertext = Ciphertext {
+                    kind: usmc.msg_type()?,
+                    contents: usmc.contents()?.to_vec(),
+                    hint: Some(usmc.content_hint()?),
+                    group_id: usmc.group_id()?.map(<[u8]>::to_vec),
                 };
-                let was_encrypted = usmc.msg_type()? != CiphertextMessageType::Plaintext;
-                (sender, plaintext, was_encrypted)
+                (sender, ciphertext)
             }
             envelope::Type::DoubleRatchet
             | envelope::Type::PrekeyMessage
@@ -631,41 +670,38 @@ impl Receiver {
                     device,
                     e164: None,
                 };
-                let address = ProtocolAddress::new(sender.service_id.clone(), device);
-                let plaintext = match kind {
-                    envelope::Type::DoubleRatchet => {
-                        message_decrypt_signal(
-                            &SignalMessage::try_from(content)?,
-                            &address,
-                            &local_address,
-                            &mut store.clone(),
-                            &mut store.clone(),
-                            &mut rand::rng(),
-                        )
-                        .await?
-                    }
-                    envelope::Type::PrekeyMessage => {
-                        message_decrypt_prekey(
-                            &PreKeySignalMessage::try_from(content)?,
-                            &address,
-                            &local_address,
-                            &mut store.clone(),
-                            &mut store.clone(),
-                            &mut store.clone(),
-                            &store.clone(),
-                            &mut store.clone(),
-                            &mut rand::rng(),
-                        )
-                        .await?
-                    }
-                    _ => PlaintextContent::try_from(content)?.body().to_vec(),
+                let ciphertext = Ciphertext {
+                    kind: match kind {
+                        envelope::Type::DoubleRatchet => CiphertextMessageType::Whisper,
+                        envelope::Type::PrekeyMessage => CiphertextMessageType::PreKey,
+                        _ => CiphertextMessageType::Plaintext,
+                    },
+                    contents: content.to_vec(),
+                    hint: None,
+                    group_id: None,
                 };
-                (sender, plaintext, kind != envelope::Type::PlaintextContent)
+                (sender, ciphertext)
             }
             _ => return Err(ReceiveError::Malformed("unknown envelope type")),
         };
-
-        let plaintext = unpad(plaintext)?;
+        let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
+        let plaintext = match decrypt(&ciphertext, &address, &local_address, &store).await {
+            Ok(plaintext) => plaintext,
+            Err(error) => {
+                if matches!(local, ServiceId::Aci(_)) && !error.is_ours() {
+                    self.ask_for_resend(envelope, &sender, &ciphertext, &error)?;
+                }
+                return Err(error);
+            }
+        };
+        self.store.forget_decryption_error(
+            &sender.service_id,
+            sender.device.into(),
+            envelope.client_timestamp(),
+        )?;
+        // Whether it came out of a session or sender key, or was sent as it
+        // is, like Signal-Desktop's `wasEncrypted`.
+        let was_encrypted = ciphertext.kind != CiphertextMessageType::Plaintext;
         let content = proto::Content::decode(plaintext.as_slice())?;
         // Content sent as it is can only ask for a message again, like in
         // Signal-Desktop's MessageReceiver: anything else must come out of
@@ -685,7 +721,6 @@ impl Receiver {
             .as_deref()
             .filter(|bytes| was_encrypted && !bytes.is_empty())
         {
-            let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
             process_sender_key_distribution_message(
                 &address,
                 &SenderKeyDistributionMessage::try_from(distribution)?,
@@ -694,7 +729,7 @@ impl Receiver {
             .await?;
         }
         if let Some(proto::content::Content::DecryptionErrorMessage(request)) = &content.content {
-            self.handle_retry_request(&store, &sender, request).await?;
+            self.handle_retry_request(&mut store, &sender, request).await?;
             return Ok(None);
         }
         if let Some(token) = envelope.report_spam_token.as_deref().filter(|token| !token.is_empty())
@@ -707,13 +742,70 @@ impl Receiver {
         Ok(Some((sender, plaintext, content)))
     }
 
+    /// A message to us didn't decrypt: its sender will be asked for it
+    /// again (`run_decryption_errors`), like the end of Signal-Desktop's
+    /// `#decrypt`. Not for one we have already, nor someone blocked.
+    fn ask_for_resend(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        ciphertext: &Ciphertext,
+        error: &ReceiveError,
+    ) -> Result<()> {
+        use libsignal_protocol::SignalProtocolError::DuplicatedMessage;
+        if matches!(error, ReceiveError::Protocol(DuplicatedMessage(..))) {
+            return Ok(());
+        }
+        let group = ciphertext.group_id.as_deref().map(groups::conversation_id_of);
+        let conversation_id = match group {
+            Some(group) if self.store.group(&group)?.is_some() => group,
+            _ => sender.service_id.clone(),
+        };
+        if self.is_blocked(&sender.service_id, &conversation_id)? {
+            return Ok(());
+        }
+        let device = u32::from(sender.device);
+        let sent_at = envelope.client_timestamp();
+        // Fails for what's no message at all, or wasn't encrypted.
+        let request = match DecryptionErrorMessage::for_original(
+            &ciphertext.contents,
+            ciphertext.kind,
+            Timestamp::from_epoch_millis(sent_at),
+            device,
+        ) {
+            Ok(request) => PlaintextContent::from(request),
+            Err(error) => {
+                log::warn!("can't ask for a message again: {error}");
+                return Ok(());
+            }
+        };
+        let ours = sender.service_id == self.aci.service_id_string();
+        self.store.add_decryption_error(&DecryptionError {
+            sender: sender.service_id.clone(),
+            device,
+            sent_at,
+            conversation_id,
+            hint: ciphertext.hint.unwrap_or(if ours {
+                ContentHint::Resendable
+            } else {
+                ContentHint::Default
+            }),
+            request: request.serialized().to_vec(),
+            since: now_millis(),
+            attempts: 0,
+        })?;
+        self.wanted.decryption_errors.notify_one();
+        Ok(())
+    }
+
     /// Someone couldn't decrypt a message of ours, like Signal-Desktop's
     /// `onRetryRequest`: their device gets our sender keys again with the
-    /// next message to a group, a session they lost is started anew, and
-    /// the message goes to them again if we still have it.
+    /// next message to a group, a session of theirs that broke is closed,
+    /// and the message goes to them again if we still have it, or else an
+    /// empty one with the new session.
     async fn handle_retry_request(
         &self,
-        store: &ProtocolStore,
+        store: &mut ProtocolStore,
         sender: &Sender,
         request: &[u8],
     ) -> Result<()> {
@@ -722,24 +814,47 @@ impl Receiver {
             return Ok(());
         }
         let device = u32::from(sender.device);
+        let sent_at = request.timestamp().epoch_millis();
+        let times = {
+            let mut asked = self.asked.lock().expect("not poisoned");
+            let times = asked.entry((sender.service_id.clone(), device, sent_at)).or_default();
+            *times += 1;
+            *times
+        };
         log::info!("a message of ours didn't decrypt for one of someone's devices");
+        if times > RETRY_LIMIT {
+            log::warn!("not sending it again, they asked {times} times");
+            return Ok(());
+        }
         self.store.forget_sender_key_device(&sender.service_id, device)?;
-        self.wanted
-            .resends
-            .lock()
-            .expect("not poisoned")
-            .push((sender.service_id.clone(), request.timestamp().epoch_millis()));
-        self.wanted.resend.notify_one();
+        let mut closed = false;
         if let Some(ratchet_key) = request.ratchet_key() {
             let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
-            let session = store.load_session(&address).await?;
-            if session.is_some_and(|session| {
-                session.current_ratchet_key_matches(ratchet_key).unwrap_or_default()
-            }) {
-                self.store
-                    .delete_sessions(IdentityKind::Aci, &sender.service_id, &[device])?;
+            if let Some(mut session) = store.load_session(&address).await?
+                && session.current_ratchet_key_matches(ratchet_key)?
+            {
+                // What they sent with it may still be on its way.
+                session.archive_current_state()?;
+                store.store_session(&address, &session).await?;
+                closed = true;
             }
         }
+        let now = now_millis();
+        // However long it's kept, like the retryRespondMaxAge check.
+        let logged = if now.saturating_sub(sent_at) > send_log::MAX_AGE {
+            None
+        } else {
+            self.store.logged_for(&sender.service_id, sent_at)?
+        };
+        if let Some(logged) = logged {
+            self.store.add_undelivered(logged, &sender.service_id, false, now)?;
+        } else {
+            log::info!("they asked for a message we no longer have");
+            if closed {
+                self.store.queue_null_message(&sender.service_id, now)?;
+            }
+        }
+        self.wanted.outbox.notify_one();
         Ok(())
     }
 
@@ -3056,12 +3171,25 @@ mod tests {
             .reset_sender_key("group", uuid::Uuid::from_bytes([1; 16]), "us", 2, 0)
             .unwrap();
         receiver.store.add_sender_key_devices("group", &[device]).unwrap();
+        let sent_at = now_millis() - 1000;
+        let log = |sent_at| {
+            let to = [alice_id.clone()];
+            receiver.store.log_sent(sent_at, &alice_id, b"", true, &to, sent_at).unwrap()
+        };
+        let logged = log(sent_at);
+        let goes_again = || -> Option<i64> {
+            receiver
+                .store
+                .connection()
+                .query_row("SELECT MAX(log_id) FROM undelivered", [], |row| row.get(0))
+                .unwrap()
+        };
 
-        let request = |our_device| {
+        let request = |our_device, sent_at| {
             let error = DecryptionErrorMessage::for_original(
                 &[],
                 CiphertextMessageType::SenderKey,
-                Timestamp::from_epoch_millis(900),
+                Timestamp::from_epoch_millis(sent_at),
                 our_device,
             )
             .unwrap();
@@ -3077,13 +3205,198 @@ mod tests {
             }
         };
         // One for another of our devices changes nothing here.
-        assert!(receiver.process(&request(OUR_DEVICE + 1).encode_to_vec()).unwrap().is_empty());
+        let ask = |our_device, sent_at| {
+            let request = request(our_device, sent_at).encode_to_vec();
+            assert!(receiver.process(&request).unwrap().is_empty());
+        };
+        ask(OUR_DEVICE + 1, sent_at);
         assert_eq!(receiver.store.sender_key_devices("group").unwrap().len(), 1);
-        assert!(receiver.wanted.resends.lock().unwrap().is_empty());
-        assert!(receiver.process(&request(OUR_DEVICE).encode_to_vec()).unwrap().is_empty());
+        assert_eq!(goes_again(), None);
+        ask(OUR_DEVICE, sent_at);
         assert!(receiver.store.sender_key_devices("group").unwrap().is_empty());
-        // The message goes again, if we kept it.
-        assert_eq!(*receiver.wanted.resends.lock().unwrap(), [(alice_id.clone(), 900)]);
+        // The message goes again, if we kept it, and it isn't too old.
+        assert_eq!(goes_again(), logged);
+        ask(OUR_DEVICE, sent_at + 1);
+        let old = sent_at - send_log::MAX_AGE;
+        log(old);
+        ask(OUR_DEVICE, old);
+        assert_eq!(goes_again(), logged);
+        // Not again and again.
+        let forget = || receiver.store.connection().execute("DELETE FROM undelivered", []).unwrap();
+        for _ in 1..RETRY_LIMIT {
+            forget();
+            ask(OUR_DEVICE, sent_at);
+            assert_eq!(goes_again(), logged);
+        }
+        forget();
+        ask(OUR_DEVICE, sent_at);
+        assert_eq!(goes_again(), None);
+    }
+
+    fn encrypt(our_address: &ProtocolAddress, alice: &mut Alice, padded: &[u8]) -> CiphertextMessage {
+        futures::executor::block_on(message_encrypt(
+            padded,
+            our_address,
+            &alice.address,
+            &mut alice.store.session_store,
+            &mut alice.store.identity_store,
+            SystemTime::now(),
+            &mut rand::rng(),
+        ))
+        .unwrap()
+    }
+
+    fn from_alice(
+        our_address: &ProtocolAddress,
+        alice: &Alice,
+        message: &CiphertextMessage,
+        timestamp: u64,
+    ) -> proto::Envelope {
+        let kind = match message {
+            CiphertextMessage::SignalMessage(_) => envelope::Type::DoubleRatchet,
+            CiphertextMessage::PreKeySignalMessage(_) => envelope::Type::PrekeyMessage,
+            _ => envelope::Type::PlaintextContent,
+        };
+        proto::Envelope {
+            r#type: Some(kind.into()),
+            source_service_id: Some(alice.aci.service_id_string()),
+            source_device_id: Some(1),
+            destination_service_id: Some(our_address.name().to_owned()),
+            client_timestamp: Some(timestamp),
+            server_timestamp: Some(timestamp + 1),
+            content: Some(message.serialize().to_vec()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn what_doesnt_decrypt_is_asked_for_again() {
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let asked = || -> Vec<(String, u32, i64, u32)> {
+            let connection = receiver.store.connection();
+            let mut statement = connection
+                .prepare("SELECT sender, device, sent_at, hint FROM decryption_errors")
+                .unwrap();
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap()
+        };
+        let message = encrypt(&our_address, &mut alice, &pad(&text("hello", 1000)));
+        let good = from_alice(&our_address, &alice, &message, 1000);
+        let mut broken = good.clone();
+        *broken.content.as_mut().unwrap().last_mut().unwrap() ^= 1;
+        let process = |envelope: &proto::Envelope| receiver.process(&envelope.encode_to_vec());
+
+        // Not someone blocked.
+        receiver.store.ensure_conversation(&alice_id, ConversationKind::Direct).unwrap();
+        receiver.store.set_blocked(&alice_id, true).unwrap();
+        assert!(process(&broken).is_err());
+        assert!(asked().is_empty());
+        receiver.store.set_blocked(&alice_id, false).unwrap();
+
+        assert!(process(&broken).is_err());
+        assert_eq!(asked(), [(alice_id.clone(), 1, 1000, 0)]);
+        // It came after all, and once more, which is no error.
+        assert_eq!(added_bodies(&process(&good).unwrap()), ["hello"]);
+        assert!(asked().is_empty());
+        assert!(process(&good).is_err());
+        assert!(asked().is_empty());
+        // What's no message can't be asked for.
+        let nonsense = proto::Envelope {
+            content: Some(b"nonsense".to_vec()),
+            ..good
+        };
+        assert!(process(&nonsense).is_err());
+        assert!(asked().is_empty());
+    }
+
+    /// Trouble with the database while decrypting is not the message's.
+    #[test]
+    fn a_message_waits_for_the_database() {
+        let (receiver, our_address, mut alice) = setup();
+        let message = encrypt(&our_address, &mut alice, &pad(&text("hello", 1000)));
+        let envelope = from_alice(&our_address, &alice, &message, 1000).encode_to_vec();
+        let rename = |from: &str, to: &str| {
+            let connection = receiver.store.connection();
+            connection.execute(&format!("ALTER TABLE {from} RENAME TO {to}"), []).unwrap();
+        };
+        rename("sessions", "gone");
+        assert!(receiver.process(&envelope).is_err());
+        assert_eq!(receiver.store.unprocessed_count().unwrap(), 1);
+        rename("gone", "sessions");
+        let events = receiver.retry_unprocessed().unwrap();
+        assert_eq!(added_bodies(&events), ["hello"]);
+        assert_eq!(receiver.store.unprocessed_count().unwrap(), 0);
+    }
+
+    /// Asked for a message again, we close the session it came from. What
+    /// they sent with it before still decrypts.
+    #[test]
+    fn a_closed_session_still_decrypts() {
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let process = |envelope: &proto::Envelope| receiver.process(&envelope.encode_to_vec());
+        let first = encrypt(&our_address, &mut alice, &pad(&text("one", 1000)));
+        process(&from_alice(&our_address, &alice, &first, 1000)).unwrap();
+
+        // Alice gets our answer, and writes again before she gets the next.
+        let mut protocol = receiver.aci_store.clone();
+        let mut answer = |body: &str| {
+            let message = futures::executor::block_on(message_encrypt(
+                &pad(&text(body, 1100)),
+                &alice.address,
+                &our_address,
+                &mut protocol.clone(),
+                &mut protocol,
+                SystemTime::now(),
+                &mut rand::rng(),
+            ))
+            .unwrap();
+            let CiphertextMessage::SignalMessage(message) = message else {
+                panic!("the session is known to work");
+            };
+            message
+        };
+        let answer_one = answer("answer");
+        let answer_two = answer("lost");
+        futures::executor::block_on(message_decrypt_signal(
+            &answer_one,
+            &our_address,
+            &alice.address,
+            &mut alice.store.session_store,
+            &mut alice.store.identity_store,
+            &mut rand::rng(),
+        ))
+        .unwrap();
+        let second = encrypt(&our_address, &mut alice, &pad(&text("two", 1200)));
+        assert!(matches!(second, CiphertextMessage::SignalMessage(_)));
+
+        let request = DecryptionErrorMessage::for_original(
+            answer_two.serialized(),
+            CiphertextMessageType::Whisper,
+            Timestamp::from_epoch_millis(1100),
+            OUR_DEVICE,
+        )
+        .unwrap();
+        let request = CiphertextMessage::PlaintextContent(PlaintextContent::from(request));
+        process(&from_alice(&our_address, &alice, &request, 1150)).unwrap();
+        let session = futures::executor::block_on(receiver.aci_store.load_session(&alice.address));
+        assert!(!session.unwrap().unwrap().has_usable_sender_chain(
+            SystemTime::now(),
+            libsignal_protocol::SessionUsabilityRequirements::all(),
+        ).unwrap());
+        let events = process(&from_alice(&our_address, &alice, &second, 1200)).unwrap();
+        assert_eq!(added_bodies(&events), ["two"]);
+        // Without the message, an empty one takes the new session to her.
+        let queued: String = receiver
+            .store
+            .connection()
+            .query_row("SELECT recipient FROM undelivered", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(queued, alice_id);
     }
 
     #[test]

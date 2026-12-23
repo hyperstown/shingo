@@ -1392,6 +1392,10 @@ pub enum GroupUpdate {
     },
     /// Not group changes, but notices shown the same way.
     SafetyNumberChanged { member: String },
+    /// Something they sent didn't decrypt, and didn't come again.
+    DeliveryIssue { member: String },
+    /// We started a session with someone anew, as theirs with us broke.
+    SessionRefreshed,
     Verified {
         member: String,
         verified: bool,
@@ -1709,6 +1713,10 @@ pub fn describe_change(change: &GroupChange, name: impl Fn(&str) -> Option<Strin
             GroupUpdate::SafetyNumberChanged { member } => {
                 format!("Your safety number with {} has changed.", object(member))
             }
+            GroupUpdate::DeliveryIssue { member } => {
+                format!("A message from {} couldn\u{2019}t be delivered.", object(member))
+            }
+            GroupUpdate::SessionRefreshed => "Chat session refreshed.".to_owned(),
             GroupUpdate::Verified {
                 member,
                 verified,

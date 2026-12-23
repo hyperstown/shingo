@@ -14,6 +14,7 @@ mod contacts;
 pub mod dev;
 mod crypto;
 mod database_key;
+mod decryption_errors;
 mod disappearing;
 mod encoding;
 mod export;
@@ -896,10 +897,9 @@ pub(crate) struct Wanted {
     pub device_name: tokio::sync::Notify,
     /// There's something to send, or we're connected to.
     pub outbox: tokio::sync::Notify,
-    /// Messages of ours someone's device couldn't decrypt, as (who, when
-    /// sent), to send again.
-    pub resends: Mutex<Vec<(String, u64)>>,
-    pub resend: tokio::sync::Notify,
+    /// A message didn't decrypt, or we have all the server had for us and
+    /// can ask for those.
+    pub decryption_errors: tokio::sync::Notify,
 }
 
 struct Shared {
@@ -4030,60 +4030,6 @@ impl Shared {
         }
     }
 
-    /// Sends again what someone's device couldn't decrypt, when we still
-    /// have it and they're still in its group; Signal-Desktop's
-    /// `onRetryRequest`.
-    async fn answer_retry_requests(self: Arc<Self>) {
-        loop {
-            self.wanted.resend.notified().await;
-            let requests = std::mem::take(&mut *self.wanted.resends.lock().expect("not poisoned"));
-            let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-                continue;
-            };
-            let Some(chat) = self.chat.read().await.clone() else {
-                continue;
-            };
-            for (requester, timestamp) in requests {
-                // However long it's kept, like Signal-Desktop's
-                // retryRespondMaxAge check.
-                if now_millis().saturating_sub(timestamp) > send_log::MAX_AGE {
-                    log::info!("not sending again a message older than two weeks");
-                    continue;
-                }
-                let sent = match self.store.sent_to(&requester, timestamp) {
-                    Ok(Some(sent)) => sent,
-                    Ok(None) => {
-                        log::info!("asked to send again a message we no longer have");
-                        continue;
-                    }
-                    Err(error) => {
-                        log::error!("database error: {error}");
-                        continue;
-                    }
-                };
-                let Some(recipient) = ServiceId::parse_from_service_id_string(&requester) else {
-                    continue;
-                };
-                let group = self.store.group(&sent.conversation_id).ok().flatten();
-                if group
-                    .as_ref()
-                    .is_some_and(|group| !group.members.contains(&requester))
-                {
-                    log::info!("not sending a message again to someone who left its group");
-                    continue;
-                }
-                let master_key = group.map(|group| group.master_key);
-                let _queue = self.send_queue.lock().await;
-                if let Err(error) = outgoing
-                    .resend(&chat, recipient, timestamp, sent, master_key.as_deref())
-                    .await
-                {
-                    log::warn!("failed to send a message again: {error}");
-                }
-            }
-        }
-    }
-
     /// Tells the UI a chat's pinned messages.
     fn push_pins(&self, conversation_id: &str) {
         self.push_result(
@@ -5159,7 +5105,7 @@ impl Shared {
                 tokio::spawn(shared.clone().sync_contacts()),
                 tokio::spawn(shared.clone().refresh_keys(account.clone())),
                 tokio::spawn(shared.clone().refresh_device_name()),
-                tokio::spawn(shared.clone().answer_retry_requests()),
+                tokio::spawn(shared.clone().run_decryption_errors()),
                 tokio::spawn(shared.clone().sweep()),
                 tokio::spawn(shared.clone().run_outbox()),
             ];

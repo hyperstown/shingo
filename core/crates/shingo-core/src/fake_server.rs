@@ -1,8 +1,10 @@
 //! A Signal server for tests, over libsignal's fake connection: people
 //! with devices, whose keys it hands out and who decrypt what they get.
+//! And Shingo with an account on it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -11,15 +13,25 @@ use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, FakeChatCon
 use libsignal_core::{Aci, DeviceId};
 use libsignal_net::chat::{RequestProto, ResponseProto};
 use libsignal_protocol::{
-    GenericSignedPreKey as _, IdentityKeyPair, InMemSignalProtocolStore, KyberPreKeyRecord,
-    KyberPreKeyStore as _, PreKeySignalMessage, ProtocolAddress, SignalMessage, SignedPreKeyRecord,
-    SignedPreKeyStore as _, message_decrypt_prekey, message_decrypt_signal,
+    DecryptionErrorMessage, GenericSignedPreKey as _, IdentityKeyPair, InMemSignalProtocolStore,
+    KyberPreKeyRecord, KyberPreKeyStore as _, PlaintextContent, PreKeySignalMessage,
+    ProtocolAddress, SignalMessage, SignedPreKeyRecord, SignedPreKeyStore as _,
+    message_decrypt_prekey, message_decrypt_signal,
 };
 use prost::Message as _;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{account, proto};
+use crate::account::Account;
+use crate::connection::ConnectionState;
+use crate::messages::{ConversationKind, Message, MessageStatus};
+use crate::outbox::Extras;
+use crate::outgoing::Outgoing;
+use crate::protocol_store::ProtocolStore;
+use crate::receiver::Receiver;
+use crate::sealed_sender::SealedSender;
+use crate::store::{IdentityKind, Store};
+use crate::{Shared, account, groups, proto};
 
 /// The account libsignal's fake connections are for, and our device.
 pub const OUR_ACI: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
@@ -126,6 +138,22 @@ impl FakeServer {
             .into_iter()
             .filter_map(|received| match received.content.content {
                 Some(proto::content::Content::DataMessage(data)) => data.body,
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The messages we asked someone for again, as (when it was sent, by
+    /// which of their devices).
+    pub fn asked_for(&self, who: &str) -> Vec<(u64, u32)> {
+        self.inbox(who)
+            .into_iter()
+            .filter_map(|received| match received.content.content {
+                Some(proto::content::Content::DecryptionErrorMessage(request)) => {
+                    let request = DecryptionErrorMessage::try_from(request.as_slice()).unwrap();
+                    assert_eq!(received.timestamp, request.timestamp().epoch_millis());
+                    Some((received.timestamp, request.device_id()))
+                }
                 _ => None,
             })
             .collect()
@@ -331,7 +359,172 @@ fn decrypt(
             )
             .await
             .unwrap(),
+            8 => PlaintextContent::try_from(encrypted).unwrap().body().to_vec(),
             other => panic!("the fake server doesn't know messages of type {other}"),
         }
     })
+}
+
+struct Quiet;
+
+impl crate::Waker for Quiet {
+    fn wake(&self) {}
+}
+
+pub fn key() -> IdentityKeyPair {
+    IdentityKeyPair::generate(&mut rand::rng())
+}
+
+/// Shingo with an account, and a server that knows our phone.
+pub struct Us {
+    pub shared: Arc<Shared>,
+    pub server: FakeServer,
+    account: Account,
+    workers: [tokio::task::JoinHandle<()>; 2],
+}
+
+impl Us {
+    pub fn new() -> Self {
+        let identity = key();
+        let mut account = account::tests::sample(&identity);
+        account.aci = OUR_ACI.into();
+        account.device_id = OUR_DEVICE;
+        let server = FakeServer::default();
+        server.register(OUR_ACI, identity, &[1]);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        account.save(&store).unwrap();
+        Self::started(store, server, account)
+    }
+
+    fn started(store: Arc<Store>, server: FakeServer, account: Account) -> Self {
+        let _ = env_logger::builder().is_test(true).try_init();
+        store.reset_interrupted_work().unwrap();
+        store.set_local_aci(&account.aci);
+        let runtime = tokio::runtime::Handle::current();
+        let shared = Shared::new(runtime, store.clone(), Arc::new(Quiet));
+        let identity = IdentityKeyPair::try_from(account.aci_identity.as_slice()).unwrap();
+        let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, identity, 1234);
+        let outgoing = Outgoing::new(store, protocol, &account, shared.network.clone());
+        *shared.account.lock().unwrap() = Some(account.clone());
+        *shared.outgoing.lock().unwrap() = Some(Arc::new(outgoing));
+        let workers = [
+            tokio::spawn(shared.clone().run_outbox()),
+            tokio::spawn(shared.clone().run_decryption_errors()),
+        ];
+        Self {
+            shared,
+            server,
+            account,
+            workers,
+        }
+    }
+
+    /// Quits and starts Shingo again, not connected yet.
+    pub fn restart(self) -> Self {
+        self.workers.iter().for_each(tokio::task::JoinHandle::abort);
+        Self::started(self.shared.store.clone(), self.server.clone(), self.account.clone())
+    }
+
+    pub async fn connect(&self) {
+        *self.shared.chat.write().await = Some(Arc::new(self.server.connect()));
+        self.shared.set_connection_state(ConnectionState::Updating);
+        self.shared.wanted.outbox.notify_one();
+    }
+
+    /// We got all the server had for us.
+    pub fn catch_up(&self) {
+        self.shared.set_connection_state(ConnectionState::Online);
+        self.shared.wanted.decryption_errors.notify_one();
+    }
+
+    pub async fn disconnect(&self) {
+        *self.shared.chat.write().await = None;
+        self.shared.set_connection_state(ConnectionState::Offline);
+    }
+
+    /// What handles messages to us.
+    pub fn receiver(&self) -> Receiver {
+        let store = self.shared.store.clone();
+        let identity = IdentityKeyPair::try_from(self.account.aci_identity.as_slice()).unwrap();
+        let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, identity, 1234);
+        Receiver::new(store, self.shared.wanted.clone(), &self.account, protocol, None)
+    }
+
+    /// Someone with one device whose key we don't have yet.
+    pub fn meet(&self, id: u8) -> String {
+        let aci = Aci::from_uuid_bytes([id; 16]).service_id_string();
+        self.server.register(&aci, key(), &[1]);
+        self.shared.store.ensure_conversation(&aci, ConversationKind::Direct).unwrap();
+        self.shared.store.set_sealed_sender(&aci, SealedSender::Disabled).unwrap();
+        aci
+    }
+
+    pub fn group(&self, members: &[&str]) -> String {
+        let master_key = vec![6; 32];
+        let group = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
+        self.shared.store.ensure_group(&group, &master_key, 1).unwrap();
+        let state = groups::GroupState {
+            revision: 1,
+            members: members
+                .iter()
+                .chain([&OUR_ACI])
+                .map(|aci| groups::Member {
+                    aci: Aci::parse_from_service_id_string(aci).unwrap(),
+                    admin: false,
+                    profile_key: [0; 32],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        self.shared.store.apply_group_state(&group, &state).unwrap();
+        for member in members {
+            self.shared.store.set_sealed_sender(member, SealedSender::Disabled).unwrap();
+        }
+        // As if its endorsements were just asked for.
+        self.shared.endorsements_due(&group);
+        group
+    }
+
+    /// Writes something. Returns the message's id.
+    pub fn write(&self, chat: &str, text: &str) -> i64 {
+        self.shared.send_message(chat, text, &[], Extras::default());
+        self.last(chat).id
+    }
+
+    pub fn last(&self, chat: &str) -> Message {
+        self.shared.store.messages(chat, None, 1).unwrap().pop().unwrap()
+    }
+
+    pub fn message(&self, id: i64) -> Message {
+        self.shared.store.message(id).unwrap().unwrap()
+    }
+
+    /// Whose changed key the user is asked about in a chat.
+    pub fn untrusted(&self, chat: &str) -> Vec<String> {
+        self.shared.store.conversation(chat).unwrap().unwrap().untrusted
+    }
+
+    pub fn held_up(&self, chat: &str) -> bool {
+        self.shared.store.conversation(chat).unwrap().unwrap().held_up
+    }
+
+    pub async fn settles_as(&self, id: i64, status: MessageStatus) {
+        until(|| self.message(id).status == status).await;
+    }
+}
+
+/// Waits for something that takes a moment.
+pub async fn until(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it didn't happen in five seconds");
+}
+
+/// Gives something that mustn't happen the time to.
+pub async fn a_moment() {
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }

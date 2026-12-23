@@ -45,8 +45,10 @@ closes the socket once its data is closed, and the new one goes on.
   there's no access key.
 - Data messages are kept two weeks in `send_log` (`send_log.rs`,
   Signal-Desktop's sendLog) and marked resendable: a retry request
-  (DecryptionErrorMessage) makes the device get our sender key again and
-  `Shared::answer_retry_requests` send the message to that person again.
+  (DecryptionErrorMessage, `Receiver::handle_retry_request`) makes the
+  device get our sender key again, closes the session if it's the one
+  that broke, and sends the message to that person again through
+  `undelivered`, or an empty one when we no longer have it.
 - Files go through a box first (`history_send_files_box.cpp`), with
   what Signal-Desktop's processAttachment lets a message carry: up to 32
   photos and videos, or one other file. Photos are re-encoded only when
@@ -75,6 +77,13 @@ closes the socket once its data is closed, and the new one goes on.
   once handled; one that couldn't be, or that failed to decrypt for a
   database error, is tried again at the next start, up to 10 times or 45
   days (`Receiver::retry_unprocessed`, Desktop's queueAllCached).
+- A message that doesn't decrypt is asked for again
+  (`decryption_errors.rs`, Desktop's `handleRetry` and
+  `retryPlaceholders`), a moment later and once the server's queue is
+  empty, up to five times. One that can be sent again and hasn't come
+  after an hour gets the notice "A message from … couldn't be
+  delivered", one whose sender didn't say what it was gets it at once.
+  When asking fails for good, the session is started anew.
 - Content that wasn't encrypted (a `PlaintextContent` envelope, or sealed
   sender's plaintext) is dropped unless it's a retry request, and sender
   keys come only from encrypted content, as Desktop's `wasEncrypted`.

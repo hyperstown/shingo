@@ -24,7 +24,8 @@ use libsignal_net_chat::api::messages::{
 };
 use libsignal_protocol::{
     CiphertextMessage, CiphertextMessageType, ContentHint, IdentityChange, IdentityKey,
-    IdentityKeyStore as _, KyberPreKeyId, PreKeyBundle, PreKeyId, ProtocolAddress, PublicKey,
+    IdentityKeyStore as _, KyberPreKeyId, PlaintextContent, PreKeyBundle, PreKeyId,
+    ProtocolAddress, PublicKey,
     SenderCertificate, SessionRecord, SessionStore as _, SessionUsabilityRequirements,
     SignalProtocolError, SignedPreKeyId, Timestamp, UnidentifiedSenderMessageContent,
     create_sender_key_distribution_message, group_encrypt, kem, message_encrypt,
@@ -246,6 +247,16 @@ async fn seal_for_sender_key(
     .await?)
 }
 
+/// A message that says nothing, of a random size: Signal-Desktop's
+/// `getNullMessage`.
+pub(crate) fn null_message() -> proto::NullMessage {
+    let mut padding = vec![0; rand::rng().random_range(1..=512)];
+    rand::rng().fill(padding.as_mut_slice());
+    proto::NullMessage {
+        padding: Some(padding),
+    }
+}
+
 /// Content is padded to a multiple of 160 bytes, ending in 0x80 0x00...
 pub(crate) fn pad(content: &proto::Content) -> Vec<u8> {
     let mut bytes = content.encode_to_vec();
@@ -404,6 +415,13 @@ enum Payload<'a> {
     SyncToOurDevices(&'a [u8]),
     /// Dropped by the server for devices that aren't connected.
     Online(&'a [u8]),
+    /// Sent as it is, without a session: only asks for a message again,
+    /// from the group with this id.
+    Plain {
+        content: &'a PlaintextContent,
+        group_id: Option<&'a [u8]>,
+        token: Option<GroupSendFullToken>,
+    },
 }
 
 /// How a message goes: Signal's content hint, whether it's only for
@@ -1315,19 +1333,72 @@ impl Outgoing {
             Some(group) => Payload::Group {
                 plaintext: &padded,
                 group_id: &group.group_id,
-                token: self
-                    .store
-                    .group_endorsements(&group.conversation_id)?
-                    .filter(|endorsements| endorsements.valid(now_millis()))
-                    .and_then(|endorsements| {
-                        endorsements.token([recipient.service_id_string()], &group.secret)
-                    }),
+                token: self.member_token(group, recipient)?,
                 online: false,
                 hint: ContentHint::Resendable,
             },
             None => Payload::Data(&padded),
         };
         self.send_to(chat, recipient, timestamp, payload, sent.urgent).await
+    }
+
+    /// The group's endorsement to write to one of its members with.
+    fn member_token(
+        &self,
+        group: &GroupTarget,
+        member: ServiceId,
+    ) -> Result<Option<GroupSendFullToken>> {
+        Ok(self
+            .store
+            .group_endorsements(&group.conversation_id)?
+            .filter(|endorsements| endorsements.valid(now_millis()))
+            .and_then(|endorsements| {
+                endorsements.token([member.service_id_string()], &group.secret)
+            }))
+    }
+
+    /// Asks someone to send the message of theirs from `timestamp` again,
+    /// Signal-Desktop's `sendResendRequest`. All their devices get it, and
+    /// the one that sent it finds itself in it.
+    pub async fn ask_for_resend(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        sender: ServiceId,
+        timestamp: u64,
+        request: PlaintextContent,
+        master_key: Option<&[u8]>,
+    ) -> Result<()> {
+        let group = master_key.and_then(GroupTarget::of);
+        let payload = Payload::Plain {
+            content: &request,
+            group_id: group.as_ref().map(|group| group.group_id.as_slice()),
+            token: match &group {
+                Some(group) => self.member_token(group, sender)?,
+                None => None,
+            },
+        };
+        self.send_to(chat, sender, timestamp, payload, false).await
+    }
+
+    /// Closes the session with someone's device: the next message to it
+    /// starts a new one, and what it sent with the old one still decrypts.
+    pub async fn archive_session(&self, name: &str, device: u32) -> Result<()> {
+        let device = DeviceId::try_from(device).map_err(|_| SendError::BadRecipient)?;
+        let address = ProtocolAddress::new(name.to_owned(), device);
+        let mut protocol = self.protocol.clone();
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = store.protocol_lock();
+            futures::executor::block_on(async {
+                if let Some(mut session) = protocol.load_session(&address).await? {
+                    session.archive_current_state()?;
+                    protocol.store_session(&address, &session).await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+        .expect("closing a session does not panic")
     }
 
     /// A group call's message to the group's members in `destination`,
@@ -1604,11 +1675,7 @@ impl Outgoing {
         identity_key: &[u8],
         state: proto::verified::State,
     ) -> Result<()> {
-        let mut padding = vec![0; rand::rng().random_range(1..=512)];
-        rand::rng().fill(padding.as_mut_slice());
-        let null_message = proto::NullMessage {
-            padding: Some(padding),
-        };
+        let null_message = null_message();
         let content = proto::Content {
             content: Some(proto::content::Content::NullMessage(null_message.clone())),
             ..Default::default()
@@ -1725,6 +1792,7 @@ impl Outgoing {
         payload: Payload<'_>,
         urgent: bool,
     ) -> Result<bool> {
+        let mut plain = None;
         // Typing doesn't matter if it fails; data messages go again from
         // the send log when asked to.
         let (plaintext, sync, online, group_id, mut token, hint) = match payload {
@@ -1747,6 +1815,15 @@ impl Outgoing {
             Payload::Online(plaintext) => {
                 (plaintext, false, true, None, None, ContentHint::Implicit)
             }
+            Payload::Plain {
+                content,
+                group_id,
+                token,
+            } => {
+                plain = Some(content);
+                let sync = destination == ServiceId::from(self.aci);
+                (&[][..], sync, false, group_id, token, ContentHint::Default)
+            }
         };
         // Never to our own devices, like Signal-Desktop's getSendOptions.
         let mut sealed = if sync || destination == ServiceId::from(self.aci) {
@@ -1763,7 +1840,16 @@ impl Outgoing {
                 return Err(SendError::Unregistered);
             }
 
-            let encrypted = self.encrypt(&name, &devices, plaintext).await?;
+            let encrypted = match plain {
+                Some(content) => devices
+                    .iter()
+                    .filter_map(|&(device, registration_id)| {
+                        let message = CiphertextMessage::PlaintextContent(content.clone());
+                        Some((DeviceId::try_from(device).ok()?, registration_id, message))
+                    })
+                    .collect(),
+                None => self.encrypt(&name, &devices, plaintext).await?,
+            };
             let messages: Vec<_> = encrypted
                 .iter()
                 .map(|(device_id, registration_id, contents)| SingleOutboundUnsealedMessage {

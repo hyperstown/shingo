@@ -1215,6 +1215,10 @@ impl<'a> Importer<'a> {
                         verified: Type::try_from(simple.r#type) == Ok(Type::IdentityVerified),
                         elsewhere: false,
                     },
+                    Ok(Type::BadDecrypt) => GroupUpdate::DeliveryIssue {
+                        member: author.to_owned(),
+                    },
+                    Ok(Type::ChatSessionRefresh) => GroupUpdate::SessionRefreshed,
                     _ => {
                         self.counts.skipped += 1;
                         return Ok(());

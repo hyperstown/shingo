@@ -23,8 +23,16 @@ use crate::store::{IdentityKind, Store};
 
 type Result<T> = std::result::Result<T, SignalProtocolError>;
 
+/// Our storage failing, as libsignal passes it through.
 fn store_error(error: impl std::fmt::Display) -> SignalProtocolError {
-    SignalProtocolError::InvalidState("store", error.to_string())
+    SignalProtocolError::InvalidState(STORE, error.to_string())
+}
+
+const STORE: &str = "store";
+
+/// Whether an error came out of `store_error`.
+pub(crate) fn is_store_error(error: &SignalProtocolError) -> bool {
+    matches!(error, SignalProtocolError::InvalidState(STORE, _))
 }
 
 fn now_millis() -> i64 {

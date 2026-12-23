@@ -450,6 +450,7 @@ void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 		.status = ParseMessageStatus(map[u"status"_q].toString()),
 		.sendAgain = map[u"send_again"_q].toBool(),
 		.service = map[u"service"_q].toBool(),
+		.alert = map[u"alert"_q].toBool(),
 		.edited = map[u"edited"_q].toBool(),
 		.editedAt = uint64(map[u"edited_at"_q].toInteger()),
 		.deleted = map[u"deleted"_q].toBool(),

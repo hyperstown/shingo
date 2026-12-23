@@ -1254,6 +1254,7 @@ mod tests {
             body: body.into(),
             status: MessageStatus::Read,
             service: false,
+            alert: false,
             edited: false,
             edited_at: None,
             deleted: false,

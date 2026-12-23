@@ -229,6 +229,7 @@ pub(crate) async fn receive(
                 }
                 shared.wanted.groups.notify_one();
                 shared.wanted.profiles.notify_one();
+                shared.wanted.decryption_errors.notify_one();
             }
             Incoming::Closed(cause) => {
                 log::info!(
