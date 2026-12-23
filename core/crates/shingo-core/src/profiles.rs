@@ -86,7 +86,7 @@ pub fn decrypt_name_parts(
 }
 
 /// Encrypts a profile field: a random nonce, then AES-256-GCM ciphertext.
-fn encrypt_field(plaintext: &[u8], profile_key: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn encrypt_field(plaintext: &[u8], profile_key: &[u8]) -> Option<Vec<u8>> {
     let nonce: [u8; NONCE_LEN] = rand::random();
     let mut encryption = Aes256GcmEncryption::new(profile_key, &nonce, &[]).ok()?;
     let mut ciphertext = plaintext.to_vec();

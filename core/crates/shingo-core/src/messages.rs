@@ -564,13 +564,13 @@ pub struct AttachmentDownload {
     pub file_name: Option<String>,
 }
 
-fn fallback_title(id: &str, kind: ConversationKind, e164: Option<String>) -> String {
+fn fallback_title(id: &str, kind: ConversationKind) -> String {
     match kind {
         ConversationKind::Group => "Unnamed group".to_owned(),
-        ConversationKind::Direct => e164.unwrap_or_else(|| {
+        ConversationKind::Direct => {
             let short: String = id.chars().take(8).collect();
             format!("Unknown ({short})")
-        }),
+        }
     }
 }
 
@@ -580,7 +580,8 @@ macro_rules! title_sql {
     () => {
         "COALESCE(
             NULLIF(TRIM(COALESCE(c.nickname_given, '') || ' ' || COALESCE(c.nickname_family, '')), ''),
-            NULLIF(c.title, ''), NULLIF(c.contact_name, ''), c.profile_name)"
+            NULLIF(c.title, ''), NULLIF(c.contact_name, ''), NULLIF(c.profile_name, ''),
+            c.e164, c.username)"
     };
 }
 const TITLE: &str = title_sql!();
@@ -632,20 +633,18 @@ macro_rules! may_show_avatar_sql {
 fn display_name(connection: &rusqlite::Connection, id: &str) -> String {
     connection
         .query_row(
-            &format!("SELECT {TITLE}, c.e164, c.kind FROM conversations c WHERE c.id = ?1"),
+            &format!("SELECT {TITLE}, c.kind FROM conversations c WHERE c.id = ?1"),
             [id],
             |row| {
                 let title: Option<String> = row.get(0)?;
-                let kind = ConversationKind::from_column(row.get(2)?);
-                Ok(title
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| fallback_title(id, kind, row.get(1).ok().flatten())))
+                let kind = ConversationKind::from_column(row.get(1)?);
+                Ok(title.unwrap_or_else(|| fallback_title(id, kind)))
             },
         )
         .optional()
         .ok()
         .flatten()
-        .unwrap_or_else(|| fallback_title(id, ConversationKind::Direct, None))
+        .unwrap_or_else(|| fallback_title(id, ConversationKind::Direct))
 }
 
 /// The text of a service message, with current names.
@@ -817,6 +816,15 @@ impl Store {
         Ok(())
     }
 
+    /// Someone's username, as the phone keeps it.
+    pub fn set_username(&self, id: &str, username: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET username = NULLIF(?2, '') WHERE id = ?1",
+            params![id, username],
+        )?;
+        Ok(())
+    }
+
     pub fn set_conversation_title(&self, id: &str, title: &str) -> Result<()> {
         self.connection().execute(
             "UPDATE conversations SET title = ?2 WHERE id = ?1",
@@ -825,11 +833,11 @@ impl Store {
         Ok(())
     }
 
-    /// Archived on the phone. The storage service is read only for us, so
-    /// this only follows the phone.
-    /// Whether we share our profile with someone, blocked or hid them,
-    /// as the phone keeps it.
-    pub fn set_contact_state(
+    /// Whether we share our profile with someone, or a group, and blocked
+    /// or hid them, as the phone keeps it. Each only when it changed since
+    /// the phone last said: the storage service is read only for us, so
+    /// what we do here isn't in there until the phone has heard of it.
+    pub fn apply_phone_contact_state(
         &self,
         id: &str,
         profile_sharing: bool,
@@ -837,7 +845,11 @@ impl Store {
         hidden: bool,
     ) -> Result<()> {
         self.connection().execute(
-            "UPDATE conversations SET profile_sharing = ?2, blocked = ?3, hidden = ?4
+            "UPDATE conversations
+             SET profile_sharing = IIF(phone_profile_sharing IS ?2, profile_sharing, ?2),
+                blocked = IIF(phone_blocked IS ?3, blocked, ?3),
+                hidden = IIF(phone_hidden IS ?4, hidden, ?4),
+                phone_profile_sharing = ?2, phone_blocked = ?3, phone_hidden = ?4
              WHERE id = ?1",
             params![id, profile_sharing, blocked, hidden],
         )?;
@@ -1055,8 +1067,9 @@ impl Store {
         Ok(())
     }
 
-    /// Pins a chat after the pinned ones, or unpins it. False when as many
-    /// chats as Signal allows are pinned already.
+    /// Pins a chat after the pinned ones, which brings it back from the
+    /// archive, or unpins it. False when as many chats as Signal allows are
+    /// pinned already.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
         let connection = self.connection();
         if !pinned {
@@ -1076,7 +1089,7 @@ impl Store {
             return Ok(false);
         }
         connection.execute(
-            "UPDATE conversations SET pinned = ?2 WHERE id = ?1 AND pinned IS NULL",
+            "UPDATE conversations SET pinned = ?2, archived = 0 WHERE id = ?1 AND pinned IS NULL",
             params![id, last.unwrap_or_default() + 1],
         )?;
         Ok(true)
@@ -1089,7 +1102,7 @@ impl Store {
         transaction.execute("UPDATE conversations SET pinned = NULL", [])?;
         for (index, id) in ids.iter().enumerate() {
             transaction.execute(
-                "UPDATE conversations SET pinned = ?2 WHERE id = ?1",
+                "UPDATE conversations SET pinned = ?2, archived = 0 WHERE id = ?1",
                 params![id, index as u32 + 1],
             )?;
         }
@@ -1173,6 +1186,16 @@ impl Store {
         Ok(())
     }
 
+    /// Like `apply_phone_archived`, for muting.
+    pub fn apply_phone_muted_until(&self, id: &str, until: u64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET muted_until = ?2, phone_muted_until = ?2
+             WHERE id = ?1 AND phone_muted_until IS NOT ?2",
+            params![id, until.min(i64::MAX as u64) as i64],
+        )?;
+        Ok(())
+    }
+
     /// Our nickname for someone and a note about them, set here. The
     /// storage service is read only for us, so they stay on this device.
     pub fn set_nickname(&self, id: &str, given: &str, family: &str, note: &str) -> Result<()> {
@@ -1228,8 +1251,19 @@ impl Store {
         Ok(())
     }
 
-    /// Returns whether the key is new, in which case the profile needs
-    /// fetching again.
+    /// The same, but when the phone knows another name than we do, their
+    /// profile is to be fetched again.
+    pub fn apply_phone_profile_name(&self, id: &str, name: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations
+             SET profile_fetched_at = IIF(profile_name != ?2, 0, profile_fetched_at),
+                profile_name = COALESCE(profile_name, ?2)
+             WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
     /// Someone's profile key, if they shared it with us.
     pub fn profile_key(&self, id: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
@@ -1244,6 +1278,8 @@ impl Store {
             .filter(|key| key.len() == 32))
     }
 
+    /// Returns whether the key is new, in which case the profile needs
+    /// fetching again.
     pub fn set_conversation_profile_key(&self, id: &str, profile_key: &[u8]) -> Result<bool> {
         let changed = self.connection().execute(
             "UPDATE conversations SET profile_key = ?2
@@ -1254,11 +1290,10 @@ impl Store {
     }
 
     /// People we talk to, directly or in a group, whose profile we haven't
-    /// fetched with the current profile key or not since `stale_before`.
-    /// Other contacts are left alone to stay clear of the server's rate
-    /// limits.
-    /// Whose profiles to fetch: their id, profile key and the last key
-    /// their profile decrypted with.
+    /// fetched with the current profile key or not since `stale_before`:
+    /// their id, profile key and the last key their profile decrypted
+    /// with. Other contacts are left alone to stay clear of the server's
+    /// rate limits.
     pub fn profiles_to_fetch(
         &self,
         stale_before: u64,
@@ -2890,17 +2925,14 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
     let id: String = row.get(0)?;
     let kind = ConversationKind::from_column(row.get(1)?);
     let title: Option<String> = row.get(2)?;
-    let e164: Option<String> = row.get(3)?;
-    let title = title
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| fallback_title(&id, kind, e164.clone()));
+    let title = title.unwrap_or_else(|| fallback_title(&id, kind));
     let message_kind: Option<i64> = row.get(9)?;
     let verified = VerifiedState::from_column(row.get::<_, Option<i64>>(19)?.unwrap_or_default());
     Ok(ConversationRow {
         conversation: Conversation {
             title,
             kind,
-            phone: e164,
+            phone: row.get(3)?,
             avatar: None,
             last_activity: row.get::<_, i64>(4)? as u64,
             unread: row.get(6)?,
@@ -4134,10 +4166,10 @@ mod tests {
             store.ensure_conversation(id, ConversationKind::Direct).unwrap();
         }
         store.ensure_conversation("group", ConversationKind::Group).unwrap();
-        store.set_contact_state("friend", true, false, false).unwrap();
+        store.apply_phone_contact_state("friend", true, false, false).unwrap();
         store.set_contact_name("named", Some("From the phone")).unwrap();
-        store.set_contact_state("blocked", true, true, false).unwrap();
-        store.set_contact_state("group", true, false, false).unwrap();
+        store.apply_phone_contact_state("blocked", true, true, false).unwrap();
+        store.apply_phone_contact_state("group", true, false, false).unwrap();
         let contact = |id: &str| store.conversation(id).unwrap().unwrap().contact;
         assert!(contact("friend"));
         assert!(contact("named"));

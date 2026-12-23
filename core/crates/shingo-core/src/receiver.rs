@@ -1066,6 +1066,13 @@ impl Receiver {
                             self.wanted.contacts.notify_one();
                         }
                     }
+                    Some(sync_message::Content::Keys(keys)) => {
+                        // Taken over by the storage worker, which reads
+                        // what they open.
+                        self.store
+                            .put_item(crate::account::NEW_KEYS_ITEM, &keys.encode_to_vec())?;
+                        self.wanted.storage.notify_one();
+                    }
                     // The phone renamed us; the name is fetched, like
                     // Signal-Desktop's onDeviceNameChangeSync.
                     Some(sync_message::Content::DeviceNameChange(_)) => {
@@ -3596,7 +3603,7 @@ mod tests {
         assert!(accepted(&alice_id) && receiver.store.is_trusted(&alice_id).unwrap());
 
         // A group Alice brings us into while she's a stranger.
-        receiver.store.set_contact_state(&alice_id, false, false, false).unwrap();
+        receiver.store.apply_phone_contact_state(&alice_id, false, false, false).unwrap();
         let in_group = proto::Content {
             content: Some(proto::content::Content::DataMessage(proto::DataMessage {
                 body: Some("welcome".into()),
@@ -3614,8 +3621,24 @@ mod tests {
         let group_id = groups::conversation_id(&groups::secret_params(&[3; 32]).unwrap());
         assert!(!accepted(&group_id));
         // Once she's a contact, what she brought us into is accepted too.
-        receiver.store.set_contact_state(&alice_id, true, false, false).unwrap();
+        receiver.store.apply_phone_contact_state(&alice_id, true, false, false).unwrap();
         assert!(accepted(&group_id));
+    }
+
+    #[test]
+    fn new_keys_wait_for_the_storage_worker() {
+        let (receiver, _, _) = setup();
+        let keys = sync_message::Keys {
+            account_entropy_pool: Some("pool".into()),
+            ..Default::default()
+        };
+        let content = sync(proto::SyncMessage {
+            content: Some(sync_message::Content::Keys(keys.clone())),
+            ..Default::default()
+        });
+        assert!(from_phone(&receiver, content, 1).is_empty());
+        let kept: Vec<u8> = receiver.store.item(account::NEW_KEYS_ITEM).unwrap().unwrap();
+        assert_eq!(sync_message::Keys::decode(kept.as_slice()).unwrap(), keys);
     }
 
     #[test]

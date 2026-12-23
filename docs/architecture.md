@@ -177,6 +177,25 @@ closes the socket once its data is closed, and the new one goes on.
   `Timeline.dom.tsx`). Opening a chat only takes back its being marked
   unread.
 
+## What the phone keeps
+
+`storage.rs` reads contacts, groups, call links and the account's settings
+from the storage service (Signal-Desktop's `storage.preload.ts` and
+`storageRecordOps.preload.ts`), once we have caught up and when the phone
+says there's something new (`Shared::sync_storage`):
+
+- A record that changes gets a new id, so of a new manifest only the ones
+  whose ids we haven't read are fetched (`Progress`). `RECORDS_VERSION`
+  grows with what we take from records, which has all of them read again.
+- If the manifest or a record doesn't decrypt, nothing is taken over and
+  the phone is asked for the account's keys, once a day
+  (`request_keys`); they come as a `Keys` sync (`take_new_keys`). Other
+  failures are tried again after a pause.
+- We never write there, so what's muted, archived, pinned or named here
+  isn't in it, and a block only once the phone heard of it. The
+  `apply_phone_*` functions in `messages.rs` therefore take over only
+  what the phone changed since it last said, which `phone_*` columns keep.
+
 ## Groups
 
 Group state comes from the storage service host via `groups::fetch`,

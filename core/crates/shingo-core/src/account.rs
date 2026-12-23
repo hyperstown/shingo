@@ -101,6 +101,10 @@ pub struct Account {
     pub read_receipts: bool,
 }
 
+/// Keys the phone sent, an encoded `Keys` sync, until `Shared` takes them
+/// over.
+pub const NEW_KEYS_ITEM: &str = "new_account_keys";
+
 const READ_RECEIPTS_ITEM: &str = "read_receipts";
 
 /// Whether we send read receipts: the phone's setting, which comes with
@@ -142,6 +146,15 @@ impl Account {
 
     pub fn save(&self, store: &Store) -> Result<(), StoreError> {
         store.put_item(ACCOUNT_ITEM, self)
+    }
+
+    /// The account's keys as the phone sent them; those it left out are
+    /// gone. Mirrors Signal-Desktop's `onKeysSync`.
+    pub fn set_keys(&mut self, keys: proto::sync_message::Keys) {
+        self.account_entropy_pool = keys.account_entropy_pool.filter(|pool| !pool.is_empty());
+        self.master_key = keys.master.filter(|key| !key.is_empty());
+        self.media_root_backup_key =
+            keys.media_root_backup_key.filter(|key| !key.is_empty());
     }
 
     /// The HTTP username: our ACI, plus the device ID for linked devices.

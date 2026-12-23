@@ -1267,6 +1267,17 @@ impl Shared {
         self.account.lock().expect("not poisoned").clone()
     }
 
+    /// Changes our account, here and in the database.
+    fn update_account(&self, change: impl FnOnce(&mut Account)) -> store::Result<()> {
+        match self.account.lock().expect("not poisoned").as_mut() {
+            Some(account) => {
+                change(account);
+                account.save(&self.store)
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Our account even before the session starts, or without one.
     fn linked_account(&self) -> Option<Account> {
         self.account()
@@ -1801,38 +1812,107 @@ impl Shared {
         Ok(())
     }
 
-    /// Reads contacts and groups from the storage service, whenever woken.
-    async fn sync_storage(self: Arc<Self>, account: Account) {
+    /// Reads contacts, groups and settings from the storage service,
+    /// whenever woken, and again after a pause when that failed.
+    async fn sync_storage(self: Arc<Self>) {
+        const PAUSES: [u64; 4] = [60, 5 * 60, 30 * 60, 2 * 60 * 60];
+        let mut failures = 0;
         loop {
-            self.wanted.storage.notified().await;
-            let Some(chat) = self.chat.read().await.clone() else {
+            let woken = self.wanted.storage.notified();
+            if failures == 0 {
+                woken.await;
+            } else {
+                let pause = PAUSES[failures.min(PAUSES.len()) - 1];
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(pause), woken).await;
+            }
+            if let Err(error) = self.take_new_keys() {
+                log::error!("database error: {error}");
+            }
+            let (Some(chat), Some(account)) = (self.chat.read().await.clone(), self.account())
+            else {
+                // Connecting wakes us.
+                failures = 0;
                 continue;
             };
+            if account.account_entropy_pool.is_none() {
+                self.request_keys();
+            }
             match storage::sync(&chat, &self.store, &account).await {
                 Ok(synced) => {
-                    if synced.call_links > 0 {
-                        self.push_call_links();
-                    }
-                    if synced.contacts + synced.groups == 0 && synced.read_receipts.is_none() {
-                        continue;
-                    }
-                    log::info!(
-                        "storage service: {} contacts, {} groups, read receipts {:?}",
-                        synced.contacts,
-                        synced.groups,
-                        synced.read_receipts,
-                    );
-                    self.push_result(self.store.conversations(), |conversations| {
-                        Event::Conversations { conversations }
-                    });
-                    if synced.read_receipts.is_some() {
-                        self.queue.push(self.self_profile_event(&account));
-                        self.queue.push(self.preferred_reactions_event());
-                    }
-                    self.wanted.accepted();
+                    failures = 0;
+                    self.storage_synced(&synced, &account);
                 }
-                Err(error) => log::warn!("storage service sync failed: {error}"),
+                Err(error) => {
+                    log::warn!("storage service sync failed: {error}");
+                    if error.needs_keys() {
+                        // Those wake us when they come.
+                        failures = 0;
+                        self.request_keys();
+                    } else {
+                        failures += 1;
+                    }
+                }
             }
+        }
+    }
+
+    fn storage_synced(&self, synced: &storage::Synced, account: &Account) {
+        if synced.call_links > 0 {
+            self.push_call_links();
+        }
+        if synced.contacts + synced.groups == 0 && !synced.account {
+            return;
+        }
+        log::info!(
+            "storage service: {} contacts, {} groups{}",
+            synced.contacts,
+            synced.groups,
+            if synced.account { ", our settings" } else { "" },
+        );
+        self.push_result(self.store.conversations(), |conversations| {
+            Event::Conversations { conversations }
+        });
+        if synced.account {
+            self.queue.push(self.self_profile_event(account));
+            self.queue.push(self.preferred_reactions_event());
+        }
+        self.wanted.accepted();
+    }
+
+    /// Takes over the keys the phone sent. When the storage service's
+    /// changed, all of it is read again. Mirrors Signal-Desktop's
+    /// `onKeysSync` and `syncAfterNewKey`.
+    fn take_new_keys(&self) -> store::Result<()> {
+        use prost::Message as _;
+        let Some(keys) = self.store.item::<Vec<u8>>(account::NEW_KEYS_ITEM)? else {
+            return Ok(());
+        };
+        if let Ok(keys) = proto::sync_message::Keys::decode(keys.as_slice()) {
+            let storage_key = || self.account().and_then(|us| storage::storage_key(&us).ok());
+            let previous = storage_key();
+            self.update_account(|account| account.set_keys(keys))?;
+            if storage_key() != previous {
+                log::info!("the account's storage service has a new key");
+                storage::start_over(&self.store)?;
+            }
+        }
+        self.store.remove_item(account::NEW_KEYS_ITEM)
+    }
+
+    /// Asks the phone for the account's keys, at most once a day like
+    /// Signal-Desktop's `ensureAEP`.
+    fn request_keys(&self) {
+        const REQUESTED_ITEM: &str = "keys_requested_at";
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let now = now_millis();
+        let requested: Option<u64> = self.store.item(REQUESTED_ITEM).ok().flatten();
+        if requested.is_some_and(|at| at <= now && now - at < DAY) {
+            return;
+        }
+        log::info!("asking the phone for the account's keys");
+        self.tell_devices(device_sync::request(proto::sync_message::request::Type::Keys));
+        if let Err(error) = self.store.put_item(REQUESTED_ITEM, &now) {
+            log::error!("database error: {error}");
         }
     }
 
@@ -4521,8 +4601,6 @@ impl Shared {
         }
     }
 
-    /// Keeps our keys on the server stocked and fresh, checking when we
-    /// come online and every two days.
     /// Our device's name as the phone has it, whenever woken: on each
     /// connection and when the phone renames us, like Signal-Desktop's
     /// maybeQueueDeviceInfoFetch.
@@ -4532,17 +4610,17 @@ impl Shared {
             let Some(chat) = self.chat.read().await.clone() else {
                 continue;
             };
-            let Some(mut account) = self.account() else {
+            let Some(account) = self.account() else {
                 continue;
             };
             match account::fetch_device_name(&chat, &account).await {
                 Ok(Some(name)) if name != account.device_name => {
-                    account.device_name = name.clone();
-                    if let Err(error) = account.save(&self.store) {
+                    let renamed =
+                        self.update_account(|account| account.device_name.clone_from(&name));
+                    if let Err(error) = renamed {
                         log::error!("database error: {error}");
                         continue;
                     }
-                    *self.account.lock().expect("not poisoned") = Some(account);
                     self.queue.push(Event::DeviceName { name });
                 }
                 Ok(_) => {}
@@ -4551,6 +4629,8 @@ impl Shared {
         }
     }
 
+    /// Keeps our keys on the server stocked and fresh, checking when we
+    /// come online and every two days.
     async fn refresh_keys(self: Arc<Self>, account: Account) {
         loop {
             let wait = keys::until_next_check(&self.store, now_millis());
@@ -4926,7 +5006,7 @@ impl Shared {
             let workers = [
                 tokio::spawn(shared.clone().refresh_profiles(account.clone())),
                 tokio::spawn(shared.clone().refresh_groups(account.clone())),
-                tokio::spawn(shared.clone().sync_storage(account.clone())),
+                tokio::spawn(shared.clone().sync_storage()),
                 tokio::spawn(shared.clone().download_attachments()),
                 tokio::spawn(shared.clone().expire_messages()),
                 tokio::spawn(shared.clone().sync_contacts()),

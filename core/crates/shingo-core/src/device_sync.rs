@@ -388,6 +388,38 @@ mod tests {
         assert_eq!(us.server.tries(&alice), 0);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_keys_come_from_the_phone() {
+        let us = Us::new();
+        us.connect().await;
+        let asked = || {
+            let request = request(sync_message::request::Type::Keys);
+            us.phone_heard().into_iter().filter(|heard| *heard == request).count()
+        };
+        us.shared.request_keys();
+        until(|| asked() == 1).await;
+        us.shared.request_keys();
+        a_moment().await;
+        assert_eq!(asked(), 1);
+
+        let pool = libsignal_account_keys::AccountEntropyPool::generate(&mut rand::rng());
+        let keys = sync_message::Keys {
+            account_entropy_pool: Some(pool.to_string()),
+            ..Default::default()
+        };
+        let encoded = prost::Message::encode_to_vec(&keys);
+        us.shared.store.put_item(crate::account::NEW_KEYS_ITEM, &encoded).unwrap();
+        us.shared.take_new_keys().unwrap();
+        for account in [us.shared.account(), crate::Account::load(&us.shared.store).unwrap()] {
+            let account = account.unwrap();
+            assert_eq!(account.account_entropy_pool, keys.account_entropy_pool);
+            assert_eq!(account.master_key, None);
+            crate::storage::storage_key(&account).unwrap();
+        }
+        let left: Option<Vec<u8>> = us.shared.store.item(crate::account::NEW_KEYS_ITEM).unwrap();
+        assert!(left.is_none());
+    }
+
     #[test]
     fn chats_are_named_by_person_or_group() {
         let response = |id: &str| match message_request_response(id, Type::Delete) {

@@ -526,6 +526,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE decryption_errors ADD COLUMN place INTEGER NOT NULL DEFAULT 0;",
     // 49: whether a chat has a photo we get only once it's accepted.
     "ALTER TABLE conversations ADD COLUMN avatar_waits INTEGER NOT NULL DEFAULT 0;",
+    // 50: what the phone last said about muting, blocking and accepting,
+    // so that it saying the same again doesn't undo what we did here; and
+    // people's usernames.
+    "ALTER TABLE conversations ADD COLUMN phone_muted_until INTEGER;
+    ALTER TABLE conversations ADD COLUMN phone_profile_sharing INTEGER;
+    ALTER TABLE conversations ADD COLUMN phone_blocked INTEGER;
+    ALTER TABLE conversations ADD COLUMN phone_hidden INTEGER;
+    ALTER TABLE conversations ADD COLUMN username TEXT;",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -946,28 +954,16 @@ impl Store {
 
     /// Forgets everything, used when linking replaces a previous account.
     pub fn clear(&self) -> Result<()> {
-        self.connection().execute_batch(
-            "DELETE FROM items;
-             DELETE FROM signed_prekeys;
-             DELETE FROM kyber_prekeys;
-             DELETE FROM prekeys;
-             DELETE FROM sessions;
-             DELETE FROM identities;
-             DELETE FROM sender_keys;
-             DELETE FROM sender_key_info;
-             DELETE FROM sender_key_devices;
-             DELETE FROM group_send_endorsements;
-             DELETE FROM send_log;
-             DELETE FROM kyber_base_keys;
-             DELETE FROM attachments;
-             DELETE FROM receipts;
-             DELETE FROM reactions;
-             DELETE FROM link_previews;
-             DELETE FROM messages;
-             DELETE FROM group_members;
-             DELETE FROM groups;
-             DELETE FROM conversations;",
-        )?;
+        {
+            let mut connection = self.connection();
+            let transaction = connection.savepoint()?;
+            // In any order: rows that others refer to go as well.
+            transaction.pragma_update(None, "defer_foreign_keys", true)?;
+            for table in tables(&transaction)? {
+                transaction.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            transaction.commit()?;
+        }
         for dir in [AVATARS_DIR, ATTACHMENTS_DIR] {
             if let Err(error) = std::fs::remove_dir_all(self.dir.join(dir))
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -977,6 +973,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// The tables with our data.
+fn tables(connection: &Connection) -> Result<Vec<String>> {
+    let mut statement = connection.prepare(
+        "SELECT name FROM pragma_table_list
+         WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )?;
+    let names = statement.query_map([], |row| row.get(0))?;
+    Ok(names.collect::<std::result::Result<_, _>>()?)
 }
 
 #[cfg(test)]
@@ -1046,7 +1052,36 @@ mod tests {
         store.put_item("answer", &42u32).unwrap();
         store.put_item("answer", &43u32).unwrap();
         assert_eq!(store.item::<u32>("answer").unwrap(), Some(43));
+    }
+
+    #[test]
+    fn clearing_leaves_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        store.put_item("answer", &42u32).unwrap();
+        store
+            .connection()
+            .execute_batch(
+                "INSERT INTO conversations (id, kind) VALUES ('group', 1), ('them', 0);
+                 INSERT INTO messages (id, conversation_id, author, author_device, sent_at,
+                    received_at, outgoing, status, read)
+                 VALUES (1, 'group', 'them', 1, 5, 5, 0, 0, 0);
+                 INSERT INTO reactions (message_id, reactor, emoji, sent_at)
+                 VALUES (1, 'them', 'x', 6);
+                 INSERT INTO groups (id, master_key, revision) VALUES ('group', x'00', 0);
+                 INSERT INTO group_members (group_id, member, admin) VALUES ('group', 'them', 0);",
+            )
+            .unwrap();
         store.clear().unwrap();
-        assert_eq!(store.item::<u32>("answer").unwrap(), None);
+        let connection = store.connection();
+        let tables = tables(&connection).unwrap();
+        assert!(["items", "messages", "calls", "call_links", "unprocessed"]
+            .iter()
+            .all(|name| tables.iter().any(|table| table == name)));
+        for table in tables {
+            let rows: u32 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
     }
 }

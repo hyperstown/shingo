@@ -34,7 +34,6 @@ Still to check against Signal-Desktop's code:
 - Pre-key refills and key rotation.
 - When profiles are refreshed, and people without a profile key.
 - Groups: change logs, credentials.
-- When the storage service is read.
 - Linking: capabilities, device name, contacts sync, being unlinked.
 - Calls, link previews, stickers, the history import.
 - Disappearing messages and deletes.

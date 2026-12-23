@@ -595,6 +595,7 @@ impl<'a> Importer<'a> {
         if let Some(e164) = contact.e164 {
             store.set_conversation_e164(&id, &format!("+{e164}"))?;
         }
+        store.set_username(&id, contact.username.as_deref().unwrap_or_default())?;
         if let Some(profile_key) = contact.profile_key.as_deref().filter(|key| key.len() == 32) {
             store.set_conversation_profile_key(&id, profile_key)?;
         }
@@ -612,7 +613,7 @@ impl<'a> Importer<'a> {
         }
         let hidden = Visibility::try_from(contact.visibility).unwrap_or(Visibility::Visible)
             != Visibility::Visible;
-        store.set_contact_state(&id, contact.profile_sharing, contact.blocked, hidden)?;
+        store.apply_phone_contact_state(&id, contact.profile_sharing, contact.blocked, hidden)?;
         if let Some(key) = contact
             .identity_key
             .as_deref()
@@ -642,7 +643,7 @@ impl<'a> Importer<'a> {
         let snapshot = group.snapshot.unwrap_or_default();
         let store = self.store;
         store.ensure_group(&id, &group.master_key, snapshot.version)?;
-        store.set_contact_state(&id, group.whitelisted, group.blocked, false)?;
+        store.apply_phone_contact_state(&id, group.whitelisted, group.blocked, false)?;
         let text = |blob: &Option<backups::group::GroupAttributeBlob>| match blob
             .as_ref()
             .and_then(|blob| blob.content.as_ref())
@@ -711,7 +712,8 @@ impl<'a> Importer<'a> {
         let store = self.store;
         store.apply_phone_archived(&id, chat.archived)?;
         store.apply_phone_marked_unread(&id, chat.marked_unread)?;
-        store.set_muted_until(&id, chat.mute_until_ms.unwrap_or_default().min(MUTED_FOREVER))?;
+        let muted_until = chat.mute_until_ms.unwrap_or_default().min(MUTED_FOREVER);
+        store.apply_phone_muted_until(&id, muted_until)?;
         if direct {
             let seconds = chat.expiration_timer_ms.unwrap_or_default() / 1000;
             store.sync_timer(&id, seconds as u32, chat.expire_timer_version.max(1))?;

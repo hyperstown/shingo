@@ -168,7 +168,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
             store.set_conversation_e164(id, "+15550000123")?;
         } else {
             store.set_conversation_title(id, title)?;
-            store.set_contact_state(id, true, false, false)?;
+            store.share_profile(id)?;
         }
         for &(outgoing, ago, body, status) in messages {
             store.insert_message(&NewMessage {
@@ -1088,7 +1088,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
     let carol = "00000000-0000-4000-8000-0000000000e5";
     store.ensure_conversation(carol, ConversationKind::Direct)?;
     store.set_profile_name_if_unknown(carol, "Carol Danvers")?;
-    store.set_contact_state(carol, true, false, false)?;
+    store.share_profile(carol)?;
 
     let master_key = [1u8; 32];
     let secret = groups::secret_params(&master_key).expect("valid master key");
