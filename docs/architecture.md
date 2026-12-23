@@ -103,6 +103,16 @@ closes the socket once its data is closed, and the new one goes on.
   (`version_sent_at`, its `getMessageSentTimestamp`). Each version is
   read and receipted on its own: `messages.edit_unread` for theirs, and
   the receipts of ours start over with an edit.
+- What changes a message can come before it. An edit, delete, reaction,
+  vote or view-once open then waits in `early_changes`
+  (`early_changes.rs`) for up to 45 days, what our other devices read or
+  deleted for two, and receipts for what our phone sent in
+  `early_receipts`, and they apply when the message or that version of it
+  is stored, before it shows (`Receiver::new_message_events`, Desktop's
+  `modifyTargetMessage`). Pins don't wait there either.
+- What another device read, with everything before it in the chat, counts
+  down from when it was read (`Store::read_elsewhere`, Desktop's
+  `ReadSyncs`), and moves back a countdown we started later.
 - Reactions someone else makes are unread until their chat is read
   (`reactions.unread`, Desktop's `ReactionReadStatus`). One to a message
   of ours notifies like a message (`Event::Reacted`), and reading the
@@ -136,7 +146,9 @@ message's revision and we or its sender aren't in it, or only admins
 send and the sender isn't one (`Receiver::group_refuses`, Desktop's
 `handleDataMessage`). From a newer revision it's taken and the group
 fetched, as the receiver can't fetch before going on; a group change it
-carries shows as a notice either way.
+carries shows as a notice either way. Reactions and votes need only a
+member (`Receiver::outside_group`). Replies to stories are dropped in
+groups, where Desktop shows them with the story we don't have.
 
 ## Kinds of messages
 

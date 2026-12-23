@@ -21,6 +21,7 @@ use prost::Message as _;
 use crate::account::Account;
 use crate::decryption_errors::{DecryptionError, RETRY_LIMIT};
 use crate::disappearing::Timer;
+use crate::early_changes::{self, EarlyChange};
 use crate::link_previews::{self, NewLinkPreview};
 use crate::safety::VerifiedState;
 use crate::text;
@@ -28,10 +29,10 @@ use crate::polls::NewPoll;
 use crate::pins;
 use crate::shared_contacts::SharedContact;
 use crate::view_once;
-use crate::{long_text, send_log, unsupported};
+use crate::{long_text, send_log, unprocessed, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
-    NewQuote, Receipted, StoredMessage,
+    NewQuote, StoredMessage,
 };
 use crate::proto::{self, envelope, receipt_message, sync_message};
 use crate::{Event, Wanted, groups};
@@ -59,6 +60,10 @@ pub enum ReceiveError {
     Protocol(#[from] libsignal_protocol::SignalProtocolError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The message a change is for isn't here, or not yet: who sent it,
+    /// and when.
+    #[error("the message it's for isn't here")]
+    NoMessage(String, u64),
 }
 
 impl ReceiveError {
@@ -863,17 +868,104 @@ impl Receiver {
         Ok(())
     }
 
+    /// Handles what an envelope carried. A change to a message that isn't
+    /// here waits for it.
     fn handle_content(
         &self,
         envelope: &proto::Envelope,
         sender: &Sender,
         content: proto::Content,
     ) -> Result<Vec<Event>> {
+        match self.dispatch(envelope, sender, &content) {
+            Err(ReceiveError::NoMessage(author, sent_at)) => {
+                self.wait_for_message(envelope, sender, &author, sent_at, content)?;
+                Ok(Vec::new())
+            }
+            result => result,
+        }
+    }
+
+    /// Keeps a change to the message `author` sent at `sent_at` for when
+    /// that comes, as long as Signal-Desktop would.
+    fn wait_for_message(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        author: &str,
+        sent_at: u64,
+        mut change: proto::Content,
+    ) -> Result<()> {
+        use proto::content::Content;
+        use sync_message::Content::{Sent, ViewOnceOpen};
+
+        log::info!("a change to a message that isn't here waits for it");
+        let max_age = match &mut change.content {
+            Some(Content::SyncMessage(sync))
+                if !matches!(sync.content, Some(Sent(_) | ViewOnceOpen(_))) =>
+            {
+                early_changes::SYNC_MAX_AGE
+            }
+            // Taken already; they may have a newer one by then.
+            Some(Content::DataMessage(message)) => {
+                message.profile_key = None;
+                unprocessed::MAX_AGE
+            }
+            _ => unprocessed::MAX_AGE,
+        };
+        let envelope = proto::Envelope {
+            content: None,
+            ..envelope.clone()
+        };
+        self.store.keep_early_change(
+            author,
+            sent_at,
+            &EarlyChange {
+                sender: sender.service_id.clone(),
+                device: sender.device.into(),
+                envelope: envelope.encode_to_vec(),
+                content: change.encode_to_vec(),
+            },
+            now_millis() + max_age,
+        )?;
+        Ok(())
+    }
+
+    /// What waited for a message, or a version of one, that's here now;
+    /// none when nothing did.
+    fn apply_early_changes(&self, author: &str, sent_at: u64) -> Result<Option<Vec<Event>>> {
+        let changes = self.store.take_early_changes(author, sent_at)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let mut events = Vec::new();
+        for change in changes {
+            let sender = Sender {
+                service_id: change.sender,
+                device: DeviceId::try_from(change.device)
+                    .map_err(|_| ReceiveError::Malformed("device"))?,
+                e164: None,
+            };
+            let envelope = proto::Envelope::decode(change.envelope.as_slice())?;
+            let content = proto::Content::decode(change.content.as_slice())?;
+            match self.handle_content(&envelope, &sender, content) {
+                Ok(more) => events.extend(more),
+                Err(error) => log::warn!("a change that came early failed: {error}"),
+            }
+        }
+        Ok(Some(events))
+    }
+
+    fn dispatch(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        content: &proto::Content,
+    ) -> Result<Vec<Event>> {
         use proto::content::Content;
 
-        match content.content {
+        match &content.content {
             Some(Content::DataMessage(message)) => {
-                self.handle_data_message(envelope, sender, &message)
+                self.handle_data_message(envelope, sender, message)
             }
             Some(Content::EditMessage(edit)) => {
                 let Some(message) = edit.data_message.as_ref() else {
@@ -897,8 +989,8 @@ impl Receiver {
                 )
             }
             Some(Content::SyncMessage(sync)) if sender.service_id == self.aci.service_id_string() => {
-                let mut events = self.handle_read_sync(&sync.read)?;
-                events.extend(self.handle_viewed_sync(&sync.viewed)?);
+                let mut events = self.handle_read_sync(envelope, sender, &sync.read)?;
+                events.extend(self.handle_viewed_sync(envelope, sender, &sync.viewed)?);
                 match &sync.content {
                     Some(sync_message::Content::ViewOnceOpen(open)) => {
                         events.extend(self.handle_view_once_open(open)?);
@@ -907,7 +999,7 @@ impl Receiver {
                         events.extend(self.handle_sent_transcript(envelope, sender, sent)?);
                     }
                     Some(sync_message::Content::DeleteForMe(delete)) => {
-                        events.extend(self.handle_delete_for_me(delete)?);
+                        events.extend(self.handle_delete_for_me(envelope, sender, delete)?);
                     }
                     Some(sync_message::Content::Verified(verified)) => {
                         events.extend(self.handle_verified_sync(verified)?);
@@ -983,7 +1075,7 @@ impl Receiver {
                 Ok(Vec::new())
             }
             Some(Content::CallMessage(message)) => {
-                self.handle_call_message(envelope, sender, &message)
+                self.handle_call_message(envelope, sender, message)
             }
             Some(Content::ReceiptMessage(receipt)) => {
                 let status = match receipt.r#type() {
@@ -999,7 +1091,7 @@ impl Receiver {
                     envelope.server_timestamp(),
                 )
             }
-            Some(Content::TypingMessage(typing)) => self.handle_typing(sender, &typing),
+            Some(Content::TypingMessage(typing)) => self.handle_typing(sender, typing),
             _ => Ok(Vec::new()),
         }
     }
@@ -1014,9 +1106,8 @@ impl Receiver {
     ) -> Result<Vec<Event>> {
         let mut events = Vec::new();
         for &sent_at in sent_at {
-            match self.store.record_receipt(recipient, sent_at, status, at)? {
-                Receipted::Status(message) => events.push(Event::MessageUpdated { message }),
-                Receipted::NoMessage | Receipted::Nothing => {}
+            if let Some(message) = self.store.record_receipt(recipient, sent_at, status, at)? {
+                events.push(Event::MessageUpdated { message });
             }
         }
         Ok(events)
@@ -1283,6 +1374,18 @@ impl Receiver {
         })
     }
 
+    /// Whether `sender` isn't in a group we know at `revision`: they can't
+    /// react or vote there, like Signal-Desktop's
+    /// `isValidSenderAciForConversation`.
+    fn outside_group(&self, conversation_id: &str, sender: &str, revision: u32) -> Result<bool> {
+        Ok(self
+            .store
+            .group_senders(conversation_id, sender)?
+            .is_some_and(|group| {
+                group.revision >= i64::from(revision) && !group.sender_member
+            }))
+    }
+
     fn handle_data_message(
         &self,
         envelope: &proto::Envelope,
@@ -1331,15 +1434,25 @@ impl Receiver {
         {
             return Ok(changed);
         }
+        if about_a_story(message) {
+            return Ok(Vec::new());
+        }
+        if (message.reaction.is_some() || message.poll_vote.is_some())
+            && let Some(context) = &message.group_v2
+            && self.outside_group(&conversation_id, &sender.service_id, context.revision())?
+        {
+            log::warn!("dropping a reaction or vote from outside the group");
+            return Ok(Vec::new());
+        }
+        let timestamp = message.timestamp.unwrap_or(envelope.client_timestamp());
         if let Some(reaction) = &message.reaction {
             return self.apply_reaction(
                 &conversation_id,
                 &sender.service_id,
                 reaction,
-                message.timestamp.unwrap_or(envelope.client_timestamp()),
+                timestamp,
             );
         }
-        let timestamp = message.timestamp.unwrap_or(envelope.client_timestamp());
         if let Some(vote) = &message.poll_vote {
             return self.apply_poll_vote(&conversation_id, &sender.service_id, vote, timestamp, false);
         }
@@ -1351,7 +1464,7 @@ impl Receiver {
                 timestamp,
             );
         }
-        let sent_at = message.timestamp.unwrap_or(envelope.client_timestamp());
+        let sent_at = timestamp;
         let mut events = Vec::new();
         let direct = group.is_none();
         if let Some(change) = group.and_then(|group| group.change) {
@@ -1421,7 +1534,7 @@ impl Receiver {
         }
         self.queue_downloads(&content.attachments);
         self.queue_preview_download(content.preview.as_ref());
-        events.extend(self.message_events(&conversation_id, stored)?);
+        events.extend(self.new_message_events(&conversation_id, stored)?);
         Ok(events)
     }
 
@@ -1471,15 +1584,18 @@ impl Receiver {
         {
             return Ok(changed);
         }
+        if about_a_story(message) {
+            return Ok(Vec::new());
+        }
+        let timestamp = sent.timestamp.or(message.timestamp).unwrap_or_default();
         if let Some(reaction) = &message.reaction {
             return self.apply_reaction(
                 &conversation_id,
                 &sender.service_id,
                 reaction,
-                sent.timestamp.or(message.timestamp).unwrap_or_default(),
+                timestamp,
             );
         }
-        let timestamp = sent.timestamp.or(message.timestamp).unwrap_or_default();
         if let Some(vote) = &message.poll_vote {
             return self.apply_poll_vote(&conversation_id, &sender.service_id, vote, timestamp, true);
         }
@@ -1496,7 +1612,7 @@ impl Receiver {
         {
             self.store.set_conversation_e164(&conversation_id, e164)?;
         }
-        let sent_at = sent.timestamp.or(message.timestamp).unwrap_or_default();
+        let sent_at = timestamp;
         let mut events = Vec::new();
         let direct = group.is_none();
         if let Some(change) = group.and_then(|group| group.change) {
@@ -1549,7 +1665,7 @@ impl Receiver {
         }
         self.queue_downloads(&content.attachments);
         self.queue_preview_download(content.preview.as_ref());
-        events.extend(self.message_events(&conversation_id, stored)?);
+        events.extend(self.new_message_events(&conversation_id, stored)?);
         Ok(events)
     }
 
@@ -1675,10 +1791,7 @@ impl Receiver {
         target: u64,
         server_timestamp: u64,
     ) -> Result<Vec<Event>> {
-        let Some(message) = self.store.find_message(author, target)? else {
-            log::info!("dropping a delete for a message we don't have");
-            return Ok(Vec::new());
-        };
+        let message = self.changed_message(author, target)?;
         if message.conversation_id != conversation_id || message.service || message.deleted {
             log::warn!("dropping a delete that doesn't match its message");
             return Ok(Vec::new());
@@ -1709,9 +1822,14 @@ impl Receiver {
             let Some(author) = parse_service_id(author, None) else {
                 return Err(ReceiveError::Malformed("target author"));
             };
-            let Some(found) = self.store.find_message(&author.service_id_string(), sent_at)? else {
-                log::info!("dropping a change to a message we don't have");
-                return Ok(None);
+            let found = match self.changed_message(&author.service_id_string(), sent_at) {
+                // Pins don't wait, like in Signal-Desktop's
+                // PinnedMessages.
+                Err(ReceiveError::NoMessage(..)) if message.admin_delete.is_none() => {
+                    log::info!("dropping a pin of a message we don't have");
+                    return Ok(None);
+                }
+                found => found?,
             };
             if found.conversation_id != conversation_id || found.service || found.deleted {
                 log::warn!("dropping a change that doesn't match its message");
@@ -1816,6 +1934,13 @@ impl Receiver {
         Ok(None)
     }
 
+    /// The message `author` sent at `sent_at`, for a change to it.
+    fn changed_message(&self, author: &str, sent_at: u64) -> Result<StoredMessage> {
+        self.store
+            .find_message(author, sent_at)?
+            .ok_or_else(|| ReceiveError::NoMessage(author.to_owned(), sent_at))
+    }
+
     fn pins_event(&self, conversation_id: &str) -> Result<Vec<Event>> {
         Ok(vec![Event::PinnedMessages {
             conversation_id: conversation_id.to_owned(),
@@ -1838,19 +1963,17 @@ impl Receiver {
         ) else {
             return Err(ReceiveError::Malformed("reaction target"));
         };
-        let Some(message) = self
-            .store
-            .find_message(&author.service_id_string(), reaction.target_sent_timestamp())?
-        else {
-            log::info!("dropping a reaction to a message we don't have");
+        let Some(emoji) = reaction.emoji.as_deref().filter(|emoji| text::is_emoji(emoji)) else {
+            log::warn!("dropping a reaction that isn't an emoji");
             return Ok(Vec::new());
         };
+        let message =
+            self.changed_message(&author.service_id_string(), reaction.target_sent_timestamp())?;
         if message.conversation_id != conversation_id || message.service || message.deleted {
             log::warn!("dropping a reaction that doesn't match its message");
             return Ok(Vec::new());
         }
-        let emoji = reaction.emoji.as_deref().filter(|emoji| !emoji.is_empty());
-        let emoji = if reaction.remove() { None } else { emoji };
+        let emoji = (!reaction.remove()).then_some(emoji);
         if !self.store.set_reaction(message.id, reactor, emoji, sent_at)? {
             return Ok(Vec::new());
         }
@@ -1880,10 +2003,7 @@ impl Receiver {
         edit: &proto::DataMessage,
         server_timestamp: u64,
     ) -> Result<Vec<Event>> {
-        let Some(message) = self.store.find_message(author, target)? else {
-            log::info!("dropping an edit for a message we don't have");
-            return Ok(Vec::new());
-        };
+        let message = self.changed_message(author, target)?;
         if message.conversation_id != conversation_id || message.service || message.deleted {
             log::warn!("dropping an edit that doesn't match its message");
             return Ok(Vec::new());
@@ -1918,15 +2038,22 @@ impl Receiver {
         let preview = link_preview(edit);
         self.store.replace_link_preview(message.id, preview.as_ref())?;
         self.queue_preview_download(preview.as_ref());
-        self.updated_message_events(conversation_id, message.id)
+        // What changes this version may have come before it.
+        let changes = self.apply_early_changes(author, edit.timestamp())?;
+        let mut events = self.updated_message_events(conversation_id, message.id)?;
+        events.extend(changes.unwrap_or_default());
+        Ok(events)
     }
 
     /// Messages and chats we deleted on another device. Mirrors
     /// Signal-Desktop's `ts/util/deleteForMe.preload.ts`.
     fn handle_delete_for_me(
         &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
         delete: &proto::sync_message::DeleteForMe,
     ) -> Result<Vec<Event>> {
+        use sync_message::delete_for_me::MessageDeletes;
         let mut events = Vec::new();
         for deletes in &delete.message_deletes {
             for message in &deletes.messages {
@@ -1934,6 +2061,18 @@ impl Receiver {
                     continue;
                 };
                 let Some(stored) = self.store.find_message(&author, sent_at)? else {
+                    let alone = proto::sync_message::DeleteForMe {
+                        message_deletes: vec![MessageDeletes {
+                            conversation: deletes.conversation.clone(),
+                            messages: vec![message.clone()],
+                        }],
+                        ..Default::default()
+                    };
+                    let change = sync(proto::SyncMessage {
+                        content: Some(sync_message::Content::DeleteForMe(alone)),
+                        ..Default::default()
+                    });
+                    self.wait_for_message(envelope, sender, &author, sent_at, change)?;
                     continue;
                 };
                 if let Some(conversation_id) = self.store.delete_message(stored.id)? {
@@ -2058,7 +2197,15 @@ impl Receiver {
         }
     }
 
-    fn handle_read_sync(&self, read: &[proto::sync_message::Read]) -> Result<Vec<Event>> {
+    /// Messages our other devices read, when they told us; Signal-Desktop's
+    /// `onReadSync` (ts/messageModifiers/ReadSyncs.preload.ts).
+    fn handle_read_sync(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        read: &[proto::sync_message::Read],
+    ) -> Result<Vec<Event>> {
+        let read_at = envelope.client_timestamp().min(now_millis());
         let mut conversations = Vec::new();
         for read in read {
             let Some(author) = parse_service_id(
@@ -2067,12 +2214,18 @@ impl Receiver {
             ) else {
                 continue;
             };
-            if let Some(conversation_id) = self
-                .store
-                .mark_read_until(&author.service_id_string(), read.timestamp())?
-                && !conversations.contains(&conversation_id)
-            {
-                conversations.push(conversation_id);
+            let author = author.service_id_string();
+            let Some(message) = self.store.find_message(&author, read.timestamp())? else {
+                let change = sync(proto::SyncMessage {
+                    read: vec![read.clone()],
+                    ..Default::default()
+                });
+                self.wait_for_message(envelope, sender, &author, read.timestamp(), change)?;
+                continue;
+            };
+            self.store.read_elsewhere(&message, read_at)?;
+            if !conversations.contains(&message.conversation_id) {
+                conversations.push(message.conversation_id);
             }
         }
         if !conversations.is_empty() {
@@ -2089,7 +2242,13 @@ impl Receiver {
 
     /// Voice messages our other devices played; Signal-Desktop's
     /// `onViewSync` (ts/messageModifiers/ViewSyncs.preload.ts).
-    fn handle_viewed_sync(&self, viewed: &[proto::sync_message::Viewed]) -> Result<Vec<Event>> {
+    fn handle_viewed_sync(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        viewed: &[proto::sync_message::Viewed],
+    ) -> Result<Vec<Event>> {
+        let viewed_at = envelope.client_timestamp().min(now_millis());
         let mut events = Vec::new();
         for viewed in viewed {
             let Some(author) = parse_service_id(
@@ -2098,12 +2257,20 @@ impl Receiver {
             ) else {
                 continue;
             };
-            if let Some(id) = self
-                .store
-                .mark_viewed_by(&author.service_id_string(), viewed.timestamp())?
-                && let Some(message) = self.store.message(id)?
-            {
-                events.push(Event::MessageUpdated { message });
+            let author = author.service_id_string();
+            let Some(message) = self.store.find_message(&author, viewed.timestamp())? else {
+                let change = sync(proto::SyncMessage {
+                    viewed: vec![viewed.clone()],
+                    ..Default::default()
+                });
+                self.wait_for_message(envelope, sender, &author, viewed.timestamp(), change)?;
+                continue;
+            };
+            if self.store.mark_viewed(message.id)?.is_some() {
+                // It was read by then, too.
+                self.store.read_alone(message.id, viewed_at)?;
+                self.wanted.expiry.notify_one();
+                events.extend(self.updated_message_events(&message.conversation_id, message.id)?);
             }
         }
         Ok(events)
@@ -2121,18 +2288,12 @@ impl Receiver {
         ) else {
             return Ok(Vec::new());
         };
-        let Some(id) = self
-            .store
-            .open_view_once_by(&author.service_id_string(), open.timestamp())?
-        else {
+        let author = author.service_id_string();
+        let message = self.changed_message(&author, open.timestamp())?;
+        if self.store.open_view_once_by(&author, open.timestamp())?.is_none() {
             return Ok(Vec::new());
-        };
-        Ok(self
-            .store
-            .message(id)?
-            .map(|message| Event::MessageUpdated { message })
-            .into_iter()
-            .collect())
+        }
+        self.updated_message_events(&message.conversation_id, message.id)
     }
 
     /// Keeps a shared contact's card and fetches its photo.
@@ -2168,9 +2329,24 @@ impl Receiver {
         Ok(())
     }
 
+    /// The poll `author` sent at `sent_at`, for a change to it; none when
+    /// that's another kind of message, or in another chat.
+    fn changed_poll(
+        &self,
+        conversation_id: &str,
+        author: &str,
+        sent_at: u64,
+    ) -> Result<Option<i64>> {
+        let poll = self.store.find_poll(conversation_id, author, sent_at)?;
+        if poll.is_none() {
+            self.changed_message(author, sent_at)?;
+            log::warn!("dropping a change to a poll for what isn't one");
+        }
+        Ok(poll)
+    }
+
     /// Someone's vote, or ours from another device, on a poll in the chat
-    /// it came in. Mirrors Signal-Desktop's `onPollVote`: a group's
-    /// votes come only from its members.
+    /// it came in. Mirrors Signal-Desktop's `onPollVote`.
     fn apply_poll_vote(
         &self,
         conversation_id: &str,
@@ -2182,23 +2358,12 @@ impl Receiver {
         let Some(author) = parse_service_id(vote.target_author_aci_binary.as_deref(), None) else {
             return Ok(Vec::new());
         };
-        if group_conversation(conversation_id)
-            && voter != self.aci.service_id_string()
-            && !self
-                .store
-                .group(conversation_id)?
-                .is_some_and(|group| group.members.iter().any(|member| member == voter))
-        {
-            log::warn!("dropping a poll vote from outside the group");
-            return Ok(Vec::new());
-        }
-        let Some(message_id) = self.store.find_poll(
+        let Some(message_id) = self.changed_poll(
             conversation_id,
             &author.service_id_string(),
             vote.target_sent_timestamp(),
         )?
         else {
-            log::info!("no poll for a vote");
             return Ok(Vec::new());
         };
         let changed = self.store.apply_vote(
@@ -2232,10 +2397,8 @@ impl Receiver {
         timestamp: u64,
     ) -> Result<Vec<Event>> {
         let Some(message_id) =
-            self.store
-                .find_poll(conversation_id, &sender.service_id, target_sent_at)?
+            self.changed_poll(conversation_id, &sender.service_id, target_sent_at)?
         else {
-            log::info!("no poll of theirs to end");
             return Ok(Vec::new());
         };
         let Some(question) = self.store.end_poll(message_id)? else {
@@ -2287,6 +2450,25 @@ impl Receiver {
         Ok(())
     }
 
+    /// A new message, with what changed it before it came, like
+    /// Signal-Desktop's `modifyTargetMessage`: it shows as it is by now,
+    /// or not at all if it's gone.
+    fn new_message_events(
+        &self,
+        conversation_id: &str,
+        stored: Option<crate::messages::Message>,
+    ) -> Result<Vec<Event>> {
+        let Some(message) = &stored else {
+            return Ok(Vec::new());
+        };
+        let Some(changes) = self.apply_early_changes(&message.author, message.sent_at)? else {
+            return self.message_events(conversation_id, stored);
+        };
+        let mut events = self.message_events(conversation_id, self.store.message(message.id)?)?;
+        events.extend(changes);
+        Ok(events)
+    }
+
     fn message_events(
         &self,
         conversation_id: &str,
@@ -2318,6 +2500,22 @@ impl Receiver {
             })
             .map(|conversation| Event::ConversationUpdated { conversation })
             .collect()
+    }
+}
+
+/// Whether a message goes with a story, which we don't have: reactions to
+/// them, and replies in groups, which only show with the story.
+/// Signal-Desktop drops those to stories it doesn't know; a reply to one
+/// person is a message like any other.
+fn about_a_story(message: &proto::DataMessage) -> bool {
+    message.story_context.is_some()
+        && (message.reaction.is_some() || message.group_v2.is_some())
+}
+
+fn sync(message: proto::SyncMessage) -> proto::Content {
+    proto::Content {
+        content: Some(proto::content::Content::SyncMessage(message)),
+        ..Default::default()
     }
 }
 
@@ -2834,6 +3032,51 @@ mod tests {
         assert_eq!(receiver.store.profiles_to_fetch(0).unwrap().len(), 1, "authors get names");
     }
 
+    /// Something our phone tells us, made at `timestamp`.
+    fn from_phone(receiver: &Receiver, content: proto::Content, timestamp: u64) -> Vec<Event> {
+        let envelope = proto::Envelope {
+            client_timestamp: Some(timestamp),
+            server_timestamp: Some(timestamp + 1),
+            ..Default::default()
+        };
+        let phone = Sender {
+            service_id: receiver.aci.service_id_string(),
+            device: DeviceId::try_from(1u32).unwrap(),
+            e164: None,
+        };
+        receiver.handle_content(&envelope, &phone, content).unwrap()
+    }
+
+    /// Our phone read the message `author` sent at `sent_at`.
+    fn read_sync(author: &str, sent_at: u64) -> proto::Content {
+        sync(proto::SyncMessage {
+            read: vec![sync_message::Read {
+                sender_aci: Some(author.to_owned()),
+                timestamp: Some(sent_at),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
+    /// Our phone sent something to `chat`.
+    fn sent_sync(chat: &str, content: proto::Content, timestamp: u64) -> proto::Content {
+        let mut sent = sync_message::Sent {
+            destination_service_id: Some(chat.to_owned()),
+            timestamp: Some(timestamp),
+            ..Default::default()
+        };
+        match content.content {
+            Some(proto::content::Content::DataMessage(message)) => sent.message = Some(message),
+            Some(proto::content::Content::EditMessage(edit)) => sent.edit_message = Some(edit),
+            _ => panic!("not something sent"),
+        }
+        sync(proto::SyncMessage {
+            content: Some(sync_message::Content::Sent(sent)),
+            ..Default::default()
+        })
+    }
+
     fn deliver(
         receiver: &Receiver,
         our_address: &ProtocolAddress,
@@ -2912,6 +3155,317 @@ mod tests {
         assert_eq!(message().reactions.len(), 1);
         deliver(&receiver, &our_address, &mut alice, &delete(now + 10, now + 40), now + 40);
         assert!(message().deleted);
+    }
+
+    /// What changes a message can come before it, as when that one is late
+    /// or was asked for again.
+    #[test]
+    fn changes_wait_for_their_message() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = now_millis();
+        let alice_id = alice.aci.service_id_string();
+        let aci = alice.aci;
+        let message = |sent_at| {
+            let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+            messages.into_iter().find(|message| message.sent_at == sent_at).unwrap()
+        };
+        let mut hers = |content: &proto::Content, timestamp| {
+            deliver(&receiver, &our_address, &mut alice, content, timestamp)
+        };
+
+        // The second edit, a reaction to it, and only then the first.
+        assert!(hers(&edit(now + 1, "three", now + 2), now + 2).is_empty());
+        assert!(hers(&react(aci, now + 2, "👍", now + 3), now + 3).is_empty());
+        assert!(hers(&edit(now, "two", now + 1), now + 1).is_empty());
+        let events = hers(&text("one", now), now);
+        assert_eq!(added_bodies(&events), ["three"], "it shows as it is by now");
+        let changed = message(now);
+        assert_eq!((changed.edited, changed.reactions.len()), (true, 1));
+        assert_eq!(receiver.store.edit_history(changed.id).unwrap().len(), 3);
+
+        // Deleted before it came: nothing it said shows.
+        assert!(hers(&delete(now + 10, now + 11), now + 11).is_empty());
+        let events = hers(&text("oops", now + 10), now + 10);
+        assert_eq!(added_bodies(&events), [""]);
+        assert!(message(now + 10).deleted);
+
+        // They apply once.
+        assert!(hers(&text("one", now), now).is_empty());
+        assert!(receiver.store.take_early_changes(&alice_id, now).unwrap().is_empty());
+        // Those for what never comes go after a while.
+        hers(&react(aci, now + 50, "👍", now + 51), now + 51);
+        receiver.store.prune_early_changes(now + unprocessed::MAX_AGE + 60_000).unwrap();
+        hers(&text("late", now + 50), now + 50);
+        assert!(message(now + 50).reactions.is_empty());
+    }
+
+    /// Our phone read, opened or deleted something before it came here.
+    #[test]
+    fn what_our_phone_did_waits_for_the_message() {
+        use proto::sync_message::delete_for_me::MessageDeletes;
+        let (receiver, our_address, mut alice) = setup();
+        let now = now_millis() - 100_000;
+        let alice_id = alice.aci.service_id_string();
+        receiver.store.set_local_aci(our_address.name());
+        let messages = || receiver.store.messages(&alice_id, None, 10).unwrap();
+        let unread = || receiver.store.conversation(&alice_id).unwrap().unwrap().unread;
+        let timed = |body: &str, sent_at| {
+            data(sent_at, |message| {
+                message.body = Some(body.into());
+                message.expire_timer = Some(3600);
+            })
+        };
+
+        from_phone(&receiver, read_sync(&alice_id, now), now + 1000);
+        deliver(&receiver, &our_address, &mut alice, &timed("read", now), now);
+        assert_eq!(unread(), 0);
+        assert_eq!(messages()[0].expires_at, Some(now + 1000 + 3_600_000));
+
+        // It isn't the only one waiting: each is for its own message.
+        let named = |sent_at| proto::AddressableMessage {
+            author: Some(proto::addressable_message::Author::AuthorServiceId(
+                alice_id.clone(),
+            )),
+            sent_timestamp: Some(sent_at),
+        };
+        let delete = sync(proto::SyncMessage {
+            content: Some(sync_message::Content::DeleteForMe(sync_message::DeleteForMe {
+                message_deletes: vec![MessageDeletes {
+                    conversation: Some(proto::ConversationIdentifier {
+                        identifier: Some(
+                            proto::conversation_identifier::Identifier::ThreadServiceId(
+                                alice_id.clone(),
+                            ),
+                        ),
+                    }),
+                    messages: vec![named(now + 10), named(now + 20)],
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+        from_phone(&receiver, delete, now + 2000);
+        for sent_at in [now + 10, now + 20] {
+            let events =
+                deliver(&receiver, &our_address, &mut alice, &text("gone", sent_at), sent_at);
+            assert!(added_bodies(&events).is_empty());
+        }
+        assert_eq!(messages().len(), 1);
+
+        let open = sync(proto::SyncMessage {
+            content: Some(sync_message::Content::ViewOnceOpen(sync_message::ViewOnceOpen {
+                sender_aci: Some(alice_id.clone()),
+                timestamp: Some(now + 30),
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+        from_phone(&receiver, open, now + 3000);
+        let photo = data(now + 30, |message| {
+            message.is_view_once = Some(true);
+            message.attachments = vec![proto::AttachmentPointer {
+                content_type: Some("image/jpeg".into()),
+                size: Some(10),
+                key: Some(vec![1; 64]),
+                digest: Some(vec![2; 32]),
+                attachment_identifier: Some(
+                    proto::attachment_pointer::AttachmentIdentifier::CdnKey("photo".into()),
+                ),
+                cdn_number: Some(3),
+                ..Default::default()
+            }];
+        });
+        deliver(&receiver, &our_address, &mut alice, &photo, now + 30);
+        let photo = messages().into_iter().find(|message| message.view_once).unwrap();
+        assert!(photo.viewed && photo.attachments.is_empty());
+
+        // What they read of a message that never comes is forgotten.
+        from_phone(&receiver, read_sync(&alice_id, now + 40), now + 4000);
+        receiver
+            .store
+            .prune_early_changes(now_millis() + early_changes::SYNC_MAX_AGE + 60_000)
+            .unwrap();
+        let before = unread();
+        deliver(&receiver, &our_address, &mut alice, &text("late", now + 40), now + 40);
+        assert_eq!(unread(), before + 1);
+    }
+
+    /// Who got what our phone sent can tell us before the phone does.
+    #[test]
+    fn receipts_wait_for_what_our_phone_sent() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = now_millis() - 100_000;
+        let alice_id = alice.aci.service_id_string();
+        receiver.store.set_local_aci(our_address.name());
+        let receipt = |kind: receipt_message::Type, sent_at: u64| proto::Content {
+            content: Some(proto::content::Content::ReceiptMessage(proto::ReceiptMessage {
+                r#type: Some(kind.into()),
+                timestamp: vec![sent_at],
+            })),
+            ..Default::default()
+        };
+        let mut hers = |kind, sent_at, at| {
+            deliver(&receiver, &our_address, &mut alice, &receipt(kind, sent_at), at);
+        };
+        let ours = || receiver.store.messages(&alice_id, None, 10).unwrap().remove(0);
+        hers(receipt_message::Type::Delivery, now, now + 100);
+        hers(receipt_message::Type::Read, now, now + 200);
+        let sent = from_phone(&receiver, sent_sync(&alice_id, text("hi", now), now), now);
+        assert!(sent.iter().any(|event| matches!(
+            event,
+            Event::MessageAdded { message } if message.status == MessageStatus::Read
+        )));
+        let receipts = receiver.store.receipts(ours().id).unwrap();
+        assert_eq!(receipts.len(), 1);
+        let times = (receipts[0].delivered_at, receipts[0].read_at);
+        assert_eq!(times, (Some(now + 101), Some(now + 201)));
+
+        // The same for what it says after an edit.
+        hers(receipt_message::Type::Delivery, now + 10, now + 300);
+        let edited = sent_sync(&alice_id, edit(now, "hello", now + 10), now + 10);
+        from_phone(&receiver, edited, now + 10);
+        assert_eq!((ours().body.as_str(), ours().status), ("hello", MessageStatus::Delivered));
+    }
+
+    /// Messages read on our phone count down from then, not from when we
+    /// hear of it.
+    #[test]
+    fn reads_on_our_phone_count_from_when_they_were_made() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = now_millis() - 100_000;
+        let hour = 3_600_000;
+        let alice_id = alice.aci.service_id_string();
+        receiver.store.set_local_aci(our_address.name());
+        for offset in 0..4 {
+            let timed = data(now + offset, |message| {
+                message.body = Some("hi".into());
+                message.expire_timer = Some(3600);
+            });
+            deliver(&receiver, &our_address, &mut alice, &timed, now + offset);
+        }
+        let ends = || {
+            let mut messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+            messages.sort_by_key(|message| message.sent_at);
+            messages.iter().map(|message| message.expires_at).collect::<Vec<_>>()
+        };
+        let unread = || receiver.store.conversation(&alice_id).unwrap().unwrap().unread;
+
+        // With it, everything before.
+        from_phone(&receiver, read_sync(&alice_id, now + 1), now + 5000);
+        assert_eq!(ends(), [Some(now + 5000 + hour), Some(now + 5000 + hour), None, None]);
+        assert_eq!(unread(), 2);
+        // Already read, only that one can have been read before.
+        from_phone(&receiver, read_sync(&alice_id, now + 1), now + 4000);
+        assert_eq!(ends()[..2], [Some(now + 5000 + hour), Some(now + 4000 + hour)]);
+        from_phone(&receiver, read_sync(&alice_id, now + 1), now + 9000);
+        assert_eq!(ends()[1], Some(now + 4000 + hour));
+        // What we read here later was read there first.
+        receiver.store.mark_read(&alice_id).unwrap();
+        assert!(ends()[2..].iter().all(|end| end.unwrap() > now + 90_000 + hour));
+        from_phone(&receiver, read_sync(&alice_id, now + 2), now + 6000);
+        assert_eq!(ends()[2], Some(now + 6000 + hour));
+        assert!(ends()[3].unwrap() > now + 90_000 + hour);
+        // A clock ahead of ours doesn't make them stay longer.
+        let timed = data(now + 20, |message| {
+            message.body = Some("hi".into());
+            message.expire_timer = Some(3600);
+        });
+        deliver(&receiver, &our_address, &mut alice, &timed, now + 20);
+        from_phone(&receiver, read_sync(&alice_id, now + 20), now_millis() + 500_000);
+        assert!(ends()[4].unwrap() <= now_millis() + hour);
+    }
+
+    /// Read syncs for what we sent are about the reactions to it.
+    #[test]
+    fn our_phone_reads_reactions_to_ours() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = now_millis() - 100_000;
+        let alice_id = alice.aci.service_id_string();
+        let us = our_address.name().to_owned();
+        receiver.store.set_local_aci(&us);
+        deliver(&receiver, &our_address, &mut alice, &text("hi", now), now);
+        from_phone(&receiver, sent_sync(&alice_id, text("hey", now + 10), now + 10), now + 10);
+        let reaction = react(receiver.aci, now + 10, "👍", now + 20);
+        deliver(&receiver, &our_address, &mut alice, &reaction, now + 20);
+        let chat = || receiver.store.conversation(&alice_id).unwrap().unwrap();
+        assert_eq!((chat().unread, chat().unread_reactions), (1, 1));
+        from_phone(&receiver, read_sync(&us, now + 10), now + 30);
+        assert_eq!((chat().unread, chat().unread_reactions), (1, 0));
+    }
+
+    /// Reactions are emoji, from people in the group; and what goes with a
+    /// story isn't for the chat.
+    #[test]
+    fn reactions_and_replies_that_dont_belong_are_dropped() {
+        let (receiver, our_address, mut alice) = setup();
+        let now = 1_700_000_000_000;
+        let us = receiver.aci;
+        receiver.store.set_local_aci(our_address.name());
+        let master_key = vec![8u8; 32];
+        let group = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
+        receiver.store.ensure_group(&group, &master_key, 1).unwrap();
+        let alice_aci = alice.aci;
+        let state = |revision, members: &[Aci]| groups::GroupState {
+            revision,
+            members: members
+                .iter()
+                .map(|aci| groups::Member { aci: *aci, admin: false, profile_key: [0; 32] })
+                .collect(),
+            ..Default::default()
+        };
+        receiver.store.apply_group_state(&group, &state(1, &[us, alice_aci])).unwrap();
+        let context = |revision| {
+            Some(proto::GroupContextV2 {
+                master_key: Some(master_key.clone()),
+                revision: Some(revision),
+                group_change: None,
+            })
+        };
+        let in_group = |mut content: proto::Content, revision| {
+            if let Some(proto::content::Content::DataMessage(message)) = &mut content.content {
+                message.group_v2 = context(revision);
+            }
+            content
+        };
+        let mut hers = |content: proto::Content, timestamp| {
+            deliver(&receiver, &our_address, &mut alice, &content, timestamp)
+        };
+        hers(in_group(text("hi", now), 1), now);
+        let reactions = || {
+            let messages = receiver.store.messages(&group, None, 10).unwrap();
+            let message = messages.iter().find(|message| message.sent_at == now).unwrap();
+            message.reactions.iter().map(|reaction| reaction.emoji.clone()).collect::<Vec<_>>()
+        };
+        hers(in_group(react(alice_aci, now, "not an emoji", now + 1), 1), now + 1);
+        assert!(reactions().is_empty());
+        hers(in_group(react(alice_aci, now, "👍", now + 2), 1), now + 2);
+        assert_eq!(reactions(), ["👍"]);
+        // She left at revision 2, but may be back at 3.
+        receiver.store.apply_group_state(&group, &state(2, &[us])).unwrap();
+        hers(in_group(react(alice_aci, now, "🎉", now + 3), 2), now + 3);
+        assert_eq!(reactions(), ["👍"]);
+        hers(in_group(react(alice_aci, now, "🎉", now + 4), 3), now + 4);
+        assert_eq!(reactions(), ["🎉"]);
+
+        // A reply to a story in the group, and a reaction to one of ours.
+        receiver.store.apply_group_state(&group, &state(3, &[us, alice_aci])).unwrap();
+        let story = Some(proto::data_message::StoryContext {
+            author_aci: Some(us.service_id_string()),
+            sent_timestamp: Some(500),
+            ..Default::default()
+        });
+        let about_story = |mut content: proto::Content| {
+            if let Some(proto::content::Content::DataMessage(message)) = &mut content.content {
+                message.story_context = story.clone();
+            }
+            content
+        };
+        assert!(hers(about_story(in_group(text("nice", now + 5), 3)), now + 5).is_empty());
+        assert!(hers(about_story(react(us, 500, "👍", now + 6)), now + 6).is_empty());
+        let us = us.service_id_string();
+        assert!(receiver.store.take_early_changes(&us, 500).unwrap().is_empty());
+        // One to a story shared with her alone is a message in her chat.
+        assert_eq!(added_bodies(&hers(about_story(text("ha", now + 7)), now + 7)), ["ha"]);
     }
 
     #[test]
@@ -3516,19 +4070,21 @@ mod tests {
             })),
             ..Default::default()
         };
-        let create = data(proto::DataMessage {
-            timestamp: Some(now),
-            poll_create: Some(proto::data_message::PollCreate {
-                question: Some("Lunch?".into()),
-                allow_multiple: Some(false),
-                options: vec!["Pizza".into(), "Sushi".into()],
-            }),
-            required_protocol_version: Some(
-                proto::data_message::ProtocolVersion::Polls as u32,
-            ),
-            ..Default::default()
-        });
-        deliver(&receiver, &our_address, &mut alice, &create, now);
+        let create = |at| {
+            data(proto::DataMessage {
+                timestamp: Some(at),
+                poll_create: Some(proto::data_message::PollCreate {
+                    question: Some("Lunch?".into()),
+                    allow_multiple: Some(false),
+                    options: vec!["Pizza".into(), "Sushi".into()],
+                }),
+                required_protocol_version: Some(
+                    proto::data_message::ProtocolVersion::Polls as u32,
+                ),
+                ..Default::default()
+            })
+        };
+        deliver(&receiver, &our_address, &mut alice, &create(now), now);
         let poll = || {
             let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
             let message = messages.iter().find(|message| message.poll.is_some()).unwrap();
@@ -3607,6 +4163,14 @@ mod tests {
         let late = vote(alice_aci, now, vec![0], 9, now + 8);
         deliver(&receiver, &our_address, &mut alice, &late, now + 8);
         assert_eq!(poll().1.votes[0].options, [1]);
+
+        // The vote for a poll that wasn't there waited for it.
+        let events = deliver(&receiver, &our_address, &mut alice, &create(now + 99), now + 99);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::MessageAdded { message }
+                if message.poll.as_ref().is_some_and(|poll| poll.votes[0].options == [0])
+        )));
     }
 
     #[test]
@@ -3757,8 +4321,16 @@ mod tests {
         let count = || receiver.store.messages(&alice_id, None, 10).unwrap().len();
         let listed = || receiver.store.conversation(&alice_id).unwrap().unwrap().last_activity > 0;
 
+        let from_phone = |delete| {
+            let delete = sync(proto::SyncMessage {
+                content: Some(sync_message::Content::DeleteForMe(delete)),
+                ..Default::default()
+            });
+            from_phone(&receiver, delete, now + 10)
+        };
+
         // The phone hadn't seen the newest message yet: it stays.
-        let events = receiver.handle_delete_for_me(&delete_until(now + 1)).unwrap();
+        let events = from_phone(delete_until(now + 1));
         assert!(events
             .iter()
             .any(|event| matches!(event, Event::ConversationCleared { .. })));
@@ -3771,10 +4343,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        receiver.handle_delete_for_me(&local_only).unwrap();
+        from_phone(local_only);
         assert_eq!(count(), 1, "a message the phone could have keeps the chat");
 
-        receiver.handle_delete_for_me(&delete_until(now + 2)).unwrap();
+        from_phone(delete_until(now + 2));
         assert_eq!(count(), 0);
         assert!(!listed());
     }

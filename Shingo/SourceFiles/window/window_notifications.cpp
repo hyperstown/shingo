@@ -181,6 +181,7 @@ rpl::producer<QString> Notifications::activations() const {
 
 void Notifications::handle(const Data::Message &message) {
 	if (message.outgoing
+		|| message.deleted
 		|| (message.service && !message.alert)
 		|| !Core::NotificationsSetting()) {
 		return;

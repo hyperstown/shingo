@@ -5,6 +5,7 @@
 
 use libsignal_core::Aci;
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::proto;
 
@@ -142,9 +143,38 @@ pub fn plain(body: &str, ranges: &[BodyRange], name: impl Fn(&str) -> String) ->
     result
 }
 
+/// Whether a reaction is an emoji and not text: one character as people see
+/// it, from where Unicode has its emoji. Signal-Desktop looks for it in its
+/// table of them (`Emoji.isEmoji`).
+pub fn is_emoji(text: &str) -> bool {
+    let mut characters = text.graphemes(true);
+    characters.next().is_some()
+        && characters.next().is_none()
+        && text.chars().any(|character| {
+            matches!(
+                character,
+                '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{20e3}' | '\u{2122}'
+                    | '\u{2139}' | '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}'
+                    | '\u{24c2}' | '\u{25a0}'..='\u{27bf}' | '\u{2900}'..='\u{297f}'
+                    | '\u{2b00}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}'
+                    | '\u{3299}' | '\u{1f000}'..='\u{1faff}'
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reactions_are_emoji() {
+        for emoji in ["👍", "❤", "❤️", "👨‍👩‍👧", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "🇵🇱", "1️⃣", "🙏🏽", "‼️", "Ⓜ️"] {
+            assert!(is_emoji(emoji), "{emoji}");
+        }
+        for text in ["", "ok", "1", "👍👍", "👍 ok", "あ", "\n"] {
+            assert!(!is_emoji(text), "{text}");
+        }
+    }
 
     const ALICE: &str = "00000000-0000-4000-8000-0000000000a1";
 

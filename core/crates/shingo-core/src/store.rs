@@ -485,6 +485,27 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX message_revisions_by_time ON message_revisions (sent_at);
     ALTER TABLE messages ADD COLUMN edit_unread INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX unread_edits ON messages (conversation_id) WHERE edit_unread = 1;",
+    // 46: what came before the message it's about, which `author` sent at
+    // `sent_at`, or we did (`early_changes.rs`).
+    "CREATE TABLE early_changes (
+        id INTEGER PRIMARY KEY,
+        author TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        sender TEXT NOT NULL,
+        sender_device INTEGER NOT NULL,
+        envelope BLOB NOT NULL,
+        content BLOB NOT NULL,
+        until INTEGER NOT NULL
+    );
+    CREATE INDEX early_changes_by_message ON early_changes (author, sent_at);
+    CREATE TABLE early_receipts (
+        sent_at INTEGER NOT NULL,
+        recipient TEXT NOT NULL,
+        delivered_at INTEGER NOT NULL,
+        read_at INTEGER,
+        until INTEGER NOT NULL,
+        PRIMARY KEY (sent_at, recipient)
+    ) WITHOUT ROWID;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

@@ -16,6 +16,7 @@ mod crypto;
 mod database_key;
 mod decryption_errors;
 mod disappearing;
+mod early_changes;
 mod encoding;
 mod export;
 mod fake_backlog;
@@ -4010,14 +4011,19 @@ impl Shared {
     }
 
     /// What's kept only so long goes while Shingo runs too, not just when
-    /// it starts: sent messages kept for retry requests, and view-once
-    /// media left unopened.
+    /// it starts: sent messages kept for retry requests, changes to
+    /// messages that didn't come, and view-once media left unopened.
     async fn sweep(self: Arc<Self>) {
         loop {
             tokio::time::sleep(SWEEP_INTERVAL).await;
             let now = now_millis();
-            if let Err(error) = self.store.prune_send_log(now.saturating_sub(send_log::MAX_AGE)) {
-                log::error!("database error: {error}");
+            for pruned in [
+                self.store.prune_send_log(now.saturating_sub(send_log::MAX_AGE)),
+                self.store.prune_early_changes(now),
+            ] {
+                if let Err(error) = pruned {
+                    log::error!("database error: {error}");
+                }
             }
             match self
                 .store
@@ -5169,6 +5175,7 @@ impl Core {
             messages::now_millis().saturating_sub(view_once::MAX_AGE),
         )?;
         store.prune_send_log(messages::now_millis().saturating_sub(send_log::MAX_AGE))?;
+        store.prune_early_changes(messages::now_millis())?;
         // What waits to download but can't be on Signal's servers anymore,
         // like most of a transferred history's media, waits for the user.
         let stale = store.unqueue_stale_downloads(

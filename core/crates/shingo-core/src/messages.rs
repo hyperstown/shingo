@@ -3,7 +3,8 @@
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use crate::disappearing::start_expiry;
+use crate::disappearing::{start_expiry, start_expiry_earlier};
+use crate::early_changes;
 use crate::groups::{GroupChange, GroupState, GroupUpdate, describe_change};
 use crate::link_previews::{self, LinkPreview, NewLinkPreview};
 use crate::long_text;
@@ -291,15 +292,6 @@ impl StoredMessage {
     pub fn version_sent_at(&self) -> u64 {
         self.edited_at.unwrap_or(self.sent_at)
     }
-}
-
-/// What a receipt changed, `Store::record_receipt`.
-pub enum Receipted {
-    /// We have no message sent then.
-    NoMessage,
-    /// Nothing that shows.
-    Nothing,
-    Status(Message),
 }
 
 const KIND_GROUP_CHANGE: i64 = 1;
@@ -1257,6 +1249,9 @@ impl Store {
         let Some(id) = insert_message_row(&connection, message, message.outgoing)? else {
             return Ok(None);
         };
+        if message.outgoing {
+            early_changes::take_receipts(&connection, id, message.sent_at)?;
+        }
         let row = connection.query_row(
             &format!("{MESSAGE_QUERY} WHERE id = ?1"),
             [id],
@@ -1336,21 +1331,25 @@ impl Store {
     }
 
     /// `recipient` got or read what we sent at `sent_at`, their receipt
-    /// coming at `at`: raises our message's status and remembers who got
-    /// or read it. One for what it said before an edit doesn't count for
-    /// what it says now, as in Signal-Desktop, where each version has its
-    /// own `sendStateByConversationId`.
+    /// coming at `at`: raises our message's status, returning it if that
+    /// changed, and remembers who got or read it. One for what it said
+    /// before an edit doesn't count for what it says now, as in
+    /// Signal-Desktop, where each version has its own
+    /// `sendStateByConversationId`. One that comes before our phone's copy
+    /// of the message waits for it.
     pub fn record_receipt(
         &self,
         recipient: &str,
         sent_at: u64,
         status: MessageStatus,
         at: u64,
-    ) -> Result<Receipted> {
+    ) -> Result<Option<Message>> {
         let id = {
             let connection = self.connection();
             let Some(id) = sent_message(&connection, &self.local_aci(), sent_at)? else {
-                return Ok(Receipted::NoMessage);
+                let until = now_millis() + early_changes::SYNC_MAX_AGE;
+                early_changes::keep_receipt(&connection, recipient, sent_at, status, at, until)?;
+                return Ok(None);
             };
             let read = status >= MessageStatus::Read;
             connection.execute(
@@ -1368,11 +1367,11 @@ impl Store {
                 params![id, sent_at as i64, status.column()],
             )?;
             if raised == 0 {
-                return Ok(Receipted::Nothing);
+                return Ok(None);
             }
             id
         };
-        Ok(self.message(id)?.map_or(Receipted::Nothing, Receipted::Status))
+        self.message(id)
     }
 
     pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
@@ -1823,8 +1822,9 @@ impl Store {
                 MessageStatus::Sent.column()
             ],
         )?;
-        self.connection()
-            .execute("DELETE FROM receipts WHERE message_id = ?1", [id])?;
+        let connection = self.connection();
+        connection.execute("DELETE FROM receipts WHERE message_id = ?1", [id])?;
+        early_changes::take_receipts(&connection, id, edited_at)?;
         Ok(())
     }
 
@@ -2326,18 +2326,6 @@ impl Store {
         self.stored_message(id)
     }
 
-    /// Marks the message `author` sent at `sent_at` played, as our other
-    /// device did. Returns it unless it was already.
-    pub fn mark_viewed_by(&self, author: &str, sent_at: u64) -> Result<Option<i64>> {
-        let connection = self.connection();
-        let Some(id) = sent_message(&connection, author, sent_at)? else {
-            return Ok(None);
-        };
-        let changed = connection
-            .execute("UPDATE messages SET viewed = 1 WHERE id = ?1 AND viewed = 0", [id])?;
-        Ok((changed > 0).then_some(id))
-    }
-
     /// Downloads cut off by a restart start over. Messages go on from the
     /// outbox; one that isn't there, as from before we had it, failed.
     pub fn reset_interrupted_work(&self) -> Result<()> {
@@ -2403,16 +2391,47 @@ impl Store {
         Ok(ChatRead { messages, reacted })
     }
 
-    /// Our other device read the message `(author, sent_at)` and so
-    /// everything before it in that conversation. Returns the conversation.
-    pub fn mark_read_until(&self, author: &str, sent_at: u64) -> Result<Option<String>> {
-        let Some(message) = self.find_message(author, sent_at)? else {
-            return Ok(None);
-        };
+    /// Our other device read a message at `read_at`, and with it everything
+    /// before it in that chat; or the reactions to it, if it's ours. The
+    /// countdowns start then, not when we hear of it. Mirrors
+    /// Signal-Desktop's `ReadSyncs` and `getUnreadByConversationAndMarkRead`.
+    pub fn read_elsewhere(&self, message: &StoredMessage, read_at: u64) -> Result<()> {
         let connection = self.connection();
-        mark_messages_read(&connection, &message.conversation_id, message.sent_at as i64)?;
-        start_expiry(&connection, &message.conversation_id, now_millis())?;
-        Ok(Some(message.conversation_id))
+        if message.outgoing {
+            connection.execute(
+                "UPDATE reactions SET unread = 0 WHERE message_id = ?1 AND unread = 1",
+                [message.id],
+            )?;
+            return Ok(());
+        }
+        let unread: bool = connection.query_row(
+            "SELECT NOT read OR edit_unread FROM messages WHERE id = ?1",
+            [message.id],
+            |row| row.get(0),
+        )?;
+        drop(connection);
+        if !unread {
+            return self.read_alone(message.id, read_at);
+        }
+        let connection = self.connection();
+        let chat = &message.conversation_id;
+        mark_messages_read(&connection, chat, message.sent_at as i64)?;
+        start_expiry(&connection, chat, read_at)?;
+        start_expiry_earlier(&connection, chat, message.sent_at, read_at)?;
+        Ok(())
+    }
+
+    /// A message was read at `read_at`, or before if we knew that.
+    pub fn read_alone(&self, id: i64, read_at: u64) -> Result<()> {
+        self.connection().execute(
+            "UPDATE messages SET read = 1, edit_unread = 0, expires_at = CASE
+                WHEN expire_timer = 0 THEN NULL
+                WHEN expires_at < ?2 + expire_timer * 1000 THEN expires_at
+                ELSE ?2 + expire_timer * 1000 END
+             WHERE id = ?1",
+            params![id, read_at as i64],
+        )?;
+        Ok(())
     }
 }
 
@@ -3484,11 +3503,10 @@ mod tests {
         assert_eq!(voice.attachments[0].waveform.as_deref(), Some(&[0, 128, 255][..]));
         assert_eq!(voice.attachments[0].duration, Some(2.5));
 
-        // Played once; our other device telling us again changes nothing.
+        // Played once.
         let played = store.mark_viewed(voice.id).unwrap().unwrap();
         assert_eq!((played.author.as_str(), played.sent_at), ("them", 100));
         assert!(store.mark_viewed(voice.id).unwrap().is_none());
-        assert_eq!(store.mark_viewed_by("them", 100).unwrap(), None);
         assert!(store.message(voice.id).unwrap().unwrap().viewed);
 
         let mut video = message("them", 200, "");
@@ -3499,7 +3517,6 @@ mod tests {
         }];
         video.attachments = &videos;
         let video = store.insert_message(&video).unwrap().unwrap();
-        assert_eq!(store.mark_viewed_by("them", 200).unwrap(), Some(video.id));
         let id = video.attachments[0].id;
         let media = AttachmentMedia {
             duration: Some(3.),
@@ -3747,15 +3764,12 @@ mod tests {
         let receipt = |from, sent_at, status, at| {
             store.record_receipt(from, sent_at, status, at).unwrap()
         };
-        assert!(matches!(
-            receipt("alice", 100, MessageStatus::Delivered, 1000),
-            Receipted::Status(message) if message.status == MessageStatus::Delivered
-        ));
+        let changed = receipt("alice", 100, MessageStatus::Delivered, 1000).unwrap();
+        assert_eq!(changed.status, MessageStatus::Delivered);
         receipt("bob", 100, MessageStatus::Read, 2000);
         receipt("alice", 100, MessageStatus::Read, 3000);
         // A late duplicate doesn't move the times.
-        assert!(matches!(receipt("alice", 100, MessageStatus::Read, 4000), Receipted::Nothing));
-        assert!(matches!(receipt("alice", 101, MessageStatus::Read, 4000), Receipted::NoMessage));
+        assert!(receipt("alice", 100, MessageStatus::Read, 4000).is_none());
         assert_eq!(
             store.receipts(sent.id).unwrap(),
             [

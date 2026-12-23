@@ -40,11 +40,11 @@ macro_rules! sent_sql {
 }
 
 /// Starts the countdown of read messages in a conversation that have a
-/// timer but no end yet.
+/// timer but no end yet, as of `start`.
 pub(crate) fn start_expiry(
     connection: &rusqlite::Connection,
     conversation_id: &str,
-    now: u64,
+    start: u64,
 ) -> rusqlite::Result<usize> {
     connection.execute(
         concat!(
@@ -53,7 +53,24 @@ pub(crate) fn start_expiry(
                 AND ",
             sent_sql!()
         ),
-        params![conversation_id, now as i64],
+        params![conversation_id, start as i64],
+    )
+}
+
+/// Moves back the countdowns of a conversation's incoming messages sent up
+/// to `until` that started after `start`, when our other device read them.
+pub(crate) fn start_expiry_earlier(
+    connection: &rusqlite::Connection,
+    conversation_id: &str,
+    until: u64,
+    start: u64,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "UPDATE messages INDEXED BY messages_by_expiry
+         SET expires_at = ?3 + expire_timer * 1000
+         WHERE expires_at > ?3 + expire_timer * 1000 AND expires_at > ?3
+            AND conversation_id = ?1 AND outgoing = 0 AND sent_at <= ?2",
+        params![conversation_id, until as i64, start as i64],
     )
 }
 
