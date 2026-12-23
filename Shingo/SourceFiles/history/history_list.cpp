@@ -752,7 +752,7 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 			});
 		}
 	}
-	if (message.edited) {
+	if (message.edited && !message.deleted) {
 		result.time = u"edited "_q + result.time;
 	}
 	if (const auto &preview = message.linkPreview; preview && !message.deleted) {
