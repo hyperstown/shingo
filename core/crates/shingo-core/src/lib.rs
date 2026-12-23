@@ -760,6 +760,14 @@ pub enum Event {
     /// The quick reactions as picked on the phone, as stored there: the UI
     /// fills slots that aren't an emoji with Signal's defaults.
     PreferredReactions { emoji: Vec<String> },
+    /// Settings made on the phone that the UI goes by.
+    PhoneSettings {
+        /// Whether links we send get a preview.
+        link_previews: bool,
+        /// The disappearing message timer of chats we start, in seconds,
+        /// 0 for none.
+        default_timer: u32,
+    },
     ConnectionState { state: ConnectionState },
     Conversations { conversations: Vec<Conversation> },
     ConversationUpdated { conversation: Conversation },
@@ -846,6 +854,15 @@ pub enum Event {
     SendFailed { message_id: i64, reason: String },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
+}
+
+impl Event {
+    fn phone_settings(store: &Store) -> Self {
+        Self::PhoneSettings {
+            link_previews: account::link_previews(store),
+            default_timer: account::default_timer(store),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1098,6 +1115,7 @@ impl Shared {
         });
         self.queue.push(self.self_profile_event(&account));
         self.queue.push(self.preferred_reactions_event());
+        self.queue.push(Event::phone_settings(&self.store));
         if std::env::var_os("SHINGO_OFFLINE").is_some() {
             log::warn!("SHINGO_OFFLINE is set, not connecting");
             // Development aid for screenshots: shown as connected.
@@ -1532,6 +1550,7 @@ impl Shared {
                 avatar: avatar.as_deref(),
                 members: Vec::new(),
                 invited: Vec::new(),
+                timer: account::default_timer(&self.store),
             };
             for id in &members {
                 let Some(service_id) = ServiceId::parse_from_service_id_string(id) else {
@@ -1897,6 +1916,7 @@ impl Shared {
         if synced.account {
             self.queue.push(self.self_profile_event(account));
             self.queue.push(self.preferred_reactions_event());
+            self.queue.push(Event::phone_settings(&self.store));
         }
         if let Some(key) = &synced.profile_key {
             self.follow_profile_key(key);

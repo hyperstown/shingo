@@ -1086,6 +1086,10 @@ impl Receiver {
                         if let Some(enabled) = configuration.typing_indicators {
                             crate::account::set_typing_indicators(&self.store, enabled)?;
                         }
+                        if let Some(enabled) = configuration.link_previews {
+                            crate::account::set_link_previews(&self.store, enabled)?;
+                            events.push(Event::phone_settings(&self.store));
+                        }
                     }
                     Some(sync_message::Content::FetchLatest(fetch))
                         if fetch.r#type() == sync_message::fetch_latest::Type::StorageManifest =>
@@ -2051,6 +2055,7 @@ impl Receiver {
         if let Some(emoji) = emoji
             && message.outgoing
             && reactor != self.aci.service_id_string()
+            && crate::account::reaction_notifications(&self.store)
             && let Some(target) = self.store.message(message.id)?
         {
             events.push(Event::Reacted {

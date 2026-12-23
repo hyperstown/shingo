@@ -536,6 +536,9 @@ impl Shared {
             Some(quote) => self.store.quote_of(quote.id)?,
             None => None,
         };
+        if let Some(message) = self.store.apply_default_timer(conversation_id, now_millis())? {
+            self.queue.push(Event::MessageAdded { message });
+        }
         let timer = self.store.conversation_timer(conversation_id)?;
         let message = crate::outgoing::prepare(
             &self.store,
@@ -948,6 +951,23 @@ mod tests {
         assert_eq!(transcripts[0].destination_service_id.as_deref(), Some(alice.as_str()));
         assert_eq!(transcripts[0].unidentified_status.len(), 1);
         assert_eq!(transcripts[0].unidentified_status[0].unidentified, Some(false));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_first_message_brings_the_default_timer() {
+        let us = Us::new();
+        let alice = us.meet(1);
+        crate::account::set_default_timer(&us.shared.store, 60).unwrap();
+        us.connect().await;
+        let id = us.write(&alice, "hi");
+        us.settles_as(id, MessageStatus::Sent).await;
+        assert_eq!(us.message(id).expire_timer, 60);
+        assert!(us.message(id).expires_at.is_some());
+        let got = us.server.inbox(&alice).remove(0);
+        let Some(proto::content::Content::DataMessage(data)) = got.content.content else {
+            panic!("{got:?}");
+        };
+        assert_eq!((data.expire_timer(), data.expire_timer_version()), (60, 2));
     }
 
     #[tokio::test(flavor = "multi_thread")]

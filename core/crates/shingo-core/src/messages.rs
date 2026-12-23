@@ -97,6 +97,11 @@ pub struct Conversation {
     /// No notifications until `muted_until` (milliseconds).
     pub muted: bool,
     pub muted_until: u64,
+    /// What comes through then nevertheless: calls and, in groups,
+    /// mentions of us and replies to us.
+    pub notify_calls: bool,
+    pub notify_mentions: bool,
+    pub notify_replies: bool,
     /// Seconds after which new messages disappear, 0 for never.
     pub expire_timer: u32,
     /// Whether we verified the contact's safety number.
@@ -629,6 +634,22 @@ macro_rules! may_show_avatar_sql {
         )
     };
 }
+/// Whether something comes through when `c` is muted, as SQL: as set for
+/// the chat, or else for all of them. Signal-Desktop's
+/// `getNotifyWhileMuted`.
+macro_rules! notify_sql {
+    ($column:literal, $default:literal) => {
+        concat!(
+            "COALESCE(c.",
+            $column,
+            ", (SELECT value = 'true' FROM items WHERE key = '",
+            $column,
+            "'), ",
+            $default,
+            ")"
+        )
+    };
+}
 
 fn display_name(connection: &rusqlite::Connection, id: &str) -> String {
     connection
@@ -867,6 +888,39 @@ impl Store {
              WHERE id = ?1",
             params![id, blocked],
         )?;
+        Ok(())
+    }
+
+    /// Whether calls, mentions of us and replies to us come through when a
+    /// chat is muted, or any chat (`None`), as set on the phone. What's not
+    /// set for a chat goes by what is for all of them.
+    pub fn set_notify_while_muted(
+        &self,
+        id: Option<&str>,
+        calls: Option<bool>,
+        mentions: Option<bool>,
+        replies: Option<bool>,
+    ) -> Result<()> {
+        if let Some(id) = id {
+            self.connection().execute(
+                "UPDATE conversations
+                 SET notify_calls = ?2, notify_mentions = ?3, notify_replies = ?4
+                 WHERE id = ?1",
+                params![id, calls, mentions, replies],
+            )?;
+            return Ok(());
+        }
+        // As `notify_sql` reads them.
+        for (item, value) in [
+            ("notify_calls", calls),
+            ("notify_mentions", mentions),
+            ("notify_replies", replies),
+        ] {
+            match value {
+                Some(value) => self.put_item(item, &value)?,
+                None => self.remove_item(item)?,
+            }
+        }
         Ok(())
     }
 
@@ -2768,7 +2822,13 @@ const CONVERSATION_QUERY: &str = concat!(
         EXISTS (SELECT 1 FROM outbox o CROSS JOIN messages om ON om.id = o.message_id
                 WHERE o.held = 1 AND om.conversation_id = c.id)
             OR EXISTS (SELECT 1 FROM undelivered u JOIN send_log l ON l.id = u.log_id
-                WHERE u.held = 1 AND l.conversation_id = c.id)
+                WHERE u.held = 1 AND l.conversation_id = c.id), ",
+    notify_sql!("notify_calls", 0),
+    ", ",
+    notify_sql!("notify_mentions", 1),
+    ", ",
+    notify_sql!("notify_replies", 1),
+    "
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT MAX(l.id) FROM messages l WHERE l.conversation_id = c.id)
@@ -2952,6 +3012,9 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             left: row.get::<_, Option<bool>>(12)? == Some(false),
             muted: row.get::<_, i64>(17)? as u64 > now_millis(),
             muted_until: row.get::<_, i64>(17)? as u64,
+            notify_calls: row.get(31)?,
+            notify_mentions: row.get(32)?,
+            notify_replies: row.get(33)?,
             expire_timer: row.get(18)?,
             verified,
             untrusted: row

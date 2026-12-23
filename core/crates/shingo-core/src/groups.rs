@@ -731,6 +731,8 @@ pub struct NewGroup<'a> {
     pub avatar: Option<&'a [u8]>,
     pub members: Vec<ExpiringProfileKeyCredential>,
     pub invited: Vec<ServiceId>,
+    /// Its disappearing message timer in seconds, 0 for none.
+    pub timer: u32,
 }
 
 /// Creates a group with us as its admin and returns its master key.
@@ -791,11 +793,19 @@ pub async fn create(
             .unwrap_or_default(),
         None => String::new(),
     };
+    let timer = match group.timer {
+        0 => Vec::new(),
+        seconds => encrypt_blob(
+            &secret,
+            group_attribute_blob::Content::DisappearingMessagesDuration(seconds),
+        ),
+    };
     use access_control::AccessRequired;
     let body = proto::Group {
         public_key: zkgroup::serialize(&secret.get_public_params()),
         title: secret.encrypt_blob_with_padding(random(), &title, 0),
         avatar_url,
+        disappearing_messages_timer: timer,
         access_control: Some(proto::AccessControl {
             attributes: AccessRequired::Member.into(),
             members: AccessRequired::Member.into(),

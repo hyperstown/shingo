@@ -198,6 +198,12 @@ says there's something new (`Shared::sync_storage`):
 - `Shared::update_account` is how our account changes, like when its
   record has a new profile key (`follow_profile_key`); workers ask for
   `self.account()` each time instead of keeping a copy.
+- The account's settings are items in `account.rs`. What the UI needs of
+  them is in the `phone_settings` event: whether we may make link
+  previews, and the timer that chats get with our first message
+  (`Store::apply_default_timer`). Which calls, mentions and replies come
+  through a muted chat is in the chat itself (`notify_sql` in
+  `messages.rs`, set for the chat or for all).
 
 ## Groups
 

@@ -117,6 +117,9 @@ namespace {
 		.left = map[u"left"_q].toBool(),
 		.muted = map[u"muted"_q].toBool(),
 		.mutedUntil = uint64(map[u"muted_until"_q].toInteger()),
+		.notifyCalls = map[u"notify_calls"_q].toBool(),
+		.notifyMentions = map[u"notify_mentions"_q].toBool(),
+		.notifyReplies = map[u"notify_replies"_q].toBool(),
 		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
 		.verified = ParseVerified(map[u"verified"_q].toString()),
 		.untrusted = std::move(untrusted),
@@ -649,6 +652,11 @@ void Service::handleEvent(const QCborMap &event) {
 		for (const auto &emoji : event[u"emoji"_q].toArray()) {
 			_preferredReactions.push_back(emoji.toString());
 		}
+	} else if (type == u"phone_settings"_q) {
+		_phoneSettings = PhoneSettings{
+			.linkPreviews = event[u"link_previews"_q].toBool(),
+			.defaultTimer = int(event[u"default_timer"_q].toInteger()),
+		};
 	} else if (type == u"connection_state"_q) {
 		_connectionState = ParseConnectionState(event[u"state"_q].toString());
 		if (_connectionState.current() != Data::ConnectionState::Updating) {
@@ -906,6 +914,14 @@ rpl::producer<> Service::selfProfileChanges() const {
 
 const std::vector<QString> &Service::preferredReactions() const {
 	return _preferredReactions;
+}
+
+PhoneSettings Service::phoneSettings() const {
+	return _phoneSettings.current();
+}
+
+rpl::producer<PhoneSettings> Service::phoneSettingsValue() const {
+	return _phoneSettings.value();
 }
 
 void Service::startLinking(const QString &deviceName) {

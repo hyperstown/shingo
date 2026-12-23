@@ -35,6 +35,17 @@ struct SelfProfile {
 	QImage avatar;
 };
 
+// Settings that go for all of the account's devices, set on the phone.
+struct PhoneSettings {
+	bool linkPreviews = false;
+	// Seconds after which messages disappear in the chats we start.
+	int defaultTimer = 0;
+
+	friend inline bool operator==(
+		const PhoneSettings &,
+		const PhoneSettings &) = default;
+};
+
 struct LinkFailure {
 	bool expired = false;
 	QString reason;
@@ -101,6 +112,8 @@ public:
 	// The quick reactions picked on the phone, as stored there: slots that
 	// aren't an emoji take Signal's defaults.
 	[[nodiscard]] const std::vector<QString> &preferredReactions() const;
+	[[nodiscard]] PhoneSettings phoneSettings() const;
+	[[nodiscard]] rpl::producer<PhoneSettings> phoneSettingsValue() const;
 
 	void startLinking(const QString &deviceName);
 	void cancelLinking();
@@ -423,6 +436,7 @@ private:
 	SelfProfile _selfProfile;
 	rpl::event_stream<> _selfProfileChanges;
 	std::vector<QString> _preferredReactions;
+	rpl::variable<PhoneSettings> _phoneSettings;
 	rpl::event_stream<QString> _linkUrls;
 	rpl::event_stream<LinkFailure> _linkFailures;
 	rpl::variable<TransferProgress> _transferProgress;

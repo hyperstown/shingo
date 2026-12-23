@@ -561,7 +561,8 @@ void Instance::groupRingUpdate(const QCborMap &event) {
 			});
 			recordGroupCall(conversationId, ringId, ringerId, u"started"_q);
 			return;
-		} else if (conversation->muted || !Core::IncomingCallsSetting()) {
+		} else if (!conversation->callsRing()
+			|| !Core::IncomingCallsSetting()) {
 			recordGroupCall(conversationId, ringId, ringerId, u"started"_q);
 			return;
 		}

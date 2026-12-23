@@ -964,7 +964,9 @@ void Widget::setupLinkPreview() {
 	) | rpl::on_next([=] {
 		_linkPreviewTimer.callOnce(kLinkPreviewDelay);
 	}, _field->lifetime());
-	Core::SettingsChanges(
+	rpl::merge(
+		Core::SettingsChanges(),
+		_session->service()->phoneSettingsValue() | rpl::to_empty
 	) | rpl::on_next([=] {
 		checkLinkPreview();
 	}, lifetime());
@@ -1028,7 +1030,9 @@ void Widget::checkLinkPreview() {
 	if (text.isEmpty()) {
 		_linkPreviewExcluded.clear();
 	}
-	if (!Core::LinkPreviewsSetting() || _id.isEmpty()) {
+	if (!Core::LinkPreviewsSetting()
+		|| !_session->service()->phoneSettings().linkPreviews
+		|| _id.isEmpty()) {
 		clearLinkPreview();
 		return;
 	}
@@ -1702,6 +1706,7 @@ void Widget::showConversation(const QString &id) {
 	if (shown) {
 		_session->service()->loadPinnedMessages(_id);
 	}
+	refreshEmptyText();
 	if (!shown) {
 		_scroll->setOwnedWidget(object_ptr<Ui::RpWidget>(_scroll.get()));
 		refreshTheme();
@@ -1754,6 +1759,7 @@ void Widget::createList() {
 	) | rpl::on_next([=] {
 		checkSeen();
 		updateJumpDown();
+		refreshEmptyText();
 	}, _list->lifetime());
 	_list->mediaOpenRequests(
 	) | rpl::on_next([=](Data::MediaGallery gallery) {
@@ -2340,7 +2346,7 @@ void Widget::applyBlur() {
 void Widget::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	paintBackground(p, e->rect());
-	if (_id.isEmpty()) {
+	if (!_emptyText.isEmpty()) {
 		paintEmpty(p);
 	}
 }
@@ -2397,17 +2403,57 @@ void Widget::setupScrollFade() {
 	}, _scrollFade->lifetime());
 }
 
+// Signal-Desktop's UniversalTimerNotification in a chat we haven't
+// written in, see Store::apply_default_timer in the core.
+QString Widget::emptyText() const {
+	if (_id.isEmpty()) {
+		return u"Select a chat to start messaging"_q;
+	}
+	const auto timer = _session->service()->phoneSettings().defaultTimer;
+	const auto conversation = _session->conversation(_id);
+	return (timer
+			&& _list
+			&& _list->empty()
+			&& conversation
+			&& !conversation->group
+			&& !conversation->expireTimer
+			&& conversation->canWrite())
+		? u"The disappearing message time will be set to %1 when you "
+			"message them."_q.arg(Ui::FormatDuration(timer))
+		: QString();
+}
+
+void Widget::refreshEmptyText() {
+	const auto text = emptyText();
+	if (_emptyText != text) {
+		_emptyText = text;
+		update();
+	}
+}
+
 void Widget::paintEmpty(QPainter &p) {
-	const auto text = u"Select a chat to start messaging"_q;
 	const auto &padding = st::msgServicePadding;
+	const auto &margin = st::msgServiceMargin;
 	const auto &font = st::msgServiceFont;
-	const auto textWidth = font->width(text);
 	const auto contentWidth = width() - _leftInset - _rightInset;
-	const auto pill = QRect(
-		_leftInset + (contentWidth - textWidth) / 2 - padding.left(),
-		(height() - font->height) / 2 - padding.top(),
-		textWidth + padding.left() + padding.right(),
-		font->height + padding.top() + padding.bottom());
+	const auto flags = Qt::AlignHCenter | Qt::TextWordWrap;
+	const auto available = std::max(
+		contentWidth
+			- margin.left()
+			- margin.right()
+			- padding.left()
+			- padding.right(),
+		1);
+	const auto size = QFontMetrics(font->f).boundingRect(
+		QRect(0, 0, available, height()),
+		flags,
+		_emptyText).size();
+	const auto text = QRect(
+		_leftInset + (contentWidth - size.width()) / 2,
+		(height() - size.height()) / 2,
+		size.width(),
+		size.height());
+	const auto pill = text.marginsAdded(padding);
 	{
 		const auto radius = std::min(st::msgServiceRadius, pill.height() / 2);
 		auto shape = QPainterPath();
@@ -2432,7 +2478,7 @@ void Widget::paintEmpty(QPainter &p) {
 	}
 	p.setFont(font);
 	p.setPen(st::msgServiceFg);
-	p.drawText(pill, text, QTextOption(Qt::AlignCenter));
+	p.drawText(text, flags, _emptyText);
 }
 
 } // namespace History

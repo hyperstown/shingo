@@ -534,6 +534,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE conversations ADD COLUMN phone_blocked INTEGER;
     ALTER TABLE conversations ADD COLUMN phone_hidden INTEGER;
     ALTER TABLE conversations ADD COLUMN username TEXT;",
+    // 51: whether calls, mentions of us and replies to us come through
+    // when a chat is muted; as the account's settings say when null.
+    "ALTER TABLE conversations ADD COLUMN notify_calls INTEGER;
+    ALTER TABLE conversations ADD COLUMN notify_mentions INTEGER;
+    ALTER TABLE conversations ADD COLUMN notify_replies INTEGER;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

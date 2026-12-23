@@ -105,17 +105,18 @@ pub struct Account {
 /// over.
 pub const NEW_KEYS_ITEM: &str = "new_account_keys";
 
+/// A setting made on the phone, if we heard of it. They come from the
+/// storage service, some from configuration syncs too.
+fn setting<T: serde::de::DeserializeOwned>(store: &Store, item: &str) -> Option<T> {
+    store.item(item).ok().flatten()
+}
+
 const READ_RECEIPTS_ITEM: &str = "read_receipts";
 
-/// Whether we send read receipts: the phone's setting, which comes with
-/// linking and later from the storage service and configuration syncs,
-/// like `read-receipt-setting` in Signal-Desktop.
+/// Whether we send read receipts, which first comes with linking, like
+/// `read-receipt-setting` in Signal-Desktop.
 pub fn read_receipts(store: &Store, account: &Account) -> bool {
-    store
-        .item(READ_RECEIPTS_ITEM)
-        .ok()
-        .flatten()
-        .unwrap_or(account.read_receipts)
+    setting(store, READ_RECEIPTS_ITEM).unwrap_or(account.read_receipts)
 }
 
 pub fn set_read_receipts(store: &Store, enabled: bool) -> Result<(), StoreError> {
@@ -124,19 +125,50 @@ pub fn set_read_receipts(store: &Store, enabled: bool) -> Result<(), StoreError>
 
 const TYPING_INDICATORS_ITEM: &str = "typing_indicators";
 
-/// Whether we show who's typing and say when we are: the phone's setting,
-/// from the storage service and configuration syncs, on until we hear
+/// Whether we show who's typing and say when we are, on until we hear
 /// otherwise, like `typingIndicators` in Signal-Desktop.
 pub fn typing_indicators(store: &Store) -> bool {
-    store
-        .item(TYPING_INDICATORS_ITEM)
-        .ok()
-        .flatten()
-        .unwrap_or(true)
+    setting(store, TYPING_INDICATORS_ITEM).unwrap_or(true)
 }
 
 pub fn set_typing_indicators(store: &Store, enabled: bool) -> Result<(), StoreError> {
     store.put_item(TYPING_INDICATORS_ITEM, &enabled)
+}
+
+const LINK_PREVIEWS_ITEM: &str = "link_previews";
+
+/// Whether links we send get a preview, off until we hear of it, like
+/// `linkPreviews` in Signal-Desktop.
+pub fn link_previews(store: &Store) -> bool {
+    setting(store, LINK_PREVIEWS_ITEM).unwrap_or_default()
+}
+
+pub fn set_link_previews(store: &Store, enabled: bool) -> Result<(), StoreError> {
+    store.put_item(LINK_PREVIEWS_ITEM, &enabled)
+}
+
+const DEFAULT_TIMER_ITEM: &str = "default_timer";
+
+/// The disappearing message timer of chats we start, in seconds, 0 for
+/// none, like `universalExpireTimer` in Signal-Desktop.
+pub fn default_timer(store: &Store) -> u32 {
+    setting(store, DEFAULT_TIMER_ITEM).unwrap_or_default()
+}
+
+pub fn set_default_timer(store: &Store, seconds: u32) -> Result<(), StoreError> {
+    store.put_item(DEFAULT_TIMER_ITEM, &seconds)
+}
+
+const REACTION_NOTIFICATIONS_ITEM: &str = "reaction_notifications";
+
+/// Whether reactions to our messages notify, on until we hear otherwise,
+/// like `reaction-notification` in Signal-Desktop.
+pub fn reaction_notifications(store: &Store) -> bool {
+    setting(store, REACTION_NOTIFICATIONS_ITEM).unwrap_or(true)
+}
+
+pub fn set_reaction_notifications(store: &Store, enabled: bool) -> Result<(), StoreError> {
+    store.put_item(REACTION_NOTIFICATIONS_ITEM, &enabled)
 }
 
 impl Account {

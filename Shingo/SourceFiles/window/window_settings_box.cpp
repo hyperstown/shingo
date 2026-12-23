@@ -299,8 +299,57 @@ void NotificationsPage(
 	FinishPage(box);
 }
 
+// Signal-Desktop's Settings > Chats > Generate link previews: a setting of
+// the account, so once it's off on the phone it's off here too.
+void AddLinkPreviews(
+		not_null<Ui::GenericBox*> box,
+		Core::Service *service) {
+	AddSection(box, u"Link previews"_q);
+	const auto allowed = [=] {
+		return !service || service->phoneSettings().linkPreviews;
+	};
+	const auto changes = [=]() -> rpl::producer<> {
+		return rpl::single(rpl::empty) | rpl::then(rpl::merge(
+			Core::SettingsChanges(),
+			(service
+				? (service->phoneSettingsValue() | rpl::to_empty)
+				: rpl::producer<>(rpl::never<>()))));
+	};
+	const auto button = box->addRow(
+		object_ptr<Ui::PillButton>(
+			box,
+			rpl::single(u"Generate link previews"_q),
+			st::settingsLockableToggle),
+		style::margins());
+	button->toggleOn(changes() | rpl::map([=] {
+		return allowed() && Core::LinkPreviewsSetting();
+	}), true);
+	changes() | rpl::on_next([=] {
+		button->setToggleLocked(!allowed());
+	}, button->lifetime());
+	button->setClickedCallback([=] {
+		if (allowed()) {
+			Core::SetLinkPreviewsSetting(!Core::LinkPreviewsSetting());
+		}
+	});
+	box->addRow(
+		object_ptr<Ui::FlatLabel>(
+			box,
+			changes() | rpl::map([=] {
+				return allowed()
+					? u"Retrieve link previews directly from websites for "
+						"messages you send."_q
+					: u"Turned off for your account. To turn link previews "
+						"on, open Signal on your phone and go to "
+						"Settings > Chats."_q;
+			}),
+			st::boxDividerLabel),
+		st::settingsAboutPadding);
+}
+
 void ChatPage(
 		not_null<Ui::GenericBox*> box,
+		Core::Service *service,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox) {
 	SetupPage(box, u"Chat Settings"_q);
 	AddSection(box, u"Reactions"_q, true);
@@ -313,17 +362,7 @@ void ChatPage(
 		box,
 		u"The reactions in a message's menu start with the ones you used "
 			"last. Off, they're the ones you chose on your phone."_q);
-	// Signal-Desktop's Settings > Chats > Generate link previews.
-	AddSection(box, u"Link previews"_q);
-	AddToggle(
-		box,
-		u"Generate link previews"_q,
-		Core::LinkPreviewsSetting(),
-		Core::SetLinkPreviewsSetting);
-	AddAbout(
-		box,
-		u"Retrieve link previews directly from websites for messages "
-			"you send."_q);
+	AddLinkPreviews(box, service);
 	// Signal-Desktop's Settings > Data usage > Sent media quality.
 	AddSection(box, u"Media"_q);
 	AddToggle(
@@ -625,7 +664,7 @@ void SettingsBox(
 		showBox(Box(AppearancePage, showBox));
 	});
 	category(u"Chat Settings"_q, st::settingsIconChat, [=] {
-		showBox(Box(ChatPage, showBox));
+		showBox(Box(ChatPage, service, showBox));
 	});
 	category(u"Calls"_q, st::settingsIconCalls, [=] {
 		showBox(Box(CallsPage, devices, showBox));

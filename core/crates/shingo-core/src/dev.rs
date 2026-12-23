@@ -633,6 +633,7 @@ fn seed_account(store: &Store) -> Result<&'static str, StoreError> {
         read_receipts: true,
     }
     .save(store)?;
+    crate::account::set_link_previews(store, true)?;
     Ok(US)
 }
 

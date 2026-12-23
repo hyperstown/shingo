@@ -168,6 +168,9 @@ private:
 	// The wallpaper blurred for frosted bubbles, when that's on.
 	void refreshBlur();
 	void applyBlur();
+	// What an empty chat says, or none that's open.
+	[[nodiscard]] QString emptyText() const;
+	void refreshEmptyText();
 	void paintEmpty(QPainter &p);
 	// The wallpaper, or the theme's backdrop, in `clip`.
 	void paintBackground(QPainter &p, QRect clip);
@@ -285,6 +288,7 @@ private:
 	QImage _blurred;
 	bool _blur = false;
 	base::Timer _backgroundTimer;
+	QString _emptyText;
 
 };
 

@@ -179,6 +179,35 @@ impl Store {
         Ok((version, notice))
     }
 
+    /// We write to someone. If nobody wrote there yet, the chat gets the
+    /// default timer; returns its notice then. Like Signal-Desktop's
+    /// `maybeApplyUniversalTimer`, where notices like that of a changed
+    /// safety number don't count as writing either.
+    pub fn apply_default_timer(&self, id: &str, sent_at: u64) -> Result<Option<Message>> {
+        let seconds = crate::account::default_timer(self);
+        if seconds == 0 {
+            return Ok(None);
+        }
+        let new: bool = self
+            .connection()
+            .query_row(
+                "SELECT c.expire_timer = 0 AND NOT EXISTS (
+                    SELECT 1 FROM messages m WHERE m.conversation_id = c.id
+                        AND COALESCE(json_extract(m.data, '$.updates[0].type'), '')
+                            NOT IN ('safety_number_changed', 'verified'))
+                 FROM conversations c WHERE c.id = ?1 AND c.kind = 0",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        if !new {
+            return Ok(None);
+        }
+        let (_, notice) = self.set_own_timer(id, seconds, sent_at)?;
+        Ok(notice)
+    }
+
     /// "Alice set the disappearing message time to 1 week.", shown above
     /// the message that changed it.
     fn insert_timer_notice(
@@ -289,6 +318,41 @@ mod tests {
         assert_eq!(version, 3);
         assert!(notice.is_some());
         assert_eq!(store.conversation_timer("them").unwrap().seconds, 0);
+    }
+
+    #[test]
+    fn chats_we_start_get_the_default_timer() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        assert!(store.apply_default_timer("them", 100).unwrap().is_none());
+
+        crate::account::set_default_timer(&store, 60).unwrap();
+        // Nobody wrote this.
+        let update = GroupUpdate::SafetyNumberChanged {
+            member: "them".into(),
+        };
+        let change = GroupChange {
+            actor: None,
+            revision: 0,
+            updates: vec![update],
+        };
+        store.insert_group_change("them", "them", 0, 50, 50, &change).unwrap().unwrap();
+        assert!(store.apply_default_timer("them", 100).unwrap().unwrap().service);
+        let timer = Timer {
+            seconds: 60,
+            version: Some(2),
+        };
+        assert_eq!(store.conversation_timer("them").unwrap(), timer);
+        // Turned off, it stays off.
+        store.set_own_timer("them", 0, 200).unwrap();
+        assert!(store.apply_default_timer("them", 300).unwrap().is_none());
+
+        // They started this one.
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        crate::account::set_default_timer(&store, 60).unwrap();
+        incoming(&store, 100, 0);
+        assert!(store.apply_default_timer("them", 200).unwrap().is_none());
     }
 
     #[test]

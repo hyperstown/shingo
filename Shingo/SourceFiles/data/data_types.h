@@ -44,6 +44,11 @@ struct Conversation {
 	bool left = false;
 	bool muted = false;
 	uint64 mutedUntil = 0;
+	// What comes through a muted chat nevertheless, as set on the phone:
+	// calls and, in groups, mentions of us and replies to us.
+	bool notifyCalls = false;
+	bool notifyMentions = true;
+	bool notifyReplies = true;
 	int expireTimer = 0; // Seconds after which new messages disappear.
 	VerifiedState verified = VerifiedState::Default;
 	// Whose safety number changed after we verified it, or as we were
@@ -83,6 +88,9 @@ struct Conversation {
 			&& !blocked
 			&& accepted
 			&& (!announcementsOnly || admin);
+	}
+	[[nodiscard]] bool callsRing() const {
+		return !blocked && (!muted || notifyCalls);
 	}
 };
 

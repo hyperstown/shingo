@@ -43,7 +43,8 @@ const OLD_RECORDS_ITEM: &str = "storage_records_version";
 /// 10: call links. 11: groups accepted or blocked on the phone, and
 /// the typing indicator setting. 12: profile names again, which failed
 /// profile fetches cleared. 13: people's usernames. 14: our profile key.
-const RECORDS_VERSION: u32 = 14;
+/// 15: link previews, the default timer and what notifies us.
+const RECORDS_VERSION: u32 = 15;
 /// The chats the phone last said are pinned, as conversation ids.
 const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
@@ -374,6 +375,16 @@ fn apply(
 fn apply_account(store: &Store, our_aci: &str, record: &proto::AccountRecord) -> Result<()> {
     crate::account::set_read_receipts(store, record.read_receipts)?;
     crate::account::set_typing_indicators(store, record.typing_indicators)?;
+    crate::account::set_link_previews(store, record.link_previews)?;
+    crate::account::set_default_timer(store, record.universal_expire_timer)?;
+    let reactions = optional_bool(record.reaction_notifications()).unwrap_or(true);
+    crate::account::set_reaction_notifications(store, reactions)?;
+    store.set_notify_while_muted(
+        None,
+        optional_bool(record.notify_for_calls_if_muted()),
+        optional_bool(record.notify_for_mentions_if_muted()),
+        optional_bool(record.notify_for_replies_if_muted()),
+    )?;
     let username = Some(record.username.clone()).filter(|name| !name.is_empty());
     store.put_item(USERNAME_ITEM, &username)?;
     let everybody = record.phone_number_sharing_mode()
@@ -396,6 +407,14 @@ pub(crate) fn can_sync_reactions(list: &[String]) -> bool {
         && list
             .iter()
             .all(|emoji| emoji.encode_utf16().count() <= MAX_PREFERRED_REACTION_LENGTH)
+}
+
+fn optional_bool(value: proto::OptionalBool) -> Option<bool> {
+    match value {
+        proto::OptionalBool::Unset => None,
+        proto::OptionalBool::Enabled => Some(true),
+        proto::OptionalBool::Disabled => Some(false),
+    }
 }
 
 fn join_name(given: &str, family: &str) -> Option<String> {
@@ -451,6 +470,8 @@ fn apply_contact(
     store.apply_phone_nickname(&id, &nickname.given, &nickname.family)?;
     store.apply_phone_note(&id, &contact.note)?;
     store.apply_phone_muted_until(&id, contact.muted_until_timestamp)?;
+    let calls = optional_bool(contact.notify_for_calls_if_muted());
+    store.set_notify_while_muted(Some(&id), calls, None, None)?;
     store.apply_phone_archived(&id, contact.archived)?;
     store.apply_phone_marked_unread(&id, contact.marked_unread)?;
     store.apply_phone_contact_state(&id, contact.whitelisted, contact.blocked, contact.hidden)?;
@@ -521,6 +542,18 @@ fn apply_group(store: &Store, group: &proto::GroupV2Record) -> Result<bool> {
     // Accepted on the phone, or blocked there.
     store.apply_phone_contact_state(&id, group.whitelisted, group.blocked, false)?;
     store.apply_phone_muted_until(&id, group.muted_until_timestamp)?;
+    // What older versions say goes, like Signal-Desktop's
+    // `resolveLegacyNotifyForMentionsIfMuted`.
+    let mentions = match optional_bool(group.notify_for_mentions_if_muted()) {
+        _ if group.dont_notify_for_mentions_if_muted => Some(false),
+        mentions => mentions.map(|_| true),
+    };
+    store.set_notify_while_muted(
+        Some(&id),
+        optional_bool(group.notify_for_calls_if_muted()),
+        mentions,
+        optional_bool(group.notify_for_replies_if_muted()),
+    )?;
     store.apply_phone_archived(&id, group.archived)?;
     store.apply_phone_marked_unread(&id, group.marked_unread)?;
     Ok(true)
@@ -825,6 +858,57 @@ mod tests {
         store.set_archived(&alice, true).unwrap();
         assert!(store.set_pinned(&alice, true).unwrap());
         assert!(!chat(&store, &alice).archived);
+    }
+
+    #[test]
+    fn muted_chats_let_through_what_the_phone_says() {
+        use proto::OptionalBool::{Disabled, Enabled};
+        let store = Store::open_in_memory().unwrap();
+        let mut phone = Phone::new();
+        let (alice, mut contact) = person(1);
+        phone.write("alice", Record::Contact(contact.clone()));
+        let master_key = vec![3; 32];
+        let mut group = proto::GroupV2Record {
+            master_key: master_key.clone(),
+            ..Default::default()
+        };
+        phone.write("group", Record::GroupV2(group.clone()));
+        phone.write("us", Record::Account(proto::AccountRecord::default()));
+        let group_id =
+            crate::groups::conversation_id(&crate::groups::secret_params(&master_key).unwrap());
+        let let_through = |id: &str| {
+            let chat = chat(&store, id);
+            (chat.notify_calls, chat.notify_mentions, chat.notify_replies)
+        };
+        sync(&store, &phone).unwrap();
+        assert_eq!(let_through(&alice), (false, true, true));
+        assert_eq!(let_through(&group_id), (false, true, true));
+        assert!(crate::account::reaction_notifications(&store));
+        assert!(!crate::account::link_previews(&store));
+
+        phone.write("us", Record::Account(proto::AccountRecord {
+            notify_for_calls_if_muted: Enabled.into(),
+            notify_for_replies_if_muted: Disabled.into(),
+            reaction_notifications: Disabled.into(),
+            link_previews: true,
+            universal_expire_timer: 60,
+            ..Default::default()
+        }));
+        sync(&store, &phone).unwrap();
+        assert_eq!(let_through(&group_id), (true, true, false));
+        assert!(!crate::account::reaction_notifications(&store));
+        assert!(crate::account::link_previews(&store));
+        assert_eq!(crate::account::default_timer(&store), 60);
+
+        // What's set for a chat goes before what's set for all.
+        contact.notify_for_calls_if_muted = Disabled.into();
+        phone.write("alice", Record::Contact(contact));
+        group.dont_notify_for_mentions_if_muted = true;
+        group.notify_for_replies_if_muted = Enabled.into();
+        phone.write("group", Record::GroupV2(group));
+        sync(&store, &phone).unwrap();
+        assert_eq!(let_through(&alice), (false, true, false));
+        assert_eq!(let_through(&group_id), (true, false, true));
     }
 
     #[test]

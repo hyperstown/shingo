@@ -466,6 +466,10 @@ rpl::producer<> ListWidget::viewChanges() const {
 	return _viewChanges.events();
 }
 
+bool ListWidget::empty() const {
+	return _haveOldest && _haveNewest && _elements.empty();
+}
+
 rpl::producer<Data::MediaGallery> ListWidget::mediaOpenRequests() const {
 	return _mediaOpenRequests.events();
 }

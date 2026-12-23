@@ -336,12 +336,10 @@ void Instance::handleEvent(const QCborMap &event) {
 	} else if (type == u"incoming_call"_q) {
 		const auto peerId = event[u"peer"_q].toString();
 		const auto conversation = _session->conversation(peerId);
-		// Signal-Desktop doesn't ring for blocked or muted chats either.
 		if (_call
 			|| _groupCall
 			|| !conversation
-			|| conversation->blocked
-			|| conversation->muted) {
+			|| !conversation->callsRing()) {
 			send(QCborMap{
 				{ u"type"_q, u"ignore"_q },
 				{ u"call_id"_q, callId },

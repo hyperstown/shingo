@@ -57,6 +57,14 @@ pillButtonRadius: 10px;
 settingsToggle: SettingsButton(defaultSettingsButton) {
 	padding: margins(22px, 10px, 22px, 8px);
 }
+settingsLockableToggle: SettingsButton(settingsToggle) {
+	toggle: Toggle(defaultSettingsToggle) {
+		lockIcon: icon {{ "info/info_rights_lock", menuIconFg }};
+	}
+	toggleOver: Toggle(defaultSettingsToggleOver) {
+		lockIcon: icon {{ "info/info_rights_lock", menuIconFgOver }};
+	}
+}
 settingsBottomSkip: 8px;
 settingsCooldownAboutPadding: margins(22px, 0px, 22px, 8px);
 settingsAboutPadding: margins(22px, 0px, 22px, 8px);

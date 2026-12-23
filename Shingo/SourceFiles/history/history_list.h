@@ -60,6 +60,8 @@ public:
 	[[nodiscard]] rpl::producer<int> scrollRequests() const;
 	// Other messages may be in view, or there may be more below them.
 	[[nodiscard]] rpl::producer<> viewChanges() const;
+	// Loaded, and the chat has nothing in it.
+	[[nodiscard]] bool empty() const;
 	// The newest message in view to its end, which counts as read then.
 	[[nodiscard]] int64 readSeen();
 	// Whether there's enough below what's in view to offer going there.
