@@ -163,6 +163,8 @@ void Panel::showPage() {
 		: QString());
 	_topBar->update();
 
+	// The area still scrolls as it lets the old page go.
+	_content = nullptr;
 	const auto id = page.conversationId;
 	if (page.media) {
 		const auto media = _scroll->setOwnedWidget(object_ptr<MediaWidget>(

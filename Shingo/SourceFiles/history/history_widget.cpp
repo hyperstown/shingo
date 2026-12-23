@@ -1769,6 +1769,8 @@ void Widget::showConversation(const QString &id) {
 }
 
 void Widget::createList() {
+	// The area still scrolls as it lets the old one go.
+	_list = nullptr;
 	_list = _scroll->setOwnedWidget(object_ptr<ListWidget>(
 		_scroll.get(),
 		_session,
