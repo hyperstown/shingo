@@ -654,7 +654,8 @@ void Widget::setupComposer() {
 			&& !conversation->admin;
 		if (conversation
 			&& (conversation->left || readOnly)
-			&& _request->isHidden()) {
+			&& _request->isHidden()
+			&& _unblock->isHidden()) {
 			p.setFont(st::normalFont);
 			p.setPen(st::historyComposeAreaFgService);
 			p.drawText(

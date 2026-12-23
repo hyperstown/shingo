@@ -532,7 +532,7 @@ historyMessagesTTL: IconButtonWithText {
 historyUnblock: FlatButton {
 	color: attentionButtonFg;
 	overColor: attentionButtonFgOver;
-	bgColor: historyComposeButtonBg;
+	bgColor: transparent;
 	overBgColor: historyComposeButtonBgOver;
 	width: -32px;
 	height: 46px;
