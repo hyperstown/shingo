@@ -13,8 +13,6 @@ use crate::store::{Result, Store};
 /// The encoded `AttachmentPointer` of a list the phone sent, until we
 /// have it.
 pub const PENDING_ITEM: &str = "contact_sync_pending";
-/// Whether we asked the phone for its list.
-pub const REQUESTED_ITEM: &str = "contact_sync_requested";
 
 /// The list is a stream of length-delimited `ContactDetails`, each
 /// followed by its avatar's bytes.

@@ -9,7 +9,7 @@ use proto::sync_message::{self, Content, delete_for_me};
 use rand::Rng as _;
 
 use crate::messages::AddressableMessage;
-use crate::{Shared, encoding, now_millis, proto};
+use crate::{Shared, encoding, now_millis, proto, store};
 
 /// How many deleted messages go at once, Signal-Desktop's
 /// `MAX_MESSAGE_COUNT`.
@@ -229,7 +229,26 @@ pub(crate) fn call_log_cleared(before: u64) -> Content {
     })
 }
 
+/// The version of Shingo that last asked the phone for its lists.
+const SYNCS_REQUESTED_ITEM: &str = "syncs_requested";
+
 impl Shared {
+    /// Asks the phone for its contacts, which have each chat's
+    /// disappearing message timer, for its settings and whom it blocked:
+    /// after linking and with each new version, like Signal-Desktop's
+    /// `sendSyncRequests`.
+    pub(crate) fn request_syncs(&self) -> store::Result<()> {
+        use sync_message::request::Type;
+        let version = env!("CARGO_PKG_VERSION");
+        if self.store.item::<String>(SYNCS_REQUESTED_ITEM)?.as_deref() == Some(version) {
+            return Ok(());
+        }
+        for what in [Type::Contacts, Type::Configuration, Type::Blocked] {
+            self.tell_devices(request(what));
+        }
+        self.store.put_item(SYNCS_REQUESTED_ITEM, &version)
+    }
+
     /// Tells our other devices something, once we're connected.
     pub(crate) fn tell_devices(&self, content: Content) {
         if let Some(account) = self.linked_account() {
@@ -386,6 +405,21 @@ mod tests {
         assert_eq!(verified.state(), proto::verified::State::Verified);
         // They don't hear anything.
         assert_eq!(us.server.tries(&alice), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_phone_is_asked_for_its_lists_once() {
+        use sync_message::request::Type;
+        let us = Us::new();
+        us.shared.request_syncs().unwrap();
+        us.connect().await;
+        until(|| us.phone_heard().len() == 3).await;
+        us.shared.request_syncs().unwrap();
+        a_moment().await;
+        assert_eq!(
+            us.phone_heard(),
+            [Type::Contacts, Type::Configuration, Type::Blocked].map(request)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -924,7 +924,7 @@ pub(crate) struct Wanted {
     pub attachments: tokio::sync::Notify,
     /// A disappearing message's countdown started.
     pub expiry: tokio::sync::Notify,
-    /// The phone sent its contact list, or we're online to ask for it.
+    /// The phone sent its contact list, or we're online to download it.
     pub contacts: tokio::sync::Notify,
     /// We're online, so our keys on the server can be checked.
     pub keys: tokio::sync::Notify,
@@ -4713,42 +4713,17 @@ impl Shared {
         }
     }
 
-    /// Asks the phone once for its contact list, which has each chat's
-    /// disappearing message timer, and applies the lists it sends.
+    /// Applies the contact lists the phone sends.
     async fn sync_contacts(self: Arc<Self>) {
         loop {
             self.wanted.contacts.notified().await;
-            let Some(chat) = self.chat.read().await.clone() else {
+            if self.chat.read().await.is_none() {
                 continue;
-            };
+            }
             match self.store.item::<Vec<u8>>(contacts::PENDING_ITEM) {
                 Ok(Some(pointer)) => self.apply_contacts(&pointer).await,
                 Ok(None) => {}
                 Err(error) => log::error!("database error: {error}"),
-            }
-            let requested = self
-                .store
-                .item::<bool>(contacts::REQUESTED_ITEM)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if requested {
-                continue;
-            }
-            let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-                continue;
-            };
-            let request = device_sync::request(proto::sync_message::request::Type::Contacts);
-            match outgoing
-                .send_to_our_devices(&chat, &device_sync::message(request))
-                .await
-            {
-                Ok(()) => {
-                    if let Err(error) = self.store.put_item(contacts::REQUESTED_ITEM, &true) {
-                        log::error!("database error: {error}");
-                    }
-                }
-                Err(error) => log::warn!("failed to ask for the contact list: {error}"),
             }
         }
     }
@@ -5063,33 +5038,32 @@ impl Shared {
             pni_store,
         ));
         *self.account.lock().expect("not poisoned") = Some(account.clone());
+        if let Err(error) = self.request_syncs() {
+            log::error!("database error: {error}");
+        }
         let shared = self.clone();
         let task = self.runtime.spawn(async move {
-            let workers = [
-                tokio::spawn(shared.clone().refresh_profiles()),
-                tokio::spawn(shared.clone().refresh_groups()),
-                tokio::spawn(shared.clone().sync_storage()),
-                tokio::spawn(shared.clone().download_attachments()),
-                tokio::spawn(shared.clone().expire_messages()),
-                tokio::spawn(shared.clone().sync_contacts()),
-                tokio::spawn(shared.clone().refresh_keys()),
-                tokio::spawn(shared.clone().refresh_device_name()),
-                tokio::spawn(shared.clone().run_decryption_errors()),
-                tokio::spawn(shared.clone().sweep()),
-                tokio::spawn(shared.clone().run_outbox()),
-                tokio::spawn(shared.clone().run_receipts()),
-            ];
+            // They end with the session: dropping the set aborts them.
+            let mut workers = tokio::task::JoinSet::new();
+            workers.spawn(shared.clone().refresh_profiles());
+            workers.spawn(shared.clone().refresh_groups());
+            workers.spawn(shared.clone().sync_storage());
+            workers.spawn(shared.clone().download_attachments());
+            workers.spawn(shared.clone().expire_messages());
+            workers.spawn(shared.clone().sync_contacts());
+            workers.spawn(shared.clone().refresh_keys());
+            workers.spawn(shared.clone().refresh_device_name());
+            workers.spawn(shared.clone().run_decryption_errors());
+            workers.spawn(shared.clone().sweep());
+            workers.spawn(shared.clone().run_outbox());
+            workers.spawn(shared.clone().run_receipts());
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
-            for worker in workers {
-                worker.abort();
-            }
         });
         if let Some(previous) = self.session.lock().expect("not poisoned").replace(task) {
             previous.abort();
         }
     }
-
 
     fn set_connection_state(&self, state: ConnectionState) {
         let changed = {

@@ -1,7 +1,7 @@
 //! Turns envelopes from the server into stored messages. Mirrors the
 //! decryption half of Signal-Desktop's `ts/textsecure/MessageReceiver.preload.ts`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -43,6 +43,9 @@ use crate::store::{Store, StoreError};
 /// Edits and deletes of messages older than this are ignored: Signal's
 /// one day limit and a day of grace for delivery.
 const MAX_REMOTE_CHANGE_AGE: u64 = 2 * 24 * 60 * 60 * 1000;
+
+/// The device number that phones have.
+const PHONE: u32 = 1;
 
 /// Signal's production certificate roots for sealed sender, from
 /// Signal-Desktop's `config/production.json`.
@@ -1032,7 +1035,11 @@ impl Receiver {
                         events.extend(self.handle_verified_sync(verified)?);
                     }
                     Some(sync_message::Content::MessageRequestResponse(response)) => {
-                        events.extend(self.handle_message_request_response(response)?);
+                        let from_phone = u32::from(sender.device) == PHONE;
+                        events.extend(self.handle_message_request_response(response, from_phone)?);
+                    }
+                    Some(sync_message::Content::Blocked(blocked)) => {
+                        events.extend(self.handle_blocked_sync(blocked)?);
                     }
                     Some(sync_message::Content::CallEvent(event)) => {
                         events.extend(self.handle_call_event(event)?);
@@ -1759,6 +1766,7 @@ impl Receiver {
     fn handle_message_request_response(
         &self,
         response: &proto::sync_message::MessageRequestResponse,
+        from_phone: bool,
     ) -> Result<Vec<Event>> {
         use sync_message::message_request_response::Type;
         let group_id = response.group_id.as_deref().filter(|id| !id.is_empty());
@@ -1788,10 +1796,15 @@ impl Receiver {
         };
         self.store.ensure_conversation(&id, kind)?;
         if let Some(blocked) = blocked {
-            self.store.set_blocked(&id, blocked)?;
+            if from_phone {
+                self.store.apply_phone_blocked(&id, blocked)?;
+            } else {
+                self.store.set_blocked(&id, blocked)?;
+            }
             self.wanted.accepted();
         }
         if delete {
+            self.store.stop_sharing_profile(&id)?;
             self.store.delete_conversation_messages(&id, None, false)?;
             return self.cleared_conversation_events(id);
         }
@@ -1801,6 +1814,69 @@ impl Receiver {
             .map(|conversation| Event::ConversationUpdated { conversation })
             .into_iter()
             .collect())
+    }
+
+    /// Everyone the phone has blocked, which it sends when that changes
+    /// and when we ask. Mirrors Signal-Desktop's `_handleBlocked`: older
+    /// phones say it in other fields, where no people at all means
+    /// nothing. Groups we don't know of can't be blocked.
+    fn handle_blocked_sync(&self, blocked: &sync_message::Blocked) -> Result<Vec<Event>> {
+        let modern = !blocked.blocked_e164s.is_empty()
+            || !blocked.blocked_acis.is_empty()
+            || !blocked.blocked_groups.is_empty();
+        let (numbers, people, groups): (Vec<_>, Vec<_>, Vec<_>) = if modern {
+            (
+                blocked.blocked_e164s.iter().filter_map(|item| item.e164.as_ref()).collect(),
+                blocked
+                    .blocked_acis
+                    .iter()
+                    .filter_map(|item| parse_service_id(item.aci_binary.as_deref(), None))
+                    .collect(),
+                blocked.blocked_groups.iter().filter_map(|item| item.group_id.as_ref()).collect(),
+            )
+        } else {
+            let mut people: Vec<_> = blocked
+                .acis_binary
+                .iter()
+                .filter_map(|aci| parse_service_id(Some(aci), None))
+                .collect();
+            if people.is_empty() {
+                people = blocked
+                    .acis
+                    .iter()
+                    .filter_map(|aci| parse_service_id(None, Some(aci)))
+                    .collect();
+            }
+            (blocked.numbers.iter().collect(), people, blocked.group_ids.iter().collect())
+        };
+        let lists_people = modern || !people.is_empty() || groups.is_empty();
+        let mut listed = BTreeSet::new();
+        for person in people {
+            let id = person.service_id_string();
+            self.store.ensure_conversation(&id, ConversationKind::Direct)?;
+            listed.insert(id);
+        }
+        for number in numbers {
+            listed.extend(self.store.conversation_with_number(number)?);
+        }
+        for group in groups {
+            let id = groups::conversation_id_of(group);
+            if self.store.group(&id)?.is_some() {
+                listed.insert(id);
+            }
+        }
+        let mut events = Vec::new();
+        for id in self.store.apply_phone_blocks(&listed, lists_people)? {
+            events.extend(
+                self.store
+                    .conversation(&id)?
+                    .map(|conversation| Event::ConversationUpdated { conversation }),
+            );
+        }
+        if !events.is_empty() {
+            self.wanted.accepted();
+        }
+        Ok(events)
     }
 
     /// We verified a contact's safety number on another device.
@@ -2975,7 +3051,7 @@ mod tests {
             r#type: Some(sync_message::message_request_response::Type::Block.into()),
             ..Default::default()
         };
-        let events = receiver.handle_message_request_response(&block).unwrap();
+        let events = receiver.handle_message_request_response(&block, true).unwrap();
         assert!(matches!(&events[..], [Event::ConversationUpdated { conversation }]
             if conversation.blocked && !conversation.contact));
         let events = deliver(&receiver, &our_address, &mut alice, &text("again", 2000), 2000);
@@ -2985,10 +3061,84 @@ mod tests {
             r#type: Some(sync_message::message_request_response::Type::Accept.into()),
             ..block
         };
-        receiver.handle_message_request_response(&accept).unwrap();
+        receiver.handle_message_request_response(&accept, true).unwrap();
         let events = deliver(&receiver, &our_address, &mut alice, &text("sorry", 3000), 3000);
         assert_eq!(added_bodies(&events), ["sorry"]);
         assert!(receiver.store.conversation(&alice_id).unwrap().unwrap().contact);
+    }
+
+    #[test]
+    fn the_phone_says_whom_it_blocked() {
+        let (receiver, ..) = setup();
+        let store = &receiver.store;
+        let person = |digit: u8| Aci::from_uuid_bytes([digit; 16]);
+        let [alice, bob, carol] = [1, 2, 3].map(|digit| person(digit).service_id_string());
+        for id in [&bob, &carol] {
+            store.ensure_conversation(id, ConversationKind::Direct).unwrap();
+        }
+        store.set_conversation_e164(&bob, "+15550000002").unwrap();
+        let group = [7u8; 32];
+        let group_chat = groups::conversation_id_of(&group);
+        store.ensure_group(&group_chat, &[9; 32], 0).unwrap();
+        let send = |blocked: sync_message::Blocked| {
+            let content = sync(proto::SyncMessage {
+                content: Some(sync_message::Content::Blocked(blocked)),
+                ..Default::default()
+            });
+            from_phone(&receiver, content, 1000).len()
+        };
+        let blocked = || {
+            [&alice, &bob, &carol, &group_chat].map(|id| store.is_blocked(id).unwrap())
+        };
+
+        // Carol was blocked here, which the phone doesn't know yet.
+        store.set_blocked(&carol, true).unwrap();
+        let everyone = sync_message::Blocked {
+            blocked_acis: vec![sync_message::blocked::BlockedAci {
+                aci_binary: Some(person(1).service_id_binary()),
+                timestamp: Some(500),
+            }],
+            blocked_e164s: ["+15550000002", "+15550000009"]
+                .map(|number| sync_message::blocked::BlockedE164 {
+                    e164: Some(number.into()),
+                    timestamp: None,
+                })
+                .to_vec(),
+            blocked_groups: [group, [8; 32]]
+                .map(|id| sync_message::blocked::BlockedGroup {
+                    group_id: Some(id.to_vec()),
+                    timestamp: None,
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(send(everyone.clone()), 3);
+        assert_eq!(blocked(), [true; 4]);
+        assert_eq!(send(everyone.clone()), 0);
+
+        // What we unblock here stays so while the phone has yet to hear.
+        store.set_blocked(&bob, false).unwrap();
+        assert_eq!(send(everyone), 0);
+        assert_eq!(blocked(), [true, false, true, true]);
+
+        // An older phone that unblocked the group: without any people it
+        // may not know how to list them.
+        let older = |numbers: &[&str], people: &[&str], groups: &[[u8; 32]]| sync_message::Blocked {
+            numbers: numbers.iter().map(|number| (*number).to_owned()).collect(),
+            acis: people.iter().map(|aci| (*aci).to_owned()).collect(),
+            group_ids: groups.iter().map(|id| id.to_vec()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(send(older(&[], &[], &[[8; 32]])), 1);
+        assert_eq!(blocked(), [true, false, true, false]);
+        assert_eq!(send(older(&[], &[&alice], &[group])), 2);
+        assert_eq!(blocked(), [true, false, true, true]);
+        assert!(!store.is_trusted(&alice).unwrap());
+
+        // Nobody anymore.
+        assert_eq!(send(sync_message::Blocked::default()), 2);
+        assert_eq!(blocked(), [false, false, true, false]);
+        assert!(store.is_trusted(&alice).unwrap());
     }
 
     #[test]
@@ -3048,7 +3198,7 @@ mod tests {
             r#type: Some(sync_message::message_request_response::Type::Accept.into()),
             ..Default::default()
         };
-        receiver.handle_message_request_response(&accept).unwrap();
+        receiver.handle_message_request_response(&accept, true).unwrap();
         let events = deliver(&receiver, &our_address, &mut alice, &offer(3, None), 3000);
         assert!(matches!(&events[..], [Event::CallSignal { accepted: true, .. }]));
 
@@ -3056,7 +3206,7 @@ mod tests {
             r#type: Some(sync_message::message_request_response::Type::Block.into()),
             ..accept
         };
-        receiver.handle_message_request_response(&block).unwrap();
+        receiver.handle_message_request_response(&block, true).unwrap();
         let events = deliver(&receiver, &our_address, &mut alice, &offer(4, None), 4000);
         assert!(events.is_empty());
     }

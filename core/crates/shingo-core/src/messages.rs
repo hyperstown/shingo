@@ -1,6 +1,6 @@
 //! Conversations and messages as stored locally, and as shown to the UI.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use libsignal_core::ServiceId;
 use rusqlite::{OptionalExtension as _, params};
@@ -924,6 +924,59 @@ impl Store {
         Ok(())
     }
 
+    /// The phone blocked someone, or unblocked them.
+    pub fn apply_phone_blocked(&self, id: &str, blocked: bool) -> Result<()> {
+        self.set_blocked(id, blocked)?;
+        self.connection().execute(
+            "UPDATE conversations SET phone_blocked = ?2 WHERE id = ?1",
+            params![id, blocked],
+        )?;
+        Ok(())
+    }
+
+    /// The phone's list of the people and groups it blocked. Who it says
+    /// something new about is blocked or unblocked, and returned: what we
+    /// do here takes a while to be in its list. People that aren't in it
+    /// stay blocked unless it `lists_people`.
+    pub fn apply_phone_blocks(
+        &self,
+        listed: &BTreeSet<String>,
+        lists_people: bool,
+    ) -> Result<Vec<String>> {
+        let known = {
+            let connection = self.connection();
+            let mut statement =
+                connection.prepare("SELECT id, kind = 0 FROM conversations WHERE phone_blocked = 1")?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<std::result::Result<BTreeMap<String, bool>, _>>()?
+        };
+        let mut changed = Vec::new();
+        for id in listed.iter().filter(|id| !known.contains_key(*id)) {
+            self.apply_phone_blocked(id, true)?;
+            changed.push(id.clone());
+        }
+        for (id, person) in known {
+            if !listed.contains(&id) && (lists_people || !person) {
+                self.apply_phone_blocked(&id, false)?;
+                changed.push(id);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Whose number this is, as far as we know.
+    pub fn conversation_with_number(&self, e164: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT id FROM conversations WHERE e164 = ?1 AND kind = 0",
+                [e164],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn is_blocked(&self, id: &str) -> Result<bool> {
         Ok(self
             .connection()
@@ -954,6 +1007,15 @@ impl Store {
     pub fn share_profile(&self, id: &str) -> Result<()> {
         self.connection().execute(
             "UPDATE conversations SET profile_sharing = 1 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// We deleted a message request.
+    pub fn stop_sharing_profile(&self, id: &str) -> Result<()> {
+        self.connection().execute(
+            "UPDATE conversations SET profile_sharing = 0 WHERE id = ?1",
             [id],
         )?;
         Ok(())

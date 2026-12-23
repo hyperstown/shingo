@@ -194,10 +194,14 @@ says there's something new (`Shared::sync_storage`):
 - We never write there, so what's muted, archived, pinned or named here
   isn't in it, and a block only once the phone heard of it. The
   `apply_phone_*` functions in `messages.rs` therefore take over only
-  what the phone changed since it last said, which `phone_*` columns keep.
+  what the phone changed since it last said, which `phone_*` columns
+  keep. The phone's block list (`Receiver::handle_blocked_sync`) goes the
+  same way.
 - `Shared::update_account` is how our account changes, like when its
   record has a new profile key (`follow_profile_key`); workers ask for
   `self.account()` each time instead of keeping a copy.
+- After linking and with each new version the phone is asked for its
+  contact list, settings and block list (`Shared::request_syncs`).
 - The account's settings are items in `account.rs`. What the UI needs of
   them is in the `phone_settings` event: whether we may make link
   previews, and the timer that chats get with our first message
