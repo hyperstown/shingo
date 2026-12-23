@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::attachments::readable_name;
 use crate::disappearing::{start_expiry, start_expiry_earlier};
 use crate::early_changes;
 use crate::groups::{GroupChange, GroupState, GroupUpdate, describe_change};
@@ -744,7 +745,7 @@ pub(crate) fn insert_message_row(
             crate::text::plain(&quote.text, &quote.ranges, |id| display_name(connection, id))
         }),
         message.quote.and_then(|quote| quote.content_type.as_deref()),
-        message.quote.and_then(|quote| quote.file_name.as_deref()),
+        message.quote.and_then(|quote| quote.file_name.as_deref().map(readable_name)),
         message.expire_timer,
         message.expires_at.map(|at| at as i64),
         ranges_column(message.body_ranges)?,
@@ -794,7 +795,7 @@ pub(crate) fn insert_attachment_row(
             position,
             attachment.kind.column(),
             attachment.content_type,
-            attachment.file_name,
+            attachment.file_name.as_deref().map(readable_name),
             attachment.size as i64,
             attachment.width,
             attachment.height,

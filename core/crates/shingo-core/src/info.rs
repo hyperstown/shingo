@@ -321,7 +321,8 @@ mod tests {
         store.ensure_conversation("them", ConversationKind::Direct).unwrap();
         let sends = [
             (100, vec![attachment("image/jpeg", None), attachment("image/png", None)]),
-            (200, vec![attachment("application/pdf", Some("a.pdf"))]),
+            // It would show as "invoiceexe.pdf".
+            (200, vec![attachment("application/pdf", Some("invoice\u{202E}fdp.exe"))]),
             (300, vec![attachment("video/mp4", None)]),
             (400, vec![attachment("image/jpeg", None)]),
         ];
@@ -357,6 +358,7 @@ mod tests {
         assert_eq!(photos.len(), 2);
         assert!(photos.iter().all(|item| item.sent_at == 100));
         let files = store.shared_media("them", MediaKind::Files).unwrap();
-        assert_eq!(files[0].attachment.file_name.as_deref(), Some("a.pdf"));
+        let name = files[0].attachment.file_name.as_deref();
+        assert_eq!(name, Some("invoice\u{FFFD}fdp.exe"));
     }
 }

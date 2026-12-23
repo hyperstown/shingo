@@ -395,7 +395,7 @@ void MediaWidget::activate(const Data::MediaItem &item) {
 				player.play(Data::Message{ .id = item.messageId }, attachment);
 			}
 		} else if (!attachment.path.isEmpty()) {
-			Media::OpenFile(attachment.path, attachment.fileName);
+			Media::OpenAttachment(window(), attachment);
 		}
 		break;
 	case State::Pending:

@@ -1550,6 +1550,12 @@ void Widget::sendFiles(Fn<std::vector<Data::OutgoingFile>()> read) {
 		crl::on_main(weak, [=, files = std::move(files)]() mutable {
 			if (files.empty() || id != _id) {
 				return;
+			} else if (ranges::all_of(
+					files,
+					Media::IsDangerous,
+					&Data::OutgoingFile::fileName)) {
+				Ui::Toast::Show(window(), Media::DangerousText());
+				return;
 			}
 			_showBox(Box(SendFilesBox, SendFilesDescriptor{
 				.files = std::move(files),

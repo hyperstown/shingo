@@ -160,6 +160,25 @@ pub fn extension(content_type: &str, file_name: Option<&str>) -> &'static str {
         .unwrap_or("")
 }
 
+/// A file's name without the characters that change which way it reads,
+/// which can make a program look like a picture. Signal-Desktop's
+/// `replaceUnicodeV2`.
+pub fn readable_name(name: &str) -> String {
+    name.replace(
+        |c| {
+            matches!(
+                c,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{061C}'
+            )
+        },
+        "\u{FFFD}",
+    )
+}
+
 /// What proves a downloaded attachment is the one that was sent: the
 /// digest of the encrypted file the sender gives, or for attachments from
 /// the phone's message history that it had downloaded, the SHA-256 of the

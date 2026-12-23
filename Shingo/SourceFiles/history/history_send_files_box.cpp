@@ -5,6 +5,7 @@
 #include "chat_helpers/emoji_panel.h"
 #include "core/settings.h"
 #include "editor/photo_editor.h"
+#include "media/media_files.h"
 #include "media/media_prepare.h"
 #include "ui/format.h"
 #include "ui/layers/generic_box.h"
@@ -97,7 +98,9 @@ struct ItemActions {
 		std::vector<Data::OutgoingFile> files) {
 	auto error = QString();
 	for (auto &file : files) {
-		const auto refused = (int(to.size()) >= kMaxAttachments)
+		const auto refused = Media::IsDangerous(file.fileName)
+			? Media::DangerousText()
+			: (int(to.size()) >= kMaxAttachments)
 			? u"You cannot add any more attachments to this message."_q
 			: !ranges::all_of(to, Media::IsVisualMedia)
 			? u"You can only select one file at a time."_q

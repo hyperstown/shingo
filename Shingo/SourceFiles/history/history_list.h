@@ -290,7 +290,6 @@ private:
 	void activate(const Hit &hit);
 	// Shows more of a long text.
 	void readMore(int index);
-	void saveAs(const Data::Attachment &attachment);
 
 	void paintDay(
 		QPainter &p,

@@ -368,6 +368,12 @@ ended it counts as unread, unlike other changes.
   without any data moving breaks them off. Only a 2xx means the CDN has
   the whole file: Desktop also takes CDN 2's 308 for that, which says
   some of it is missing.
+- Signal-Desktop only ever saves files; here a click opens them in the
+  system's app (`Media::OpenAttachment`), which may be one that runs
+  them, like Wine. So what Desktop's isFileDangerous refuses by its name
+  is neither sent, opened nor saved, and what the system would run by
+  its type or content is only saved. Names lose the characters that turn
+  the reading direction as they're stored (`attachments::readable_name`).
 - Voice messages, audio and video play through Qt Multimedia's FFmpeg
   backend from the decrypted file in memory: one app-wide
   `Media::AudioPlayer` (`media/media_player.h`, on `Data::Session`) and

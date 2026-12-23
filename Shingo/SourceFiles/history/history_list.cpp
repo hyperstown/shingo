@@ -25,15 +25,12 @@
 
 #include <QtCore/QBuffer>
 #include <QtCore/QDate>
-#include <QtCore/QFileInfo>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QTextBoundaryFinder>
 #include <QtGui/QClipboard>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainterPath>
-#include <QtWidgets/QFileDialog>
 #include "styles/palette.h"
 #include "styles/style_basic.h"
 #include "styles/style_history.h"
@@ -1944,7 +1941,7 @@ void ListWidget::activate(const Data::Attachment &attachment) {
 		if (attachment.shownInline()) {
 			_mediaOpenRequests.fire(albumOf(attachment));
 		} else if (!attachment.path.isEmpty()) {
-			::Media::OpenFile(attachment.path, attachment.fileName);
+			::Media::OpenAttachment(window(), attachment);
 		}
 		break;
 	case State::Pending:
@@ -1955,23 +1952,6 @@ void ListWidget::activate(const Data::Attachment &attachment) {
 		break;
 	default:
 		break;
-	}
-}
-
-void ListWidget::saveAs(const Data::Attachment &attachment) {
-	const auto info = QFileInfo(attachment.path);
-	const auto name = attachment.fileName.isEmpty()
-		? (u"shingo_"_q
-			+ QDateTime::currentDateTime().toString(u"yyyy-MM-dd_HH-mm-ss"_q)
-			+ (info.suffix().isEmpty() ? QString() : ('.' + info.suffix())))
-		: attachment.fileName;
-	const auto target = QFileDialog::getSaveFileName(
-		window(),
-		u"Save File"_q,
-		QDir(QStandardPaths::writableLocation(
-			QStandardPaths::DownloadLocation)).filePath(name));
-	if (!target.isEmpty()) {
-		::Media::SaveFile(attachment.path, target);
 	}
 }
 
@@ -2153,11 +2133,11 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		&& !found->data.path.isEmpty()) {
 		const auto attachment = found->data;
 		_menu->addAction(u"Open"_q, [=] {
-			::Media::OpenFile(attachment.path, attachment.fileName);
+			::Media::OpenAttachment(window(), attachment);
 		}, attachment.shownInline() ? &st::historyMenuIconPhoto : &st::historyMenuIconFile);
 		// No Show in Folder: our copy is encrypted.
 		_menu->addAction(u"Save As\u2026"_q, [=] {
-			saveAs(attachment);
+			::Media::SaveAttachmentAs(window(), attachment);
 		}, &st::historyMenuIconSaveAs);
 	}
 	const auto forwardable = !message.deleted
