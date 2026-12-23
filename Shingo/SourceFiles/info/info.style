@@ -98,6 +98,8 @@ infoLabeledLabel: FlatLabel(defaultFlatLabel) {
 infoLabeledLabelSkip: 2px;
 
 infoMediaButton: SettingsButton(defaultSettingsButton) {
+	// The card's own shows, with its round corners.
+	textBg: transparent;
 	style: defaultTextStyle;
 	padding: margins(79px, 10px, 8px, 8px);
 	iconLeft: 22px;
