@@ -2006,10 +2006,11 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 	}
 	p.setFont(font);
 	p.setPen(st::msgServiceFg);
+	// Not in a rectangle: a width rounded down would wrap the title.
 	p.drawText(
-		pill.marginsRemoved(padding),
-		title,
-		QTextOption(Qt::AlignCenter));
+		pill.x() + padding.left(),
+		pill.y() + padding.top() + font->ascent,
+		title);
 }
 
 void ListWidget::paintService(Painter &p, const Element &element) const {
