@@ -380,7 +380,7 @@ pub struct Us {
     pub shared: Arc<Shared>,
     pub server: FakeServer,
     account: Account,
-    workers: [tokio::task::JoinHandle<()>; 2],
+    workers: [tokio::task::JoinHandle<()>; 3],
 }
 
 impl Us {
@@ -410,6 +410,7 @@ impl Us {
         let workers = [
             tokio::spawn(shared.clone().run_outbox()),
             tokio::spawn(shared.clone().run_decryption_errors()),
+            tokio::spawn(shared.clone().run_receipts()),
         ];
         Self {
             shared,
@@ -429,12 +430,14 @@ impl Us {
         *self.shared.chat.write().await = Some(Arc::new(self.server.connect()));
         self.shared.set_connection_state(ConnectionState::Updating);
         self.shared.wanted.outbox.notify_one();
+        self.shared.wanted.receipts.notify_one();
     }
 
     /// We got all the server had for us.
     pub fn catch_up(&self) {
         self.shared.set_connection_state(ConnectionState::Online);
         self.shared.wanted.decryption_errors.notify_one();
+        self.shared.wanted.receipts.notify_one();
     }
 
     pub async fn disconnect(&self) {

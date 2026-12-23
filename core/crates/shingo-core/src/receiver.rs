@@ -23,6 +23,7 @@ use crate::decryption_errors::{DecryptionError, RETRY_LIMIT};
 use crate::disappearing::Timer;
 use crate::early_changes::{self, EarlyChange};
 use crate::link_previews::{self, NewLinkPreview};
+use crate::receipts::ReceiptKind;
 use crate::safety::VerifiedState;
 use crate::text;
 use crate::polls::NewPoll;
@@ -971,22 +972,25 @@ impl Receiver {
                 let Some(message) = edit.data_message.as_ref() else {
                     return Ok(Vec::new());
                 };
-                let (conversation_id, _) = self
-                    .conversation_for(
-                message.group_v2.as_ref(),
-                || Ok(sender.service_id.clone()),
-                Some(&sender.service_id),
-            )?;
+                let (conversation_id, _) = self.conversation_for(
+                    message.group_v2.as_ref(),
+                    || Ok(sender.service_id.clone()),
+                    Some(&sender.service_id),
+                )?;
                 if self.is_blocked(&sender.service_id, &conversation_id)? {
                     return Ok(Vec::new());
                 }
-                self.apply_edit(
+                let events = self.apply_edit(
                     &conversation_id,
                     &sender.service_id,
                     edit.target_sent_timestamp(),
                     message,
                     envelope.server_timestamp(),
-                )
+                )?;
+                if !events.is_empty() {
+                    self.confirm_delivery(envelope, sender, &conversation_id, message.timestamp())?;
+                }
+                Ok(events)
             }
             Some(Content::SyncMessage(sync)) if sender.service_id == self.aci.service_id_string() => {
                 let mut events = self.handle_read_sync(envelope, sender, &sync.read)?;
@@ -1374,6 +1378,31 @@ impl Receiver {
         })
     }
 
+    /// Tells someone their message got here when it came sealed, as the
+    /// server that would doesn't know who sent it; not before we accept
+    /// their chat. Like Signal-Desktop's handleDataMessage and
+    /// handleEditMessage.
+    fn confirm_delivery(
+        &self,
+        envelope: &proto::Envelope,
+        sender: &Sender,
+        conversation_id: &str,
+        sent_at: u64,
+    ) -> Result<()> {
+        if envelope.r#type() == envelope::Type::UnidentifiedSender
+            && self.store.is_accepted(conversation_id)?
+        {
+            self.store.queue_receipt(
+                ReceiptKind::Delivered,
+                conversation_id,
+                &sender.service_id,
+                sent_at,
+            )?;
+            self.wanted.receipts.notify_one();
+        }
+        Ok(())
+    }
+
     /// Whether `sender` isn't in a group we know at `revision`: they can't
     /// react or vote there, like Signal-Desktop's
     /// `isValidSenderAciForConversation`.
@@ -1531,6 +1560,7 @@ impl Receiver {
             if let Some(guid) = server_guid(envelope) {
                 self.store.set_server_guid(message.id, &guid)?;
             }
+            self.confirm_delivery(envelope, sender, &conversation_id, sent_at)?;
         }
         self.queue_downloads(&content.attachments);
         self.queue_preview_download(content.preview.as_ref());
@@ -2814,6 +2844,48 @@ mod tests {
         assert_eq!(conversations[0].id, alice.aci.service_id_string());
         assert_eq!(conversations[0].title, "+15550001111");
         assert_eq!(conversations[0].unread, 2);
+
+        // The server can't tell her that a sealed one got here, so we do,
+        // once we accepted her chat.
+        let confirmed = || -> Vec<u64> {
+            let connection = receiver.store.connection();
+            let mut statement =
+                connection.prepare("SELECT sent_at FROM receipts_to_send ORDER BY id").unwrap();
+            let rows = statement.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+            rows.map(|sent_at| sent_at.unwrap() as u64).collect()
+        };
+        assert!(confirmed().is_empty());
+        receiver.store.accept(&alice.aci.service_id_string()).unwrap();
+        let mut sealed = |content: proto::Content, timestamp: u64| {
+            let sealed = futures::executor::block_on(sealed_sender_encrypt(
+                &our_address,
+                &sender_certificate,
+                &pad(&content),
+                &mut alice.store.session_store,
+                &mut alice.store.identity_store,
+                SystemTime::now(),
+                &mut rand::rng(),
+            ))
+            .unwrap();
+            let envelope = proto::Envelope {
+                r#type: Some(envelope::Type::UnidentifiedSender.into()),
+                destination_service_id: Some(our_address.name().to_owned()),
+                client_timestamp: Some(timestamp),
+                server_timestamp: Some(timestamp + 1),
+                content: Some(sealed),
+                ..Default::default()
+            };
+            receiver.process(&envelope.encode_to_vec()).unwrap()
+        };
+        sealed(text("accepted", 3000), 3000);
+        assert_eq!(confirmed(), [3000]);
+        // An edit is confirmed by its own time, once.
+        sealed(edit(3000, "edited", 3010), 3010);
+        sealed(edit(3000, "edited", 3010), 3010);
+        assert_eq!(confirmed(), [3000, 3010]);
+        // One the server knows the sender of isn't.
+        deliver(&receiver, &our_address, &mut alice, &text("unsealed", 4000), 4000);
+        assert_eq!(confirmed(), [3000, 3010]);
     }
 
     #[test]
@@ -3360,7 +3432,7 @@ mod tests {
         from_phone(&receiver, read_sync(&alice_id, now + 1), now + 9000);
         assert_eq!(ends()[1], Some(now + 4000 + hour));
         // What we read here later was read there first.
-        receiver.store.mark_read(&alice_id).unwrap();
+        receiver.store.mark_read(&alice_id, None).unwrap();
         assert!(ends()[2..].iter().all(|end| end.unwrap() > now + 90_000 + hour));
         from_phone(&receiver, read_sync(&alice_id, now + 2), now + 6000);
         assert_eq!(ends()[2], Some(now + 6000 + hour));
@@ -3663,7 +3735,7 @@ mod tests {
         let chat = || receiver.store.conversation(&alice_id).unwrap().unwrap();
         assert_eq!((chat().unread, chat().unread_reactions), (0, 1));
         // Reading the chat tells our phone, which stops notifying about it.
-        let read = receiver.store.mark_read(&alice_id).unwrap();
+        let read = receiver.store.mark_read(&alice_id, None).unwrap();
         assert_eq!(read.reacted, [(us.clone(), 500)]);
         assert_eq!(chat().unread_reactions, 0);
     }

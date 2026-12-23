@@ -8,6 +8,7 @@ use crate::early_changes;
 use crate::groups::{GroupChange, GroupState, GroupUpdate, describe_change};
 use crate::link_previews::{self, LinkPreview, NewLinkPreview};
 use crate::long_text;
+use crate::receipts::{self, ReceiptKind};
 use crate::safety::VerifiedState;
 use crate::sealed_sender::SealedSender;
 use crate::call_history::CallItem;
@@ -2353,41 +2354,65 @@ impl Store {
         Ok(())
     }
 
-    /// Marks a conversation read, its messages, their edits and the
-    /// reactions in it.
-    pub fn mark_read(&self, conversation_id: &str) -> Result<ChatRead> {
-        let connection = self.connection();
+    /// We read a conversation here, up to the message `until` or all of
+    /// it: its messages, their edits and the reactions to them. Those it
+    /// matters to get told. Mirrors Signal-Desktop's
+    /// markConversationRead.
+    pub fn mark_read(&self, conversation_id: &str, until: Option<i64>) -> Result<ChatRead> {
+        // Who sent a message request doesn't learn that we read it until
+        // it's accepted.
+        let accepted = self.is_accepted(conversation_id)?;
+        let now = now_millis();
+        let mut connection = self.connection();
+        let connection = connection.savepoint()?;
+        let until: i64 = match until {
+            Some(id) => connection
+                .query_row("SELECT sent_at FROM messages WHERE id = ?1", [id], |row| row.get(0))
+                .optional()?
+                .unwrap_or_default(),
+            None => i64::MAX,
+        };
         // The unread ones only: SQLite would go through every message they
         // sent by `messages_by_direction`.
         let mut statement = connection.prepare(
             "SELECT author, sent_at FROM messages INDEXED BY unread_messages
-             WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0 AND kind = 0
+             WHERE conversation_id = ?1 AND sent_at <= ?2
+                AND read = 0 AND outgoing = 0 AND kind = 0
              UNION ALL
              SELECT author, edited_at FROM messages INDEXED BY unread_edits
-             WHERE conversation_id = ?1 AND edit_unread = 1",
+             WHERE conversation_id = ?1 AND sent_at <= ?2 AND edit_unread = 1",
         )?;
         let messages = statement
-            .query_map([conversation_id], |row| {
+            .query_map(params![conversation_id, until], |row| {
                 Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
             })?
-            .collect::<std::result::Result<_, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(statement);
         let mut statement = connection.prepare(
             "SELECT DISTINCT m.author, COALESCE(m.edited_at, m.sent_at)
              FROM reactions r INDEXED BY unread_reactions
              JOIN messages m ON m.id = r.message_id
-             WHERE r.unread = 1 AND m.conversation_id = ?1",
+             WHERE r.unread = 1 AND m.conversation_id = ?1 AND m.sent_at <= ?2",
         )?;
         let reacted = statement
-            .query_map([conversation_id], |row| {
+            .query_map(params![conversation_id, until], |row| {
                 Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
             })?
-            .collect::<std::result::Result<_, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(statement);
         connection.execute(
             "UPDATE conversations SET marked_unread = 0 WHERE id = ?1",
             [conversation_id],
         )?;
-        mark_messages_read(&connection, conversation_id, i64::MAX)?;
-        start_expiry(&connection, conversation_id, now_millis())?;
+        mark_messages_read(&connection, conversation_id, until)?;
+        start_expiry(&connection, conversation_id, now)?;
+        for read in [&messages, &reacted] {
+            receipts::queue(&connection, ReceiptKind::ReadSync, conversation_id, read, now)?;
+        }
+        if accepted {
+            receipts::queue(&connection, ReceiptKind::Read, conversation_id, &messages, now)?;
+        }
+        connection.commit()?;
         Ok(ChatRead { messages, reacted })
     }
 
@@ -3186,7 +3211,7 @@ mod tests {
         assert_eq!(conversation.unread, 5);
         assert_eq!(conversation.preview, "message 4");
         assert_eq!(conversation.last_activity, 104);
-        store.mark_read("them").unwrap();
+        store.mark_read("them", None).unwrap();
         assert_eq!(store.conversations().unwrap()[0].unread, 0);
     }
 
@@ -3236,7 +3261,7 @@ mod tests {
         store.ensure_conversation("them", ConversationKind::Direct).unwrap();
         let id = store.insert_message(&message("them", 100, "helo")).unwrap().unwrap().id;
         let read = |sent_at: &[u64]| {
-            let read = store.mark_read("them").unwrap().messages;
+            let read = store.mark_read("them", None).unwrap().messages;
             assert_eq!(read.iter().map(|(_, sent_at)| *sent_at).collect::<Vec<_>>(), sent_at);
         };
         read(&[100]);
@@ -3605,7 +3630,7 @@ mod tests {
         assert_eq!(state(&store), (true, true));
         // Ours stay while the phone says the same again...
         store.set_archived("them", false).unwrap();
-        store.mark_read("them").unwrap();
+        store.mark_read("them", None).unwrap();
         store.apply_phone_archived("them", true).unwrap();
         store.apply_phone_marked_unread("them", true).unwrap();
         assert_eq!(state(&store), (false, false));

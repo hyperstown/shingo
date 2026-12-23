@@ -410,8 +410,12 @@ enum Payload<'a> {
         online: bool,
         hint: ContentHint,
     },
-    /// A data message, which we can send again when it doesn't decrypt.
-    Data(&'a [u8]),
+    /// What we can send again when it doesn't decrypt, with a group
+    /// member's token as above.
+    Data {
+        plaintext: &'a [u8],
+        token: Option<GroupSendFullToken>,
+    },
     SyncToOurDevices(&'a [u8]),
     /// Dropped by the server for devices that aren't connected.
     Online(&'a [u8]),
@@ -422,6 +426,15 @@ enum Payload<'a> {
         group_id: Option<&'a [u8]>,
         token: Option<GroupSendFullToken>,
     },
+}
+
+impl<'a> Payload<'a> {
+    fn data(plaintext: &'a [u8]) -> Self {
+        Self::Data {
+            plaintext,
+            token: None,
+        }
+    }
 }
 
 /// How a message goes: Signal's content hint, whether it's only for
@@ -568,7 +581,7 @@ impl Outgoing {
                 let mut results = Vec::new();
                 for recipient in recipients {
                     let result = self
-                        .deliver(chat, recipient, timestamp, Payload::Data(&padded), true)
+                        .deliver(chat, recipient, timestamp, Payload::data(&padded), true)
                         .await;
                     results.push((recipient, result));
                 }
@@ -801,8 +814,8 @@ impl Outgoing {
             })),
             ..Default::default()
         };
-        self.send_to(chat, destination, timestamp, Payload::Message(&pad(&content)), false)
-            .await
+        let chat_id = destination.service_id_string();
+        self.send_kept(chat, destination, timestamp, &content, &chat_id, None).await
     }
 
     /// Tells someone, or a group's members, that we started or stopped
@@ -1337,9 +1350,38 @@ impl Outgoing {
                 online: false,
                 hint: ContentHint::Resendable,
             },
-            None => Payload::Data(&padded),
+            None => Payload::data(&padded),
         };
         self.send_to(chat, recipient, timestamp, payload, sent.urgent).await
+    }
+
+    /// Sends one person something that doesn't show as a message, and
+    /// keeps it for when they can't decrypt it, like Signal-Desktop does
+    /// with all but calls and typing (`handleMessageSend`). Told that it
+    /// can't be sent again, they would see that a message got lost.
+    async fn send_kept(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        recipient: ServiceId,
+        timestamp: u64,
+        content: &proto::Content,
+        conversation_id: &str,
+        token: Option<GroupSendFullToken>,
+    ) -> Result<()> {
+        let payload = Payload::Data {
+            plaintext: &pad(content),
+            token,
+        };
+        self.send_to(chat, recipient, timestamp, payload, false).await?;
+        self.store.log_sent(
+            timestamp,
+            conversation_id,
+            &content.encode_to_vec(),
+            false,
+            &[recipient.service_id_string()],
+            now_millis(),
+        )?;
+        Ok(())
     }
 
     /// The group's endorsement to write to one of its members with.
@@ -1468,15 +1510,21 @@ impl Outgoing {
             .await
     }
 
-    /// Tells `author` we read, or played, their messages sent at
-    /// `timestamps`.
+    /// Tells `author` we got, read or played their messages sent at
+    /// `timestamps` in a chat, a group with this master key if it is one.
     pub async fn send_receipt(
         &self,
         chat: &AuthenticatedChatConnection,
         author: ServiceId,
         timestamps: Vec<u64>,
         kind: proto::receipt_message::Type,
+        conversation_id: &str,
+        master_key: Option<&[u8]>,
     ) -> Result<()> {
+        let token = match master_key.and_then(GroupTarget::of) {
+            Some(group) => self.member_token(&group, author)?,
+            None => None,
+        };
         let content = proto::Content {
             content: Some(proto::content::Content::ReceiptMessage(proto::ReceiptMessage {
                 r#type: Some(kind.into()),
@@ -1484,8 +1532,7 @@ impl Outgoing {
             })),
             ..Default::default()
         };
-        self.send_to(chat, author, now_millis(), Payload::Message(&pad(&content)), false)
-            .await
+        self.send_kept(chat, author, now_millis(), &content, conversation_id, token).await
     }
 
     /// Tells our other devices which messages we read here.
@@ -1680,8 +1727,8 @@ impl Outgoing {
             content: Some(proto::content::Content::NullMessage(null_message.clone())),
             ..Default::default()
         };
-        self.send_to(chat, contact, now_millis(), Payload::Message(&pad(&content)), false)
-            .await?;
+        let chat_id = contact.service_id_string();
+        self.send_kept(chat, contact, now_millis(), &content, &chat_id, None).await?;
         let sync = proto::Content {
             content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
                 content: Some(proto::sync_message::Content::Verified(proto::Verified {
@@ -1799,8 +1846,8 @@ impl Outgoing {
             Payload::Message(plaintext) => {
                 (plaintext, false, false, None, None, ContentHint::Default)
             }
-            Payload::Data(plaintext) => {
-                (plaintext, false, false, None, None, ContentHint::Resendable)
+            Payload::Data { plaintext, token } => {
+                (plaintext, false, false, None, token, ContentHint::Resendable)
             }
             Payload::Group {
                 plaintext,

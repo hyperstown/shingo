@@ -506,6 +506,19 @@ const MIGRATIONS: &[&str] = &[
         until INTEGER NOT NULL,
         PRIMARY KEY (sent_at, recipient)
     ) WITHOUT ROWID;",
+    // 47: receipts and what we read here, waiting to be sent
+    // (`receipts.rs`).
+    "CREATE TABLE receipts_to_send (
+        id INTEGER PRIMARY KEY,
+        kind INTEGER NOT NULL,
+        conversation_id TEXT NOT NULL,
+        author TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        queued_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        retry_at INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (kind, author, sent_at)
+    );",
 ];
 
 const AVATARS_DIR: &str = "avatars";

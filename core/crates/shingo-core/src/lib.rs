@@ -40,6 +40,7 @@ mod polls;
 mod proto;
 mod protocol_store;
 mod provisioning;
+mod receipts;
 mod receiver;
 mod safety;
 mod sealed_sender;
@@ -77,8 +78,8 @@ use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, Ne
 use crate::net::Network;
 use crate::outbox::Extras;
 use crate::outgoing::{Destination, Outbound, Outgoing, SendError, Thread};
-use crate::proto::receipt_message::Type as ReceiptType;
 use crate::protocol_store::ProtocolStore;
+use crate::receipts::ReceiptKind;
 use crate::receiver::Receiver;
 use crate::store::{IdentityKind, Store};
 
@@ -227,8 +228,11 @@ pub enum Command {
         before_id: Option<i64>,
         limit: u32,
     },
+    /// We read a chat up to the message `until`, or all of it.
     MarkRead {
         conversation_id: String,
+        #[serde(default)]
+        until: Option<i64>,
     },
     /// `quote` is the message this one replies to.
     SendText {
@@ -898,6 +902,8 @@ pub(crate) struct Wanted {
     pub device_name: tokio::sync::Notify,
     /// There's something to send, or we're connected to.
     pub outbox: tokio::sync::Notify,
+    /// The same for receipts, or we have all the server had for us.
+    pub receipts: tokio::sync::Notify,
     /// A message didn't decrypt, or we have all the server had for us and
     /// can ask for those.
     pub decryption_errors: tokio::sync::Notify,
@@ -2269,144 +2275,32 @@ impl Shared {
         Ok((long_text::trim(body), Some(pointer)))
     }
 
-    /// Tells the authors (if our account sends read receipts) and our other
-    /// devices that we read these messages; the messages whose reactions
-    /// we saw go to our devices only. Mirrors Signal-Desktop's
-    /// `sendReadReceiptsFor` and read syncs.
-    async fn send_read_receipts(&self, read: messages::ChatRead, receipts: bool) {
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        let messages::ChatRead { messages: read, reacted } = read;
-        let mut synced = read.clone();
-        synced.extend(reacted.into_iter().filter(|target| !read.contains(target)));
-        if synced.is_empty() {
-            return;
-        }
-        let _queue = self.send_queue.lock().await;
-        if let Err(error) = outgoing.send_read_sync(&chat, &synced).await {
-            log::warn!("failed to sync read messages to our devices: {error}");
-        }
-        if !receipts {
-            return;
-        }
-        let enabled = self
-            .account()
-            .is_some_and(|account| account::read_receipts(&self.store, &account));
-        if !enabled {
-            log::info!("not sending read receipts, they are turned off for this account");
-            return;
-        }
-        let mut by_author = std::collections::BTreeMap::<String, Vec<u64>>::new();
-        for (author, sent_at) in read {
-            by_author.entry(author).or_default().push(sent_at);
-        }
-        for (author, timestamps) in by_author {
-            let Some(author) = ServiceId::parse_from_service_id_string(&author) else {
-                continue;
-            };
-            if let Err(error) = outgoing
-                .send_receipt(&chat, author, timestamps, ReceiptType::Read)
-                .await
-            {
-                log::warn!("failed to send a read receipt: {error}");
+    /// We played a voice message, like Signal-Desktop's `markViewed`
+    /// (ts/state/ducks/conversations.preload.ts).
+    fn mark_viewed(&self, message_id: i64) {
+        match self.store.mark_viewed(message_id) {
+            Ok(Some(message)) => {
+                self.push_message(message_id);
+                // Ours are synced with our own ACI as their author.
+                self.queue_viewed(&message, ReceiptKind::ViewedSync);
             }
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
         }
     }
 
-    /// We played a voice message: tells its author (if our account sends
-    /// read receipts) and our other devices. Mirrors Signal-Desktop's
-    /// `markViewed` (ts/state/ducks/conversations.preload.ts).
-    async fn mark_viewed(self: Arc<Self>, message_id: i64) {
-        let message = match self.store.mark_viewed(message_id) {
-            Ok(Some(message)) => message,
-            Ok(None) => return,
-            Err(error) => {
-                log::error!("database error: {error}");
-                return;
+    /// Erases a view-once photo or video we opened; its sender learns we
+    /// viewed it, and our other devices erase it too, like Signal-Desktop's
+    /// `markViewOnceMessageViewed`.
+    fn open_view_once(&self, message_id: i64) {
+        match self.store.open_view_once(message_id) {
+            Ok(Some(message)) => {
+                self.push_message(message_id);
+                self.push_conversation(&message.conversation_id);
+                self.queue_viewed(&message, ReceiptKind::ViewOnceOpenSync);
             }
-        };
-        self.push_message(message_id);
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        let _queue = self.send_queue.lock().await;
-        // Ours are synced with our own ACI as their author.
-        let viewed = [(message.author.clone(), message.sent_at)];
-        if let Err(error) = outgoing.send_viewed_sync(&chat, &viewed).await {
-            log::warn!("failed to sync a played voice message to our devices: {error}");
-        }
-        if message.outgoing {
-            return;
-        }
-        let enabled = self
-            .account()
-            .is_some_and(|account| account::read_receipts(&self.store, &account))
-            && self
-                .store
-                .is_accepted(&message.conversation_id)
-                .unwrap_or_default();
-        let Some(author) = ServiceId::parse_from_service_id_string(&message.author) else {
-            return;
-        };
-        if enabled
-            && let Err(error) = outgoing
-                .send_receipt(&chat, author, vec![message.sent_at], ReceiptType::Viewed)
-                .await
-        {
-            log::warn!("failed to send a viewed receipt: {error}");
-        }
-    }
-
-    /// Erases a view-once photo or video we opened, then tells its sender
-    /// we viewed it and our other devices to erase it too, like
-    /// Signal-Desktop's `markViewOnceMessageViewed`.
-    async fn open_view_once(self: Arc<Self>, message_id: i64) {
-        let message = match self.store.open_view_once(message_id) {
-            Ok(Some(message)) => message,
-            Ok(None) => return,
-            Err(error) => {
-                log::error!("database error: {error}");
-                return;
-            }
-        };
-        self.push_message(message_id);
-        self.push_conversation(&message.conversation_id);
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        let _queue = self.send_queue.lock().await;
-        let Some(author) = ServiceId::parse_from_service_id_string(&message.author) else {
-            return;
-        };
-        let enabled = self
-            .account()
-            .is_some_and(|account| account::read_receipts(&self.store, &account))
-            && self
-                .store
-                .is_accepted(&message.conversation_id)
-                .unwrap_or_default();
-        if enabled
-            && let Err(error) = outgoing
-                .send_receipt(&chat, author, vec![message.sent_at], ReceiptType::Viewed)
-                .await
-        {
-            log::warn!("failed to send a viewed receipt: {error}");
-        }
-        if let Err(error) = outgoing
-            .send_view_once_open_sync(&chat, &message.author, message.sent_at)
-            .await
-        {
-            log::warn!("failed to sync an opened view-once message: {error}");
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
         }
     }
 
@@ -5117,6 +5011,7 @@ impl Shared {
                 tokio::spawn(shared.clone().run_decryption_errors()),
                 tokio::spawn(shared.clone().sweep()),
                 tokio::spawn(shared.clone().run_outbox()),
+                tokio::spawn(shared.clone().run_receipts()),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
@@ -5811,12 +5706,12 @@ impl Core {
                 });
             }
             Command::MarkViewed { message_id } => {
-                self.runtime
-                    .spawn(self.shared.clone().mark_viewed(message_id));
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || shared.mark_viewed(message_id));
             }
             Command::OpenViewOnce { message_id } => {
-                self.runtime
-                    .spawn(self.shared.clone().open_view_once(message_id));
+                let shared = self.shared.clone();
+                self.runtime.spawn_blocking(move || shared.open_view_once(message_id));
             }
             Command::SearchMessages {
                 query,
@@ -5949,25 +5844,19 @@ impl Core {
                     }
                 });
             }
-            Command::MarkRead { conversation_id } => {
+            Command::MarkRead {
+                conversation_id,
+                until,
+            } => {
                 let shared = self.shared.clone();
-                self.runtime.spawn(async move {
-                    let read = match shared.store.mark_read(&conversation_id) {
-                        Ok(read) => read,
-                        Err(error) => {
-                            log::error!("database error: {error}");
-                            return;
+                self.runtime.spawn_blocking(move || {
+                    match shared.store.mark_read(&conversation_id, until) {
+                        Ok(_) => {
+                            shared.push_conversation(&conversation_id);
+                            shared.wanted.expiry.notify_one();
+                            shared.wanted.receipts.notify_one();
                         }
-                    };
-                    shared.push_conversation(&conversation_id);
-                    shared.wanted.expiry.notify_one();
-                    if !read.messages.is_empty() || !read.reacted.is_empty() {
-                        // A message request's senders don't learn we read
-                        // it until it's accepted, like Signal-Desktop's
-                        // markConversationRead.
-                        let accepted =
-                            shared.store.is_accepted(&conversation_id).unwrap_or_default();
-                        shared.send_read_receipts(read, accepted).await;
+                        Err(error) => log::error!("database error: {error}"),
                     }
                 });
             }

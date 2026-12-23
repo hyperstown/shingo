@@ -131,6 +131,7 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         shared.set_connection_state(ConnectionState::Updating);
         *shared.chat.write().await = Some(connection.clone());
         shared.wanted.outbox.notify_one();
+        shared.wanted.receipts.notify_one();
         receive(&shared, &receiver, incoming).await;
         *shared.chat.write().await = None;
         connection.disconnect().await;
@@ -230,6 +231,7 @@ pub(crate) async fn receive(
                 shared.wanted.groups.notify_one();
                 shared.wanted.profiles.notify_one();
                 shared.wanted.decryption_errors.notify_one();
+                shared.wanted.receipts.notify_one();
             }
             Incoming::Closed(cause) => {
                 log::info!(

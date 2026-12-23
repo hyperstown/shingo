@@ -297,7 +297,7 @@ mod tests {
         incoming(&store, 200, 0);
         assert_eq!(store.next_expiry().unwrap(), None);
 
-        store.mark_read("them").unwrap();
+        store.mark_read("them", None).unwrap();
         let expires_at = store.message(message.id).unwrap().unwrap().expires_at.unwrap();
         assert_eq!(store.next_expiry().unwrap(), Some(expires_at));
         assert!(store.expired_messages(expires_at - 1).unwrap().is_empty());

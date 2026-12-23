@@ -455,7 +455,7 @@ mod tests {
         until(|| notices(&us, &alice) == (vec![LOST.to_owned()], 1)).await;
         assert!(us.last(&alice).alert);
         us.shared.store.forget_decryption_error(&alice, 1, 4000).unwrap();
-        us.shared.store.mark_read(&alice).unwrap();
+        us.shared.store.mark_read(&alice, None).unwrap();
         assert_eq!(notices(&us, &alice).1, 0);
 
         // An hour later the second isn't there either.

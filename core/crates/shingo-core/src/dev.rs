@@ -190,7 +190,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         }
     }
     let dana = "00000000-0000-4000-8000-0000000000d4";
-    store.mark_read(dana)?;
+    store.mark_read(dana, None)?;
     // It can be sent again.
     for message in store.messages(dana, None, 1)? {
         let data = proto::DataMessage {

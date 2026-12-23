@@ -110,6 +110,14 @@ closes the socket once its data is closed, and the new one goes on.
   `early_receipts`, and they apply when the message or that version of it
   is stored, before it shows (`Receiver::new_message_events`, Desktop's
   `modifyTargetMessage`). Pins don't wait there either.
+- Receipts and what we tell our other devices we read, played or opened
+  wait in `receipts_to_send` (`receipts.rs`, Desktop's
+  `conversationJobQueue/sendReceipts` and `readSyncJobQueue`): queued with
+  what they're about, sent in batches of up to 100 once we're connected,
+  and tried for a day. Delivery receipts are for sealed messages in
+  accepted chats and wait until the server's queue is empty; read and
+  viewed ones need the account's setting. Someone whose key changed gets
+  none until it's approved.
 - What another device read, with everything before it in the chat, counts
   down from when it was read (`Store::read_elsewhere`, Desktop's
   `ReadSyncs`), and moves back a countdown we started later.
