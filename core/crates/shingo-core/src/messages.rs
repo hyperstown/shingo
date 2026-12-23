@@ -240,6 +240,32 @@ pub struct Revision {
     pub body_ranges: Vec<BodyRange>,
 }
 
+/// Which of a chat's messages to load: as many as asked for, or that many
+/// on each side of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    /// Where a chat opens: at the oldest unread message, at the start of a
+    /// message request, else at the newest. Mirrors Signal-Desktop's
+    /// `loadNewestMessages`.
+    Opening,
+    Newest,
+    Before(i64),
+    After(i64),
+    Around(i64),
+}
+
+/// Some of a chat's messages, oldest first.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Messages {
+    pub messages: Vec<Message>,
+    /// Whether the chat has older ones, or newer.
+    pub older: bool,
+    pub newer: bool,
+    /// The oldest unread one in the chat, when it's opened or jumped in.
+    pub unread: Option<i64>,
+}
+
 /// A message the chat list's search found.
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchResult {
@@ -612,20 +638,57 @@ fn is_alert(change: &GroupChange) -> bool {
         .any(|update| matches!(update, GroupUpdate::DeliveryIssue { .. }))
 }
 
+/// Keeps the next id, for a message that didn't decrypt and may come
+/// again: it's the counter Signal-Desktop's `received_at` is.
+pub(crate) fn keep_place(connection: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    let place = connection
+        .query_row(
+            "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'messages' RETURNING seq",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(place) = place {
+        return Ok(place);
+    }
+    connection.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('messages', 1)", [])?;
+    Ok(1)
+}
+
+/// Whether a message that came again can still take its place: not when
+/// what came after it was seen, or this one never would be. Mirrors the
+/// `wasOpened` of Signal-Desktop's retryPlaceholders.
+fn place_is_free(
+    connection: &rusqlite::Connection,
+    conversation_id: &str,
+    place: i64,
+) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM messages WHERE id = ?2)
+            AND NOT EXISTS (SELECT 1 FROM messages
+                WHERE conversation_id = ?1 AND id > ?2 AND read = 1 AND kind != ?3)",
+        params![conversation_id, place, KIND_GROUP_CHANGE],
+        |row| row.get(0),
+    )
+}
+
 /// Stores a message and its attachments unless we have it already, and
-/// moves its chat up. Returns its id if it was new.
+/// moves its chat up. Returns its id if it was new: the next one, or
+/// `place`.
 pub(crate) fn insert_message_row(
     connection: &rusqlite::Connection,
     message: &NewMessage<'_>,
     read: bool,
+    place: Option<i64>,
 ) -> Result<Option<i64>> {
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO messages
             (conversation_id, author, author_device, sent_at, received_at,
              outgoing, body, status, read, quote_sent_at, quote_author,
              quote_text, quote_content_type, quote_file_name, expire_timer, expires_at,
-             body_ranges)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             body_ranges, id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+             ?18)",
         params![
             message.conversation_id,
             message.author,
@@ -646,6 +709,7 @@ pub(crate) fn insert_message_row(
             message.expire_timer,
             message.expires_at.map(|at| at as i64),
             ranges_column(message.body_ranges)?,
+            place,
         ],
     )?;
     if inserted == 0 {
@@ -869,7 +933,7 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT DISTINCT server_guid FROM messages
              WHERE conversation_id = ?1 AND outgoing = 0 AND server_guid IS NOT NULL
-             ORDER BY received_at DESC, sent_at DESC
+             ORDER BY id DESC
              LIMIT 3",
         )?;
         let guids = statement
@@ -988,7 +1052,7 @@ impl Store {
              FROM messages
              WHERE kind = 0 AND deleted = 0 AND body IS NOT NULL AND body != ''
                 AND (?1 IS NULL OR conversation_id = ?1)
-             ORDER BY sent_at DESC",
+             ORDER BY id DESC",
         )?;
         let limit = if conversation_id.is_some() {
             CHAT_SEARCH_LIMIT
@@ -1246,8 +1310,23 @@ impl Store {
     /// Stores a message unless we already have it, which happens when the
     /// server redelivers. Returns the stored message if it was new.
     pub fn insert_message(&self, message: &NewMessage<'_>) -> Result<Option<Message>> {
+        self.insert_message_at(message, None)
+    }
+
+    /// The same, for one that came again and may have a place kept.
+    pub fn insert_message_at(
+        &self,
+        message: &NewMessage<'_>,
+        place: Option<i64>,
+    ) -> Result<Option<Message>> {
         let connection = self.connection();
-        let Some(id) = insert_message_row(&connection, message, message.outgoing)? else {
+        let place = match place {
+            Some(place) if place_is_free(&connection, message.conversation_id, place)? => {
+                Some(place)
+            }
+            _ => None,
+        };
+        let Some(id) = insert_message_row(&connection, message, message.outgoing, place)? else {
             return Ok(None);
         };
         if message.outgoing {
@@ -1408,35 +1487,73 @@ impl Store {
         before_id: Option<i64>,
         limit: u32,
     ) -> Result<Vec<Message>> {
+        let page = before_id.map_or(Page::Newest, Page::Before);
+        self.load_messages(conversation_id, page, limit, |loaded| loaded.messages)
+    }
+
+    /// Some of a chat's messages in the order they came, which is that of
+    /// their ids: like in Signal's apps, one that was long on its way is
+    /// among the newest and not where nobody looks anymore.
+    ///
+    /// Nothing changes until `then` is done with them: events about what
+    /// changes later come after the one it pushes.
+    pub fn load_messages<R>(
+        &self,
+        conversation_id: &str,
+        page: Page,
+        limit: u32,
+        then: impl FnOnce(Messages) -> R,
+    ) -> Result<R> {
         let connection = self.connection();
-        // Older than the message given in the order they show, by when
-        // they were sent: ids are the order they came in, and a history
-        // transfer or a late envelope brings older ones after newer.
-        let before = match before_id {
-            Some(id) => connection
-                .query_row("SELECT sent_at FROM messages WHERE id = ?1", [id], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .optional()?
-                .map(|sent_at| (sent_at, id)),
-            None => None,
+        let request = page == Page::Opening && is_message_request(&connection, conversation_id)?;
+        let unread = match page {
+            Page::Opening | Page::Around(_) if !request => {
+                oldest_unread(&connection, conversation_id)?
+            }
+            _ => None,
         };
-        let (sent_at, id) = before.unwrap_or((i64::MAX, i64::MAX));
-        let mut statement = connection.prepare(&format!(
-            "{MESSAGE_QUERY}
-             WHERE conversation_id = ?1 AND (sent_at, id) < (?2, ?3)
-             ORDER BY sent_at DESC, id DESC
-             LIMIT ?4"
-        ))?;
-        let rows = statement
-            .query_map(params![conversation_id, sent_at, id, limit], message_from_row)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut result = rows
-            .into_iter()
-            .map(|row| self.finish_message(&connection, row))
-            .collect::<Result<Vec<_>>>()?;
-        result.reverse();
-        Ok(result)
+        let page = match page {
+            Page::Opening if request => Page::After(0),
+            Page::Opening => unread.map_or(Page::Newest, Page::Around),
+            page => page,
+        };
+        let load = |condition: &str, id: i64, limit: u32| -> Result<Vec<Message>> {
+            connection
+                .prepare(&format!(
+                    "{MESSAGE_QUERY} WHERE conversation_id = ?1 AND {condition} LIMIT ?3"
+                ))?
+                .query_map(params![conversation_id, id, limit], message_from_row)?
+                .map(|row| self.finish_message(&connection, row?))
+                .collect()
+        };
+        let before = |id, limit| load("id < ?2 ORDER BY id DESC", id, limit);
+        let after = |id| load("id > ?2 ORDER BY id", id, limit);
+        let (before, after) = match page {
+            Page::Opening | Page::Newest => (before(i64::MAX, limit)?, Vec::new()),
+            Page::Before(id) => (before(id, limit)?, Vec::new()),
+            Page::After(id) => (Vec::new(), after(id)?),
+            Page::Around(id) => (before(id + 1, limit + 1)?, after(id)?),
+        };
+        let messages: Vec<_> = before.into_iter().rev().chain(after).collect();
+        let exists = |condition: &str, message: Option<&Message>| -> Result<bool> {
+            let Some(message) = message else {
+                return Ok(false);
+            };
+            Ok(connection.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM messages
+                     WHERE conversation_id = ?1 AND {condition})"
+                ),
+                params![conversation_id, message.id],
+                |row| row.get(0),
+            )?)
+        };
+        Ok(then(Messages {
+            older: exists("id < ?2", messages.first())?,
+            newer: exists("id > ?2", messages.last())?,
+            messages,
+            unread,
+        }))
     }
 
     pub fn message(&self, id: i64) -> Result<Option<Message>> {
@@ -1914,7 +2031,8 @@ impl Store {
         connection.execute("DELETE FROM messages WHERE id = ?1", [id])?;
         connection.execute(
             "UPDATE conversations SET last_activity = COALESCE(
-                (SELECT MAX(sent_at) FROM messages WHERE conversation_id = ?1), 0)
+                (SELECT sent_at FROM messages WHERE conversation_id = ?1
+                 ORDER BY id DESC LIMIT 1), 0)
              WHERE id = ?1",
             [&message.conversation_id],
         )?;
@@ -1936,7 +2054,7 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT author, sent_at, expire_timer FROM messages
              WHERE conversation_id = ?1 AND kind = 0 AND (NOT ?2 OR expire_timer = 0)
-             ORDER BY received_at DESC, id DESC
+             ORDER BY id DESC
              LIMIT ?3",
         )?;
         let rows = statement
@@ -1951,51 +2069,49 @@ impl Store {
         Ok(rows)
     }
 
-    /// When the newest of these messages, which another device named, was
-    /// sent, if we have any of them in the chat.
+    /// The newest of these messages, which another device named, if we have
+    /// any of them in the chat.
     pub fn newest_of(
         &self,
         conversation_id: &str,
         messages: &[(String, u64)],
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<i64>> {
         let connection = self.connection();
         let mut newest = None;
         for (author, sent_at) in messages {
             let Some(id) = sent_message(&connection, author, *sent_at)? else {
                 continue;
             };
-            let found = connection
-                .query_row(
-                    "SELECT sent_at FROM messages WHERE id = ?1 AND conversation_id = ?2",
-                    params![id, conversation_id],
-                    |row| Ok(row.get::<_, i64>(0)? as u64),
-                )
-                .optional()?;
-            newest = newest.max(found);
+            let here: bool = connection.query_row(
+                "SELECT conversation_id = ?2 FROM messages WHERE id = ?1",
+                params![id, conversation_id],
+                |row| row.get(0),
+            )?;
+            newest = newest.max(here.then_some(id));
         }
         Ok(newest)
     }
 
-    /// Deletes a chat's messages sent up to `until`, or all of them, with
+    /// Deletes a chat's messages up to `until`, or all of them, with
     /// their files. Unless `keep_in_list`, a chat left without messages
     /// leaves the chat list and the archive until a new one comes, like
     /// Signal's "Delete chat".
     pub fn delete_conversation_messages(
         &self,
         conversation_id: &str,
-        until: Option<u64>,
+        until: Option<i64>,
         keep_in_list: bool,
     ) -> Result<()> {
-        let until = until.map_or(i64::MAX, |until| until.min(i64::MAX as u64) as i64);
+        let until = until.unwrap_or(i64::MAX);
         let files: Vec<String> = {
             let connection = self.connection();
             let mut statement = connection.prepare(
                 "SELECT f FROM (
                     SELECT a.file AS f FROM attachments a JOIN messages m ON m.id = a.message_id
-                    WHERE m.conversation_id = ?1 AND m.sent_at <= ?2
+                    WHERE m.conversation_id = ?1 AND m.id <= ?2
                     UNION ALL
                     SELECT a.thumbnail FROM attachments a JOIN messages m ON m.id = a.message_id
-                    WHERE m.conversation_id = ?1 AND m.sent_at <= ?2)
+                    WHERE m.conversation_id = ?1 AND m.id <= ?2)
                  WHERE f IS NOT NULL",
             )?;
             statement
@@ -2006,14 +2122,15 @@ impl Store {
             let connection = self.connection();
             crate::send_log::forget_sent_in(&connection, conversation_id, until)?;
             connection.execute(
-                "DELETE FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2",
+                "DELETE FROM messages WHERE conversation_id = ?1 AND id <= ?2",
                 params![conversation_id, until],
             )?;
             if !keep_in_list {
                 connection.execute(
                     "UPDATE conversations SET
                         last_activity = COALESCE(
-                            (SELECT MAX(sent_at) FROM messages WHERE conversation_id = ?1), 0),
+                            (SELECT sent_at FROM messages WHERE conversation_id = ?1
+                             ORDER BY id DESC LIMIT 1), 0),
                         archived = archived AND EXISTS (
                             SELECT 1 FROM messages WHERE conversation_id = ?1)
                      WHERE id = ?1",
@@ -2363,24 +2480,18 @@ impl Store {
         // it's accepted.
         let accepted = self.is_accepted(conversation_id)?;
         let now = now_millis();
+        let until = until.unwrap_or(i64::MAX);
         let mut connection = self.connection();
         let connection = connection.savepoint()?;
-        let until: i64 = match until {
-            Some(id) => connection
-                .query_row("SELECT sent_at FROM messages WHERE id = ?1", [id], |row| row.get(0))
-                .optional()?
-                .unwrap_or_default(),
-            None => i64::MAX,
-        };
         // The unread ones only: SQLite would go through every message they
         // sent by `messages_by_direction`.
         let mut statement = connection.prepare(
             "SELECT author, sent_at FROM messages INDEXED BY unread_messages
-             WHERE conversation_id = ?1 AND sent_at <= ?2
+             WHERE conversation_id = ?1 AND id <= ?2
                 AND read = 0 AND outgoing = 0 AND kind = 0
              UNION ALL
              SELECT author, edited_at FROM messages INDEXED BY unread_edits
-             WHERE conversation_id = ?1 AND sent_at <= ?2 AND edit_unread = 1",
+             WHERE conversation_id = ?1 AND id <= ?2 AND edit_unread = 1",
         )?;
         let messages = statement
             .query_map(params![conversation_id, until], |row| {
@@ -2391,8 +2502,8 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT DISTINCT m.author, COALESCE(m.edited_at, m.sent_at)
              FROM reactions r INDEXED BY unread_reactions
-             JOIN messages m ON m.id = r.message_id
-             WHERE r.unread = 1 AND m.conversation_id = ?1 AND m.sent_at <= ?2",
+             CROSS JOIN messages m ON m.id = r.message_id
+             WHERE r.unread = 1 AND m.conversation_id = ?1 AND m.id <= ?2",
         )?;
         let reacted = statement
             .query_map(params![conversation_id, until], |row| {
@@ -2400,20 +2511,24 @@ impl Store {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(statement);
-        connection.execute(
-            "UPDATE conversations SET marked_unread = 0 WHERE id = ?1",
+        let marked = connection.execute(
+            "UPDATE conversations SET marked_unread = 0 WHERE id = ?1 AND marked_unread = 1",
             [conversation_id],
         )?;
-        mark_messages_read(&connection, conversation_id, until)?;
+        let read = mark_messages_read(&connection, conversation_id, until)?;
         start_expiry(&connection, conversation_id, now)?;
-        for read in [&messages, &reacted] {
-            receipts::queue(&connection, ReceiptKind::ReadSync, conversation_id, read, now)?;
+        for seen in [&messages, &reacted] {
+            receipts::queue(&connection, ReceiptKind::ReadSync, conversation_id, seen, now)?;
         }
         if accepted {
             receipts::queue(&connection, ReceiptKind::Read, conversation_id, &messages, now)?;
         }
         connection.commit()?;
-        Ok(ChatRead { messages, reacted })
+        Ok(ChatRead {
+            messages,
+            reacted,
+            changed: read || marked > 0,
+        })
     }
 
     /// Our other device read a message at `read_at`, and with it everything
@@ -2440,9 +2555,9 @@ impl Store {
         }
         let connection = self.connection();
         let chat = &message.conversation_id;
-        mark_messages_read(&connection, chat, message.sent_at as i64)?;
+        mark_messages_read(&connection, chat, message.id)?;
         start_expiry(&connection, chat, read_at)?;
-        start_expiry_earlier(&connection, chat, message.sent_at, read_at)?;
+        start_expiry_earlier(&connection, chat, message.id, read_at)?;
         Ok(())
     }
 
@@ -2460,6 +2575,8 @@ impl Store {
     }
 }
 
+/// Every update of a chat runs this, so it must not go through the chat's
+/// messages: CROSS JOIN keeps SQLite from starting with them.
 const CONVERSATION_QUERY: &str = concat!(
     "SELECT c.id, c.kind, ",
     title_sql!(),
@@ -2505,18 +2622,17 @@ const CONVERSATION_QUERY: &str = concat!(
                 THEN 'Contact'
         END,
         (SELECT COUNT(*) FROM reactions r INDEXED BY unread_reactions
-            JOIN messages rm ON rm.id = r.message_id
+            CROSS JOIN messages rm ON rm.id = r.message_id
             WHERE r.unread = 1 AND rm.conversation_id = c.id),
         (SELECT COUNT(*) FROM messages e INDEXED BY unread_edits
             WHERE e.conversation_id = c.id AND e.edit_unread = 1),
-        EXISTS (SELECT 1 FROM outbox o JOIN messages om ON om.id = o.message_id
+        EXISTS (SELECT 1 FROM outbox o CROSS JOIN messages om ON om.id = o.message_id
                 WHERE o.held = 1 AND om.conversation_id = c.id)
             OR EXISTS (SELECT 1 FROM undelivered u JOIN send_log l ON l.id = u.log_id
                 WHERE u.held = 1 AND l.conversation_id = c.id)
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
-        SELECT l.id FROM messages l WHERE l.conversation_id = c.id
-        ORDER BY l.sent_at DESC, l.id DESC LIMIT 1)
+        SELECT MAX(l.id) FROM messages l WHERE l.conversation_id = c.id)
     LEFT JOIN groups g ON g.id = c.id"
 );
 
@@ -2862,33 +2978,67 @@ pub struct GroupSenders {
 pub struct ChatRead {
     pub messages: Vec<(String, u64)>,
     pub reacted: Vec<(String, u64)>,
+    /// Whether the chat shows differently for it, as notices are read too.
+    pub changed: bool,
 }
 
-/// Messages in a chat sent up to `until` are seen, with their edits and the
-/// reactions to them.
+/// Messages in a chat up to `until` are seen, with their edits and the
+/// reactions to them. Returns whether any of it wasn't.
 fn mark_messages_read(
     connection: &rusqlite::Connection,
     conversation_id: &str,
     until: i64,
-) -> rusqlite::Result<()> {
-    connection.execute(
-        "UPDATE messages SET read = 1
-         WHERE conversation_id = ?1 AND sent_at <= ?2 AND read = 0",
+) -> rusqlite::Result<bool> {
+    let messages = connection.execute(
+        "UPDATE messages INDEXED BY unread_messages SET read = 1
+         WHERE conversation_id = ?1 AND id <= ?2 AND read = 0",
         params![conversation_id, until],
     )?;
-    connection.execute(
+    let edits = connection.execute(
         "UPDATE messages INDEXED BY unread_edits SET edit_unread = 0
-         WHERE conversation_id = ?1 AND sent_at <= ?2 AND edit_unread = 1",
+         WHERE conversation_id = ?1 AND id <= ?2 AND edit_unread = 1",
         params![conversation_id, until],
     )?;
-    connection.execute(
+    let reactions = connection.execute(
         "UPDATE reactions SET unread = 0 WHERE rowid IN (
             SELECT r.rowid FROM reactions r INDEXED BY unread_reactions
-            JOIN messages m ON m.id = r.message_id
-            WHERE r.unread = 1 AND m.conversation_id = ?1 AND m.sent_at <= ?2)",
+            CROSS JOIN messages m ON m.id = r.message_id
+            WHERE r.unread = 1 AND m.conversation_id = ?1 AND m.id <= ?2)",
         params![conversation_id, until],
     )?;
-    Ok(())
+    Ok(messages + edits + reactions > 0)
+}
+
+/// Where a chat opens when there's something unread in it.
+fn oldest_unread(
+    connection: &rusqlite::Connection,
+    conversation_id: &str,
+) -> rusqlite::Result<Option<i64>> {
+    connection.query_row(
+        "SELECT MIN(id) FROM messages INDEXED BY unread_messages
+         WHERE conversation_id = ?1 AND read = 0",
+        [conversation_id],
+        |row| row.get(0),
+    )
+}
+
+/// Whether the chat waits for us to accept it.
+fn is_message_request(
+    connection: &rusqlite::Connection,
+    conversation_id: &str,
+) -> rusqlite::Result<bool> {
+    Ok(connection
+        .query_row(
+            concat!(
+                "SELECT NOT c.blocked AND NOT ",
+                accepted_sql!(),
+                " FROM conversations c WHERE c.id = ?1"
+            ),
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
 }
 
 /// What we know about a group locally.
@@ -3291,22 +3441,120 @@ mod tests {
     }
 
     #[test]
-    fn pages_follow_sent_time_when_messages_came_out_of_order() {
+    fn messages_stay_in_the_order_they_came() {
         let store = Store::open_in_memory().unwrap();
         store.ensure_conversation("them", ConversationKind::Direct).unwrap();
-        // Ids in this order, like a history transfer or a late envelope.
+        // The last one was long on its way.
         for sent_at in [100, 300, 400, 200] {
-            store.insert_message(&message("them", sent_at, "")).unwrap();
+            store.insert_message(&message("them", sent_at, &sent_at.to_string())).unwrap();
         }
-        let mut sent = Vec::new();
-        let mut before = None;
-        loop {
-            let page = store.messages("them", before, 2).unwrap();
-            let Some(oldest) = page.first() else { break };
-            before = Some(oldest.id);
-            sent.splice(0..0, page.iter().map(|message| message.sent_at));
-        }
-        assert_eq!(sent, [100, 200, 300, 400]);
+        let pages = |mut page: Page, next: fn(&Messages) -> Option<Page>| {
+            let mut pages = Vec::new();
+            loop {
+                let loaded = store.load_messages("them", page, 2, |loaded| loaded).unwrap();
+                pages.push(loaded.messages.iter().map(|m| m.sent_at).collect::<Vec<_>>());
+                let Some(more) = next(&loaded) else { break pages };
+                page = more;
+            }
+        };
+        let older = pages(Page::Newest, |page| {
+            page.older.then(|| Page::Before(page.messages[0].id))
+        });
+        assert_eq!(older, [[400, 200], [100, 300]]);
+        let newer = pages(Page::After(0), |page| {
+            page.newer.then(|| Page::After(page.messages[1].id))
+        });
+        assert_eq!(newer, [[100, 300], [400, 200]]);
+
+        // It's the newest in the list too, and reading what came before
+        // doesn't read it.
+        let chat = || store.conversation("them").unwrap().unwrap();
+        assert_eq!((chat().preview.as_str(), chat().last_activity), ("200", 400));
+        let third = store.messages("them", None, 2).unwrap()[0].id;
+        assert_eq!(store.mark_read("them", Some(third)).unwrap().messages.len(), 3);
+        assert_eq!(chat().unread, 1);
+        assert!(!store.mark_read("them", Some(third)).unwrap().changed);
+        assert!(store.mark_read("them", None).unwrap().changed);
+        assert!(!store.mark_read("them", None).unwrap().changed);
+        store.delete_message(third + 1).unwrap();
+        assert_eq!((chat().preview.as_str(), chat().last_activity), ("400", 400));
+    }
+
+    #[test]
+    fn chats_update_without_going_through_their_messages() {
+        let store = Store::open_in_memory().unwrap();
+        let connection = store.connection();
+        let plan: Vec<String> = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {CONVERSATION_QUERY} WHERE c.id = 'them'"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        let all = "USING COVERING INDEX messages_in_chat (conversation_id=?)";
+        let by_chat: Vec<_> = plan.iter().filter(|step| step.contains(all)).collect();
+        // Only to find the newest one.
+        assert!(matches!(by_chat[..], [step] if step.starts_with("SEARCH l ")), "{plan:#?}");
+    }
+
+    #[test]
+    fn chats_open_at_what_wasnt_read() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let ids: Vec<_> = (0..20)
+            .map(|index| {
+                let new = message("them", 100 + index, "hi");
+                store.insert_message(&new).unwrap().unwrap().id
+            })
+            .collect();
+        let opening = || {
+            let page = store.load_messages("them", Page::Opening, 3, |loaded| loaded).unwrap();
+            let shown: Vec<_> = page.messages.iter().map(|message| message.id).collect();
+            (shown, page.older, page.newer, page.unread)
+        };
+        // Someone new: from the start.
+        assert_eq!(opening(), (ids[..3].to_vec(), false, true, None));
+        store.accept("them").unwrap();
+        assert_eq!(opening(), (ids[..4].to_vec(), false, true, Some(ids[0])));
+        store.mark_read("them", Some(ids[9])).unwrap();
+        assert_eq!(opening(), (ids[7..14].to_vec(), true, true, Some(ids[10])));
+        // Jumping elsewhere tells where it was left, too.
+        let around = || store.load_messages("them", Page::Around(ids[1]), 3, |loaded| loaded).unwrap();
+        assert_eq!(around().messages.iter().map(|m| m.id).collect::<Vec<_>>(), ids[..5]);
+        assert_eq!(around().unread, Some(ids[10]));
+        store.mark_read("them", None).unwrap();
+        assert_eq!(opening(), (ids[17..].to_vec(), true, false, None));
+        assert_eq!(around().unread, None);
+
+        // An empty chat has nothing more.
+        store.delete_conversation_messages("them", None, true).unwrap();
+        assert_eq!(opening(), (Vec::new(), false, false, None));
+    }
+
+    /// One that didn't decrypt and came again goes where it would have
+    /// been, unless what's there was seen already.
+    #[test]
+    fn what_comes_again_takes_its_place() {
+        let store = Store::open_in_memory().unwrap();
+        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
+        let bodies = || -> Vec<String> {
+            let messages = store.messages("them", None, 10).unwrap();
+            messages.into_iter().map(|message| message.body).collect()
+        };
+        let insert = |sent_at, body: &str, place| {
+            store.insert_message_at(&message("them", sent_at, body), place).unwrap()
+        };
+        let first = keep_place(&store.connection()).unwrap();
+        insert(200, "second", None).unwrap();
+        let third = keep_place(&store.connection()).unwrap();
+        insert(400, "fourth", None).unwrap();
+        assert!(insert(100, "first", Some(first)).is_some());
+        assert!(insert(100, "first", Some(first)).is_none());
+        assert_eq!(bodies(), ["first", "second", "fourth"]);
+        store.mark_read("them", None).unwrap();
+        assert!(insert(300, "third", Some(third)).is_some());
+        assert_eq!(bodies(), ["first", "second", "fourth", "third"]);
+        assert_eq!(store.conversation("them").unwrap().unwrap().unread, 1);
     }
 
     #[test]
@@ -3701,9 +3949,11 @@ mod tests {
         assert_eq!(store.addressable_messages("them", 5, true).unwrap().len(), 3);
 
         let named = [("them".to_owned(), 200), ("them".to_owned(), 999)];
-        assert_eq!(store.newest_of("them", &named).unwrap(), Some(200));
+        let newest = store.newest_of("them", &named).unwrap();
+        let second = store.messages("them", None, 10).unwrap()[1].id;
+        assert_eq!(newest, Some(second));
 
-        store.delete_conversation_messages("them", Some(200), false).unwrap();
+        store.delete_conversation_messages("them", newest, false).unwrap();
         assert_eq!(store.messages("them", None, 10).unwrap().len(), 2);
         assert_eq!(store.conversation("them").unwrap().unwrap().last_activity, 400);
 

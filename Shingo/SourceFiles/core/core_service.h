@@ -131,9 +131,12 @@ public:
 	void loadConversations();
 	void loadMessages(
 		const QString &conversationId,
-		std::optional<int64> beforeId,
+		Data::MessagesPage page,
 		int limit);
-	void markRead(const QString &conversationId);
+	// We read the chat up to a message, or all of it.
+	void markRead(
+		const QString &conversationId,
+		std::optional<int64> until = std::nullopt);
 	void sendText(
 		const QString &conversationId,
 		const Data::FormattedText &text,

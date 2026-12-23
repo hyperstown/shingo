@@ -482,6 +482,41 @@ void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 	return result;
 }
 
+// "newest", or { "before": id }.
+[[nodiscard]] QCborValue SerializePage(Data::MessagesPage page) {
+	using Type = Data::MessagesPage::Type;
+	switch (page.type) {
+	case Type::Opening: return u"opening"_q;
+	case Type::Newest: return u"newest"_q;
+	case Type::Before: return QCborMap{ { u"before"_q, page.id } };
+	case Type::After: return QCborMap{ { u"after"_q, page.id } };
+	case Type::Around: return QCborMap{ { u"around"_q, page.id } };
+	}
+	Unexpected("Type in SerializePage.");
+}
+
+[[nodiscard]] Data::MessagesPage ParsePage(const QCborValue &value) {
+	using Type = Data::MessagesPage::Type;
+	if (!value.isMap()) {
+		return {
+			.type = (value.toString() == u"newest"_q)
+				? Type::Newest
+				: Type::Opening,
+		};
+	}
+	const auto map = value.toMap();
+	for (const auto &[key, type] : {
+		std::pair{ u"before"_q, Type::Before },
+		std::pair{ u"after"_q, Type::After },
+		std::pair{ u"around"_q, Type::Around },
+	}) {
+		if (const auto id = map[key]; id.isInteger()) {
+			return { .type = type, .id = id.toInteger() };
+		}
+	}
+	return {};
+}
+
 [[nodiscard]] AccountInfo ParseAccount(const QCborMap &map) {
 	return {
 		.aci = map[u"aci"_q].toString(),
@@ -630,13 +665,13 @@ void Service::handleEvent(const QCborMap &event) {
 		_conversationUpdates.fire(
 			ParseConversation(event[u"conversation"_q].toMap()));
 	} else if (type == u"messages"_q) {
-		const auto before = event[u"before_id"_q];
 		_messagesLoaded.fire({
 			.conversationId = event[u"conversation_id"_q].toString(),
-			.beforeId = before.isInteger()
-				? std::make_optional(before.toInteger())
-				: std::nullopt,
+			.page = ParsePage(event[u"page"_q]),
 			.messages = ParseMessages(event[u"messages"_q].toArray()),
+			.older = event[u"older"_q].toBool(),
+			.newer = event[u"newer"_q].toBool(),
+			.unread = event[u"unread"_q].toInteger(),
 		});
 	} else if (type == u"message_added"_q) {
 		_messageAdded.fire(ParseMessage(event[u"message"_q].toMap()));
@@ -949,20 +984,23 @@ void Service::loadConversations() {
 
 void Service::loadMessages(
 		const QString &conversationId,
-		std::optional<int64> beforeId,
+		Data::MessagesPage page,
 		int limit) {
 	send(QCborMap{
 		{ u"type"_q, u"load_messages"_q },
 		{ u"conversation_id"_q, conversationId },
-		{ u"before_id"_q, beforeId ? QCborValue(*beforeId) : QCborValue(nullptr) },
+		{ u"page"_q, SerializePage(page) },
 		{ u"limit"_q, limit },
 	});
 }
 
-void Service::markRead(const QString &conversationId) {
+void Service::markRead(
+		const QString &conversationId,
+		std::optional<int64> until) {
 	send(QCborMap{
 		{ u"type"_q, u"mark_read"_q },
 		{ u"conversation_id"_q, conversationId },
+		{ u"until"_q, until ? QCborValue(*until) : QCborValue(nullptr) },
 	});
 }
 

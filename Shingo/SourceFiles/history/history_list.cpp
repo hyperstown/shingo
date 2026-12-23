@@ -442,7 +442,10 @@ ListWidget::ListWidget(
 		[=] { refreshGifs(); });
 
 	_loading = true;
-	service->loadMessages(_conversationId, std::nullopt, kPageSize);
+	service->loadMessages(
+		_conversationId,
+		{ .type = Data::MessagesPage::Type::Newest },
+		kPageSize);
 }
 
 bool ListWidget::isGroup() const {
@@ -710,9 +713,7 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 
 void ListWidget::applySlice(Data::MessagesSlice &&slice) {
 	_loading = false;
-	if (slice.messages.size() < kPageSize) {
-		_loadedAll = true;
-	}
+	_loadedAll = !slice.older;
 	auto added = std::vector<Element>();
 	for (const auto &message : slice.messages) {
 		const auto known = ranges::any_of(_elements, [&](const Element &e) {
@@ -727,7 +728,8 @@ void ListWidget::applySlice(Data::MessagesSlice &&slice) {
 		return;
 	}
 	const auto wasHeight = height();
-	const auto prepend = slice.beforeId.has_value();
+	const auto prepend = (slice.page.type
+		== Data::MessagesPage::Type::Before);
 	_elements.insert(
 		prepend ? begin(_elements) : end(_elements),
 		std::make_move_iterator(begin(added)),
@@ -752,9 +754,9 @@ void ListWidget::addMessage(const Data::Message &message) {
 	_newestId = std::max(_newestId, message.id);
 	const auto position = ranges::upper_bound(
 		_elements,
-		message.sentAt,
+		message.id,
 		ranges::less(),
-		[](const Element &e) { return e.data.sentAt; });
+		[](const Element &e) { return e.data.id; });
 	const auto index = int(position - begin(_elements));
 	_elements.insert(position, makeElement(message));
 	relayoutFrom(index, true);
@@ -1431,7 +1433,10 @@ void ListWidget::loadOlder() {
 	_loading = true;
 	_session->service()->loadMessages(
 		_conversationId,
-		_elements.front().data.id,
+		{
+			.type = Data::MessagesPage::Type::Before,
+			.id = _elements.front().data.id,
+		},
 		kPageSize);
 }
 

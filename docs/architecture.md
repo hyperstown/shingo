@@ -84,6 +84,14 @@ closes the socket once its data is closed, and the new one goes on.
   after an hour gets the notice "A message from … couldn't be
   delivered", one whose sender didn't say what it was gets it at once.
   When asking fails for good, the session is started anew.
+- Messages are in the order they came, by their ids, as in Desktop by
+  `received_at` (`incrementMessageCounter`): one that was long on its way
+  is among the newest, not above them where nobody would see it. Paging,
+  reading up to a message, deleting a chat up to one and the chat list's
+  last message all go by it. One that doesn't decrypt keeps the next id
+  (`messages.rs` `keep_place`) and gets it when it comes again, unless
+  what's after it was read by then (`place_is_free`, the `wasOpened` of
+  Desktop's `retryPlaceholders`).
 - Content that wasn't encrypted (a `PlaintextContent` envelope, or sealed
   sender's plaintext) is dropped unless it's a retry request, and sender
   keys come only from encrypted content, as Desktop's `wasEncrypted`.

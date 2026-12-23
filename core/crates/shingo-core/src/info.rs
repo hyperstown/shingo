@@ -244,7 +244,7 @@ impl Store {
              WHERE m.conversation_id = ?1 AND m.deleted = 0 AND m.view_once = 0
                 AND a.position >= 0
                 AND a.kind IN ({})
-             ORDER BY m.sent_at DESC, a.position DESC
+             ORDER BY m.id DESC, a.position DESC
              LIMIT {MEDIA_LIMIT}",
             kind.columns(),
         ))?;

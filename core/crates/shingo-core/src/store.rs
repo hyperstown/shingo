@@ -519,6 +519,11 @@ const MIGRATIONS: &[&str] = &[
         retry_at INTEGER NOT NULL DEFAULT 0,
         UNIQUE (kind, author, sent_at)
     );",
+    // 48: a chat's messages in the order they came, by id, which is how
+    // they show; and the id kept for one that didn't decrypt.
+    "CREATE INDEX messages_in_chat ON messages (conversation_id);
+    DROP INDEX messages_by_conversation;
+    ALTER TABLE decryption_errors ADD COLUMN place INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

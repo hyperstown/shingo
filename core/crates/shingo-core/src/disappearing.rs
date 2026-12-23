@@ -48,7 +48,8 @@ pub(crate) fn start_expiry(
 ) -> rusqlite::Result<usize> {
     connection.execute(
         concat!(
-            "UPDATE messages SET expires_at = ?2 + expire_timer * 1000
+            "UPDATE messages INDEXED BY messages_expiry_unstarted
+             SET expires_at = ?2 + expire_timer * 1000
              WHERE conversation_id = ?1 AND read = 1 AND expire_timer > 0 AND expires_at IS NULL
                 AND ",
             sent_sql!()
@@ -57,20 +58,20 @@ pub(crate) fn start_expiry(
     )
 }
 
-/// Moves back the countdowns of a conversation's incoming messages sent up
-/// to `until` that started after `start`, when our other device read them.
+/// Moves back the countdowns of a conversation's incoming messages up to
+/// `until` that started after `start`, when our other device read them.
 pub(crate) fn start_expiry_earlier(
     connection: &rusqlite::Connection,
     conversation_id: &str,
-    until: u64,
+    until: i64,
     start: u64,
 ) -> rusqlite::Result<usize> {
     connection.execute(
         "UPDATE messages INDEXED BY messages_by_expiry
          SET expires_at = ?3 + expire_timer * 1000
          WHERE expires_at > ?3 + expire_timer * 1000 AND expires_at > ?3
-            AND conversation_id = ?1 AND outgoing = 0 AND sent_at <= ?2",
-        params![conversation_id, until as i64, start as i64],
+            AND conversation_id = ?1 AND outgoing = 0 AND id <= ?2",
+        params![conversation_id, until, start as i64],
     )
 }
 
@@ -206,7 +207,8 @@ impl Store {
     pub fn start_pending_expiries(&self, now: u64) -> Result<()> {
         self.connection().execute(
             concat!(
-                "UPDATE messages SET expires_at = ?1 + expire_timer * 1000
+                "UPDATE messages INDEXED BY messages_expiry_unstarted
+                 SET expires_at = ?1 + expire_timer * 1000
                  WHERE read = 1 AND expire_timer > 0 AND expires_at IS NULL AND ",
                 sent_sql!()
             ),

@@ -14,11 +14,11 @@ use libsignal_bridge_types::net::chat::AuthenticatedChatConnection;
 use libsignal_core::ServiceId;
 use libsignal_protocol::{ContentHint, PlaintextContent};
 use rand::Rng as _;
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 
 use crate::connection::ConnectionState;
 use crate::groups::{GroupChange, GroupUpdate};
-use crate::messages::Message;
+use crate::messages::{Message, keep_place};
 use crate::outbox::next_try;
 use crate::outgoing::SendError;
 use crate::store::{self, Store};
@@ -64,10 +64,12 @@ impl Store {
     /// when something that was on its way too has come.
     pub(crate) fn add_decryption_error(&self, error: &DecryptionError) -> store::Result<()> {
         let ask_at = error.since + SECOND + rand::rng().random_range(0..=5) * SECOND;
-        self.connection().execute(
+        let connection = self.connection();
+        let place = keep_place(&connection)?;
+        connection.execute(
             "INSERT INTO decryption_errors
-                (sender, device, sent_at, conversation_id, hint, request, since, ask_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                (sender, device, sent_at, conversation_id, hint, request, since, ask_at, place)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10)
              ON CONFLICT (sender, device, sent_at) DO UPDATE SET
                 conversation_id = excluded.conversation_id, hint = excluded.hint,
                 request = excluded.request, since = excluded.since, attempts = 0,
@@ -83,25 +85,29 @@ impl Store {
                 error.since as i64,
                 ask_at as i64,
                 RETRY_LIMIT,
+                place,
             ],
         )?;
         Ok(())
     }
 
-    /// A message decrypted: it isn't missing, if it was.
+    /// A message decrypted: it isn't missing, if it was. Returns the place
+    /// it had among the others then.
     pub(crate) fn forget_decryption_error(
         &self,
         sender: &str,
         device: u32,
         sent_at: u64,
-    ) -> store::Result<()> {
-        self.connection()
+    ) -> store::Result<Option<i64>> {
+        let place: Option<i64> = self
+            .connection()
             .prepare_cached(
                 "DELETE FROM decryption_errors
-                 WHERE sender = ?1 AND device = ?2 AND sent_at = ?3",
+                 WHERE sender = ?1 AND device = ?2 AND sent_at = ?3 RETURNING place",
             )?
-            .execute(params![sender, device, sent_at as i64])?;
-        Ok(())
+            .query_row(params![sender, device, sent_at as i64], |row| row.get(0))
+            .optional()?;
+        Ok(place.filter(|place| *place > 0))
     }
 
     /// The ones to ask for now, or those asked for that should have come by

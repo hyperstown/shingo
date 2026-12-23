@@ -586,10 +586,31 @@ struct ExportResult {
 	QString error;
 };
 
+// Which of a chat's messages to load: as many as asked for, or that many
+// on each side of the one named.
+struct MessagesPage {
+	enum class Type : uchar {
+		Opening, // At the oldest unread one, or the newest without any.
+		Newest,
+		Before,
+		After,
+		Around,
+	};
+	Type type = Type::Opening;
+	int64 id = 0;
+
+	friend inline bool operator==(
+		const MessagesPage &,
+		const MessagesPage &) = default;
+};
+
 struct MessagesSlice {
 	QString conversationId;
-	std::optional<int64> beforeId;
-	std::vector<Message> messages;
+	MessagesPage page;
+	std::vector<Message> messages; // The oldest first.
+	bool older = false; // Whether the chat has more before these,
+	bool newer = false; // and after them.
+	int64 unread = 0; // The oldest unread one, when opening.
 };
 
 } // namespace Data

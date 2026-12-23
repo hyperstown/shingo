@@ -98,7 +98,7 @@ pub(crate) fn forget_sent_message(
     Ok(())
 }
 
-/// The same for a chat's messages sent up to `until`.
+/// The same for a chat's messages up to `until`.
 pub(crate) fn forget_sent_in(
     connection: &rusqlite::Connection,
     conversation_id: &str,
@@ -106,11 +106,11 @@ pub(crate) fn forget_sent_in(
 ) -> rusqlite::Result<()> {
     connection.execute(
         "DELETE FROM send_log WHERE conversation_id = ?1 AND timestamp IN (
-            SELECT sent_at FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2
-            UNION SELECT edited_at FROM messages WHERE conversation_id = ?1 AND sent_at <= ?2
+            SELECT sent_at FROM messages WHERE conversation_id = ?1 AND id <= ?2
+            UNION SELECT edited_at FROM messages WHERE conversation_id = ?1 AND id <= ?2
                 AND edited_at IS NOT NULL
             UNION SELECT r.sent_at FROM message_revisions r JOIN messages m ON m.id = r.message_id
-            WHERE m.conversation_id = ?1 AND m.sent_at <= ?2)",
+            WHERE m.conversation_id = ?1 AND m.id <= ?2)",
         params![conversation_id, until],
     )?;
     Ok(())

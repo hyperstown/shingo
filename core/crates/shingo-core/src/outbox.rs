@@ -118,9 +118,9 @@ impl Store {
         let connection = self.connection();
         let mut statement = connection.prepare(
             "SELECT o.message_id, m.conversation_id, m.sent_at, o.data, o.thumbnail, o.attempts
-             FROM outbox o JOIN messages m ON m.id = o.message_id
+             FROM outbox o CROSS JOIN messages m ON m.id = o.message_id
              WHERE o.failed = 0 AND o.retry_at <= ?1 AND NOT EXISTS (
-                SELECT 1 FROM outbox p JOIN messages q ON q.id = p.message_id
+                SELECT 1 FROM outbox p CROSS JOIN messages q ON q.id = p.message_id
                 WHERE p.failed = 0 AND p.message_id < o.message_id
                     AND q.conversation_id = m.conversation_id)
              ORDER BY o.message_id",
@@ -279,7 +279,7 @@ impl Store {
     ) -> store::Result<Vec<i64>> {
         let connection = self.connection();
         let mut statement = connection.prepare(
-            "SELECT o.message_id FROM outbox o JOIN messages m ON m.id = o.message_id
+            "SELECT o.message_id FROM outbox o CROSS JOIN messages m ON m.id = o.message_id
              WHERE o.failed = 0 AND (o.queued_at < ?1 OR m.conversation_id = ?2)
              ORDER BY o.message_id",
         )?;

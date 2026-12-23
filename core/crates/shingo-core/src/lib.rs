@@ -74,7 +74,9 @@ use tokio::task::JoinHandle;
 use crate::account::Account;
 use crate::connection::ConnectionState;
 use crate::link_previews::{NewLinkPreview, SignalLink};
-use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
+use crate::messages::{
+    AttachmentKind, AttachmentState, Conversation, Message, NewAttachment, Page,
+};
 use crate::net::Network;
 use crate::outbox::Extras;
 use crate::outgoing::{Destination, Outbound, Outgoing, SendError, Thread};
@@ -223,9 +225,10 @@ pub enum Command {
     /// linking".
     CancelTransfer,
     LoadConversations,
+    /// Answered with `Messages`.
     LoadMessages {
         conversation_id: String,
-        before_id: Option<i64>,
+        page: Page,
         limit: u32,
     },
     /// We read a chat up to the message `until`, or all of it.
@@ -769,10 +772,15 @@ pub enum Event {
         emoji: String,
         message: Message,
     },
+    /// The messages `page` asked for, and whether there are older and newer
+    /// ones; where the chat opens, `unread` is the oldest unread one.
     Messages {
         conversation_id: String,
-        before_id: Option<i64>,
+        page: Page,
         messages: Vec<Message>,
+        older: bool,
+        newer: bool,
+        unread: Option<i64>,
     },
     MessageAdded { message: Message },
     MessageUpdated { message: Message },
@@ -5287,12 +5295,12 @@ impl Core {
             }
             Command::LoadMessages {
                 conversation_id,
-                before_id,
+                page,
                 limit,
             } => {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
-                    if before_id.is_none() {
+                    if page == Page::Opening {
                         let expired = shared
                             .store
                             .expire_profile(&conversation_id, now_millis() - PROFILE_OPEN_AGE);
@@ -5300,12 +5308,20 @@ impl Core {
                             shared.wanted.profiles.notify_one();
                         }
                     }
-                    let messages = shared.store.messages(&conversation_id, before_id, limit);
-                    shared.push_result(messages, |messages| Event::Messages {
-                        conversation_id,
-                        before_id,
-                        messages,
+                    let id = conversation_id.clone();
+                    let loaded = shared.store.load_messages(&id, page, limit, |loaded| {
+                        shared.queue.push(Event::Messages {
+                            conversation_id,
+                            page,
+                            messages: loaded.messages,
+                            older: loaded.older,
+                            newer: loaded.newer,
+                            unread: loaded.unread,
+                        });
                     });
+                    if let Err(error) = loaded {
+                        log::error!("database error: {error}");
+                    }
                 });
             }
             Command::SendText {
@@ -5851,11 +5867,12 @@ impl Core {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
                     match shared.store.mark_read(&conversation_id, until) {
-                        Ok(_) => {
+                        Ok(read) if read.changed => {
                             shared.push_conversation(&conversation_id);
                             shared.wanted.expiry.notify_one();
                             shared.wanted.receipts.notify_one();
                         }
+                        Ok(_) => {}
                         Err(error) => log::error!("database error: {error}"),
                     }
                 });

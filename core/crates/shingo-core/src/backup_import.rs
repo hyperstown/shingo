@@ -995,7 +995,7 @@ impl<'a> Importer<'a> {
         };
         let id = {
             let connection = self.store.connection();
-            let Some(id) = messages::insert_message_row(&connection, &message, read)? else {
+            let Some(id) = messages::insert_message_row(&connection, &message, read, None)? else {
                 return Ok(());
             };
             if !item.revisions.is_empty() {

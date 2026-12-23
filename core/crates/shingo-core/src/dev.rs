@@ -266,6 +266,7 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
         store.set_conversation_e164(id, number)?;
     }
     seed_group(&store, us, now)?;
+    seed_busy_group(&store, us, now)?;
     seed_invitation(&store, us, now)?;
     seed_calls(&store, us, now)?;
     seed_media(&store, us, now)?;
@@ -274,6 +275,123 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_contacts(&store, us, now)?;
     seed_view_once(&store, us, now)?;
     seed_pins(&store, now)?;
+    put_in_order(&store)
+}
+
+/// The chats are filled topic by topic: this gives their messages the
+/// order they were sent in, as if each had come then.
+fn put_in_order(store: &Store) -> Result<(), StoreError> {
+    let mut connection = store.connection();
+    let transaction = connection.savepoint()?;
+    transaction.execute_batch(
+        "PRAGMA defer_foreign_keys = ON;
+         CREATE TEMP TABLE places AS
+            SELECT id AS old, ROW_NUMBER() OVER (ORDER BY sent_at, id) AS new FROM messages;
+         CREATE INDEX temp.places_by_old ON places (old);",
+    )?;
+    let tables: Vec<String> = transaction
+        .prepare(
+            "SELECT t.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c
+             WHERE t.type = 'table' AND c.name = 'message_id'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut columns: Vec<_> = tables.iter().map(|table| (table.as_str(), "message_id")).collect();
+    columns.push(("messages", "id"));
+    for (table, id) in columns {
+        // Through negative ids, as others still have the new ones.
+        transaction.execute_batch(&format!(
+            "UPDATE {table} SET {id} = -(SELECT new FROM places WHERE old = {table}.{id})
+             WHERE {id} IS NOT NULL;
+             UPDATE {table} SET {id} = -{id} WHERE {id} IS NOT NULL;"
+        ))?;
+    }
+    transaction.execute_batch("DROP TABLE places")?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// A group that went on without us for a day: it opens at the first of
+/// the messages we didn't read, with more of them than show at once.
+fn seed_busy_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    const READ: usize = 130;
+    const UNREAD: usize = 75;
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let carol = "00000000-0000-4000-8000-0000000000e5";
+    let ellen = "00000000-0000-4000-8000-0000000000f6";
+    let master_key = [3u8; 32];
+    let secret = groups::secret_params(&master_key).expect("valid master key");
+    let id = groups::conversation_id(&secret);
+    store.ensure_group(&id, &master_key, 1)?;
+    store.apply_group_state(
+        &id,
+        &GroupState {
+            revision: 1,
+            title: "Trail Crew".into(),
+            members: [us, bob, carol, ellen]
+                .map(|id| Member {
+                    aci: Aci::parse_from_service_id_string(id).expect("valid ACI"),
+                    admin: id == carol,
+                    profile_key: [0; 32],
+                })
+                .into(),
+            attributes_access: groups::Access::Member,
+            members_access: groups::Access::Member,
+            link_access: groups::Access::Nobody,
+            ..Default::default()
+        },
+    )?;
+    store.accept(&id)?;
+    let lines = [
+        (carol, "Morning! The bridge at the second creek is out again"),
+        (bob, "Again? We fixed it in May"),
+        (carol, "The storm took a tree down right on top of it"),
+        (ellen, "I have a chainsaw and Thursday off"),
+        (us, "I can bring the winch, but only after four"),
+        (bob, "Let's not start the heavy part before everyone's there"),
+        (carol, "Agreed. Ellen, can you clear the branches first?"),
+        (ellen, "Sure"),
+        (ellen, "How much of the railing is left?"),
+        (
+            carol,
+            "About half of it. The posts on the far side look fine, but the ones on this side are \
+             cracked at the base, so we should plan for replacing at least four of them",
+        ),
+        (bob, "I'll ask at the sawmill"),
+        (us, "They close at noon on Wednesdays"),
+        (bob, "\u{1F44D}"),
+    ];
+    let mut last = None;
+    for index in 0..READ + UNREAD {
+        // Each round has the lines from another one on.
+        let (author, body) = lines[(index + index / lines.len() * 5) % lines.len()];
+        let author = if index < READ || author != us { author } else { bob };
+        let ago = (READ + UNREAD - index) as u64 * 11 * MINUTE;
+        let message = store.insert_message(&NewMessage {
+            conversation_id: &id,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?;
+        if index + 1 == READ {
+            last = message.map(|message| message.id);
+        }
+    }
+    store.mark_read(&id, last)?;
     Ok(())
 }
 

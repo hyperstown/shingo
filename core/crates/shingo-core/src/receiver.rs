@@ -123,6 +123,8 @@ struct Sender {
     service_id: String,
     device: DeviceId,
     e164: Option<String>,
+    /// The id kept for the message, if it came before and didn't decrypt.
+    place: Option<i64>,
 }
 
 /// Group call updates only mean something in groups.
@@ -528,6 +530,7 @@ impl Receiver {
                     device: DeviceId::try_from(*device)
                         .map_err(|_| ReceiveError::Malformed("device"))?,
                     e164: e164.clone(),
+                    place: None,
                 },
                 proto::Content::decode(content.as_slice())?,
             ),
@@ -635,7 +638,7 @@ impl Receiver {
             return Ok(None);
         }
 
-        let (sender, ciphertext) = match kind {
+        let (mut sender, ciphertext) = match kind {
             envelope::Type::UnidentifiedSender => {
                 if matches!(local, ServiceId::Pni(_)) {
                     return Err(ReceiveError::Malformed("sealed sender to PNI"));
@@ -646,6 +649,7 @@ impl Receiver {
                     service_id: certificate.sender_uuid()?.to_owned(),
                     device: certificate.sender_device_id()?,
                     e164: certificate.sender_e164()?.map(str::to_owned),
+                    place: None,
                 };
                 if sender.service_id == self.aci.service_id_string()
                     && sender.device == self.device_id
@@ -680,6 +684,7 @@ impl Receiver {
                     service_id: source.service_id_string(),
                     device,
                     e164: None,
+                    place: None,
                 };
                 let ciphertext = Ciphertext {
                     kind: match kind {
@@ -705,7 +710,7 @@ impl Receiver {
                 return Err(error);
             }
         };
-        self.store.forget_decryption_error(
+        sender.place = self.store.forget_decryption_error(
             &sender.service_id,
             sender.device.into(),
             envelope.client_timestamp(),
@@ -945,6 +950,7 @@ impl Receiver {
                 device: DeviceId::try_from(change.device)
                     .map_err(|_| ReceiveError::Malformed("device"))?,
                 e164: None,
+                place: None,
             };
             let envelope = proto::Envelope::decode(change.envelope.as_slice())?;
             let content = proto::Content::decode(change.content.as_slice())?;
@@ -1535,7 +1541,8 @@ impl Receiver {
             return Ok(events);
         }
         // The countdown starts once we read it.
-        let mut stored = self.store.insert_message(&NewMessage {
+        let quoted = quote(message);
+        let new = NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
             author_device: sender.device.into(),
@@ -1545,12 +1552,13 @@ impl Receiver {
             body: &content.body,
             status: MessageStatus::Delivered,
             attachments: &content.attachments,
-            quote: quote(message).as_ref(),
+            quote: quoted.as_ref(),
             expire_timer: message.expire_timer(),
             expires_at: None,
             body_ranges: &content.ranges,
             link_preview: content.preview.as_ref(),
-        })?;
+        };
+        let mut stored = self.store.insert_message_at(&new, sender.place)?;
         self.mark_unsupported(&content, &mut stored)?;
         self.mark_view_once(&content, &mut stored)?;
         self.attach_poll(&content, &mut stored)?;
@@ -1669,7 +1677,8 @@ impl Receiver {
             version: None,
         };
         let start = sent.expiration_start_timestamp.unwrap_or(sent_at).min(now_millis());
-        let mut stored = self.store.insert_message(&NewMessage {
+        let quoted = quote(message);
+        let new = NewMessage {
             conversation_id: &conversation_id,
             author: &sender.service_id,
             author_device: sender.device.into(),
@@ -1679,12 +1688,13 @@ impl Receiver {
             body: &content.body,
             status: MessageStatus::Sent,
             attachments: &content.attachments,
-            quote: quote(message).as_ref(),
+            quote: quoted.as_ref(),
             expire_timer: timer.seconds,
             expires_at: timer.expires_at(start),
             body_ranges: &content.ranges,
             link_preview: content.preview.as_ref(),
-        })?;
+        };
+        let mut stored = self.store.insert_message_at(&new, sender.place)?;
         self.mark_unsupported(&content, &mut stored)?;
         self.mark_view_once(&content, &mut stored)?;
         self.attach_poll(&content, &mut stored)?;
@@ -3115,6 +3125,7 @@ mod tests {
             service_id: receiver.aci.service_id_string(),
             device: DeviceId::try_from(1u32).unwrap(),
             e164: None,
+            place: None,
         };
         receiver.handle_content(&envelope, &phone, content).unwrap()
     }
@@ -3982,8 +3993,14 @@ mod tests {
 
         assert!(process(&broken).is_err());
         assert_eq!(asked(), [(alice_id.clone(), 1, 1000, 0)]);
+        let next = encrypt(&our_address, &mut alice, &pad(&text("there", 2000)));
+        let next = from_alice(&our_address, &alice, &next, 2000);
+        assert_eq!(added_bodies(&process(&next).unwrap()), ["there"]);
         // It came after all, and once more, which is no error.
         assert_eq!(added_bodies(&process(&good).unwrap()), ["hello"]);
+        let messages = receiver.store.messages(&alice_id, None, 10).unwrap();
+        let bodies: Vec<_> = messages.iter().map(|message| message.body.as_str()).collect();
+        assert_eq!(bodies, ["hello", "there"]);
         assert!(asked().is_empty());
         assert!(process(&good).is_err());
         assert!(asked().is_empty());
