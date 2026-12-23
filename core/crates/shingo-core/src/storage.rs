@@ -42,8 +42,8 @@ const OLD_RECORDS_ITEM: &str = "storage_records_version";
 /// 8: pinned chats and chats marked unread. 9: nicknames and notes.
 /// 10: call links. 11: groups accepted or blocked on the phone, and
 /// the typing indicator setting. 12: profile names again, which failed
-/// profile fetches cleared. 13: people's usernames.
-const RECORDS_VERSION: u32 = 13;
+/// profile fetches cleared. 13: people's usernames. 14: our profile key.
+const RECORDS_VERSION: u32 = 14;
 /// The chats the phone last said are pinned, as conversation ids.
 const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
@@ -214,6 +214,8 @@ pub struct Synced {
     /// Whether our account's own record changed, with the settings made
     /// on the phone.
     pub account: bool,
+    /// Our profile key as that record has it.
+    pub profile_key: Option<Vec<u8>>,
 }
 
 /// Reads the manifest and, if it changed since the last sync, the records
@@ -346,6 +348,7 @@ fn apply(
     if let Some(account) = ours {
         apply_account(store, our_aci, &account)?;
         synced.account = true;
+        synced.profile_key = Some(account.profile_key).filter(|key| key.len() == 32);
     }
     let listed: HashSet<String> = manifest
         .identifiers

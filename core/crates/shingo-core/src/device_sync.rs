@@ -420,6 +420,32 @@ mod tests {
         assert!(left.is_none());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_profile_key_goes_with_what_we_send() {
+        let us = Us::new();
+        let alice = us.meet(1);
+        us.connect().await;
+        let sent = us.write(&alice, "one");
+        us.settles_as(sent, MessageStatus::Sent).await;
+        us.shared.follow_profile_key(&[42; 32]);
+        let sent = us.write(&alice, "two");
+        us.settles_as(sent, MessageStatus::Sent).await;
+        let keys: Vec<Vec<u8>> = us
+            .server
+            .inbox(&alice)
+            .into_iter()
+            .filter_map(|received| match received.content.content {
+                Some(proto::content::Content::DataMessage(data)) => data.profile_key,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        assert_eq!(keys[1], [42; 32]);
+        // After a restart too.
+        assert_eq!(us.restart().shared.linked_account().unwrap().profile_key, [42; 32]);
+    }
+
     #[test]
     fn chats_are_named_by_person_or_group() {
         let response = |id: &str| match message_request_response(id, Type::Delete) {

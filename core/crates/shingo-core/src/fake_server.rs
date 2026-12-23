@@ -431,7 +431,9 @@ impl Us {
     /// Quits and starts Shingo again, not connected yet.
     pub fn restart(self) -> Self {
         self.workers.iter().for_each(tokio::task::JoinHandle::abort);
-        Self::started(self.shared.store.clone(), self.server.clone(), self.account.clone())
+        let store = self.shared.store.clone();
+        let account = Account::load(&store).unwrap().unwrap();
+        Self::started(store, self.server.clone(), account)
     }
 
     pub async fn connect(&self) {

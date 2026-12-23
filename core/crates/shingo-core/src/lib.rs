@@ -1703,7 +1703,7 @@ impl Shared {
     /// Fetches names and avatars of people whose profile key we haven't
     /// used yet, whenever woken. Our own profile is refreshed once per
     /// session.
-    async fn refresh_profiles(self: Arc<Self>, account: Account) {
+    async fn refresh_profiles(self: Arc<Self>) {
         let mut self_refreshed = false;
         loop {
             self.wanted.profiles.notified().await;
@@ -1711,7 +1711,9 @@ impl Shared {
                 .wanted
                 .own_profile
                 .swap(false, std::sync::atomic::Ordering::Relaxed);
-            if !self_refreshed || changed {
+            if (!self_refreshed || changed)
+                && let Some(account) = self.account()
+            {
                 self_refreshed = self.refresh_self_profile(&account).await;
             }
             let pending = match self.store.profiles_to_fetch(now_millis() - PROFILE_MAX_AGE) {
@@ -1743,7 +1745,7 @@ impl Shared {
     }
 
     /// Fetches the state of groups that are behind, whenever woken.
-    async fn refresh_groups(self: Arc<Self>, account: Account) {
+    async fn refresh_groups(self: Arc<Self>) {
         loop {
             self.wanted.groups.notified().await;
             let pending = match self.store.groups_to_fetch() {
@@ -1754,7 +1756,8 @@ impl Shared {
                 }
             };
             for (id, master_key) in pending {
-                let Some(chat) = self.chat.read().await.clone() else {
+                let (Some(chat), Some(account)) = (self.chat.read().await.clone(), self.account())
+                else {
                     break;
                 };
                 if let Err(error) = self.refresh_group(&chat, &account, &id, &master_key).await {
@@ -1876,7 +1879,28 @@ impl Shared {
             self.queue.push(self.self_profile_event(account));
             self.queue.push(self.preferred_reactions_event());
         }
+        if let Some(key) = &synced.profile_key {
+            self.follow_profile_key(key);
+        }
         self.wanted.accepted();
+    }
+
+    /// The phone may have given our profile a new key, as when we block
+    /// someone who had the old one: what we send has it from now on, and
+    /// our profile is read with it. Like `profileKey` in Signal-Desktop's
+    /// `mergeAccountRecord`.
+    fn follow_profile_key(&self, key: &[u8]) {
+        if self.account().is_none_or(|account| account.profile_key == key) {
+            return;
+        }
+        log::info!("our profile has a new key");
+        if let Err(error) = self.update_account(|account| account.profile_key = key.to_vec()) {
+            log::error!("database error: {error}");
+        }
+        if let Some(outgoing) = &*self.outgoing.lock().expect("not poisoned") {
+            outgoing.set_profile_key(key);
+        }
+        self.wanted.own_profile.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Takes over the keys the phone sent. When the storage service's
@@ -4631,7 +4655,7 @@ impl Shared {
 
     /// Keeps our keys on the server stocked and fresh, checking when we
     /// come online and every two days.
-    async fn refresh_keys(self: Arc<Self>, account: Account) {
+    async fn refresh_keys(self: Arc<Self>) {
         loop {
             let wait = keys::until_next_check(&self.store, now_millis());
             tokio::select! {
@@ -4641,7 +4665,8 @@ impl Shared {
             if keys::until_next_check(&self.store, now_millis()) > 0 {
                 continue;
             }
-            let Some(chat) = self.chat.read().await.clone() else {
+            let (Some(chat), Some(account)) = (self.chat.read().await.clone(), self.account())
+            else {
                 self.wanted.keys.notified().await;
                 continue;
             };
@@ -5004,13 +5029,13 @@ impl Shared {
         let shared = self.clone();
         let task = self.runtime.spawn(async move {
             let workers = [
-                tokio::spawn(shared.clone().refresh_profiles(account.clone())),
-                tokio::spawn(shared.clone().refresh_groups(account.clone())),
+                tokio::spawn(shared.clone().refresh_profiles()),
+                tokio::spawn(shared.clone().refresh_groups()),
                 tokio::spawn(shared.clone().sync_storage()),
                 tokio::spawn(shared.clone().download_attachments()),
                 tokio::spawn(shared.clone().expire_messages()),
                 tokio::spawn(shared.clone().sync_contacts()),
-                tokio::spawn(shared.clone().refresh_keys(account.clone())),
+                tokio::spawn(shared.clone().refresh_keys()),
                 tokio::spawn(shared.clone().refresh_device_name()),
                 tokio::spawn(shared.clone().run_decryption_errors()),
                 tokio::spawn(shared.clone().sweep()),

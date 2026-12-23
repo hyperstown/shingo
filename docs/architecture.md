@@ -195,6 +195,9 @@ says there's something new (`Shared::sync_storage`):
   isn't in it, and a block only once the phone heard of it. The
   `apply_phone_*` functions in `messages.rs` therefore take over only
   what the phone changed since it last said, which `phone_*` columns keep.
+- `Shared::update_account` is how our account changes, like when its
+  record has a new profile key (`follow_profile_key`); workers ask for
+  `self.account()` each time instead of keeping a copy.
 
 ## Groups
 

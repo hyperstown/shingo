@@ -5,7 +5,7 @@
 //! `sendToGroupViaSenderKey` in `ts/util/sendToGroup.preload.ts`.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
@@ -337,7 +337,7 @@ pub struct Outgoing {
     protocol: ProtocolStore,
     aci: Aci,
     device_id: DeviceId,
-    profile_key: Vec<u8>,
+    profile_key: Mutex<Vec<u8>>,
     network: Arc<Network>,
     /// What sealed messages go over, made when first needed and again
     /// when it went.
@@ -461,10 +461,15 @@ impl Outgoing {
             protocol,
             aci: Aci::parse_from_service_id_string(&account.aci).expect("stored ACI is valid"),
             device_id: DeviceId::try_from(account.device_id).expect("valid device id"),
-            profile_key: account.profile_key.clone(),
+            profile_key: Mutex::new(account.profile_key.clone()),
             network,
             unauthenticated: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Our profile has another key now.
+    pub fn set_profile_key(&self, key: &[u8]) {
+        *self.profile_key.lock().expect("not poisoned") = key.to_vec();
     }
 
     fn local_address(&self) -> ProtocolAddress {
@@ -493,7 +498,7 @@ impl Outgoing {
             } => (data, Some(target), started),
         };
         data.timestamp = Some(timestamp);
-        data.profile_key = Some(self.profile_key.clone());
+        data.profile_key = Some(self.profile_key.lock().expect("not poisoned").clone());
         // Note to Self only goes to our other devices, as the transcript.
         let recipients = match destination {
             Destination::Direct(recipient) if *recipient == ServiceId::from(self.aci) => {
