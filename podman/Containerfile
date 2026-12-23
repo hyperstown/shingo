@@ -13,10 +13,21 @@ RUN pacman-key --init \
     qt6-base qt6-svg qt6-wayland qt6-imageformats qt6-multimedia \
     noto-fonts-emoji \
     glib2 glib2-devel gobject-introspection boost \
-    kcoreaddons microsoft-gsl range-v3 tl-expected \
+    kcoreaddons range-v3 tl-expected \
     xxhash lz4 zlib libjpeg-turbo openssl \
     vulkan-headers protobuf rustup \
  && pacman -Scc --noconfirm
+
+# cmake_helpers want GSL 4; Arch has moved on to 5.
+RUN curl -fsSL -o /tmp/gsl.tar.gz \
+    https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.tar.gz \
+ && echo "d959f1cb8bbb9c94f033ae5db60eaf5f416be1baa744493c32585adca066fe1f  /tmp/gsl.tar.gz" \
+    | sha256sum -c - \
+ && mkdir /tmp/gsl \
+ && tar -xzf /tmp/gsl.tar.gz -C /tmp/gsl --strip-components=1 \
+ && cmake -S /tmp/gsl -B /tmp/gsl/build -DGSL_TEST=OFF \
+ && cmake --install /tmp/gsl/build \
+ && rm -r /tmp/gsl /tmp/gsl.tar.gz
 
 # Keep in sync with core/rust-toolchain.toml.
 ENV RUSTUP_HOME=/opt/rustup \
