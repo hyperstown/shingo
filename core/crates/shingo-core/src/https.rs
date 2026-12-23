@@ -7,14 +7,19 @@
 //! requests that got no answer, and its distrust of storage service
 //! replies that don't come from a Signal server.
 
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use boring::ssl::{SslConnector, SslMethod};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::body::Bytes;
+use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper_util::rt::TokioIo;
 use libsignal_net_infra::host::Host;
+use tokio::sync::Notify;
 
 /// Signal-Desktop's `DEFAULT_TIMEOUT`.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -22,6 +27,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// second apart: Signal-Desktop's `_retry`.
 const TRIES: usize = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// How long an upload may stand still, the `MINUTE` that Signal-Desktop's
+/// `tusProtocol.node.ts` gives all of it.
+const UPLOAD_STALL: Duration = Duration::from_secs(60);
 /// What only a Signal server puts on its replies.
 const SIGNAL_TIMESTAMP: &str = "x-signal-timestamp";
 
@@ -96,7 +104,7 @@ impl<'a> Request<'a> {
 pub async fn send(request: Request<'_>) -> Result<Response, HttpsError> {
     let mut tries = 1;
     loop {
-        let result = tokio::time::timeout(request.timeout, send_inner(&request))
+        let result = tokio::time::timeout(request.timeout, answer(&request, &Arc::default()))
             .await
             .map_err(|_| HttpsError::Timeout)
             .and_then(|result| result);
@@ -108,6 +116,58 @@ pub async fn send(request: Request<'_>) -> Result<Response, HttpsError> {
             Ok(response) if request.host == STORAGE_HOST => return checked(response),
             result => return result,
         }
+    }
+}
+
+/// Sends a request with a lot of data, once: what broke off is for the
+/// caller to go on with. It takes as long as it needs while the data moves.
+pub async fn upload(request: Request<'_>) -> Result<Response, HttpsError> {
+    let moved = Arc::new(Notify::new());
+    while_moving(answer(&request, &moved), &moved, UPLOAD_STALL).await
+}
+
+/// Waits for `work`, unless nothing `moved` for so long.
+async fn while_moving<T>(
+    work: impl Future<Output = Result<T, HttpsError>>,
+    moved: &Notify,
+    stall: Duration,
+) -> Result<T, HttpsError> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            () = moved.notified() => {}
+            () = tokio::time::sleep(stall) => return Err(HttpsError::Timeout),
+        }
+    }
+}
+
+/// A request's data, telling `moved` when the connection has taken more.
+struct Outgoing {
+    rest: Bytes,
+    moved: Arc<Notify>,
+}
+
+impl Body for Outgoing {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        const PIECE: usize = 64 * 1024;
+        self.moved.notify_one();
+        let length = self.rest.len().min(PIECE);
+        Poll::Ready((length > 0).then(|| Ok(Frame::data(self.rest.split_to(length)))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.rest.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.rest.len() as u64)
     }
 }
 
@@ -140,6 +200,7 @@ pub async fn download(host: &str, path: &str, max_size: usize) -> Result<Vec<u8>
 /// Sends the request and returns the response with its body unread.
 async fn request(
     request: &Request<'_>,
+    moved: &Arc<Notify>,
 ) -> Result<http::Response<hyper::body::Incoming>, HttpsError> {
     let host = request.host;
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(connect_error)?;
@@ -172,7 +233,10 @@ async fn request(
         headers.extend(request.headers.clone());
     }
     let http_request = builder
-        .body(Full::new(request.body.clone()))
+        .body(Outgoing {
+            rest: request.body.clone(),
+            moved: moved.clone(),
+        })
         .map_err(connect_error)?;
     sender
         .send_request(http_request)
@@ -180,9 +244,9 @@ async fn request(
         .map_err(connect_error)
 }
 
-async fn send_inner(request: &Request<'_>) -> Result<Response, HttpsError> {
+async fn answer(request: &Request<'_>, moved: &Arc<Notify>) -> Result<Response, HttpsError> {
     let max_size = request.max_response;
-    let response = self::request(request).await?;
+    let response = self::request(request, moved).await?;
     let status = response.status();
     let headers = response.headers().clone();
     let body = Limited::new(response.into_body(), max_size)
@@ -234,7 +298,7 @@ pub async fn download_to_file(
     }
     let mut tries = 1;
     let response = loop {
-        let result = tokio::time::timeout(waits.answer, self::request(&request))
+        let result = tokio::time::timeout(waits.answer, self::request(&request, &Arc::default()))
             .await
             .map_err(|_| HttpsError::Timeout)
             .and_then(|result| result);
@@ -446,6 +510,58 @@ mod tests {
         assert!(HttpsError::Connect(String::new()).no_answer());
         assert!(!HttpsError::Body(String::new()).no_answer());
         assert!(!HttpsError::Status(StatusCode::BAD_GATEWAY).no_answer());
+    }
+
+    #[tokio::test]
+    async fn uploads_may_take_long_but_not_stand_still() {
+        let moved = Notify::new();
+        let stall = Duration::from_millis(60);
+        let work = async {
+            for _ in 0..10 {
+                tokio::time::sleep(stall / 6).await;
+                moved.notify_one();
+            }
+            Ok(())
+        };
+        while_moving(work, &moved, stall).await.unwrap();
+        let stuck = std::future::pending::<Result<(), _>>();
+        assert!(matches!(
+            while_moving(stuck, &moved, stall).await,
+            Err(HttpsError::Timeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn data_goes_whole_and_with_its_length() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let data: Bytes = (0..300_000).map(|index| (index % 251) as u8).collect();
+        let (ours, mut theirs) = tokio::io::duplex(10_000);
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(TokioIo::new(ours)).await.unwrap();
+        tokio::spawn(connection);
+        let moved = Arc::new(Notify::new());
+        let request = http::Request::put("/")
+            .body(Outgoing {
+                rest: data.clone(),
+                moved: moved.clone(),
+            })
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(theirs.read_u8().await.unwrap());
+            }
+            let mut got = vec![0; data.len()];
+            theirs.read_exact(&mut got).await.unwrap();
+            theirs.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+            assert_eq!(got, data);
+            String::from_utf8(head).unwrap()
+        });
+        let response = sender.send_request(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(server.await.unwrap().contains("content-length: 300000\r\n"));
+        // It was told of the last piece at least.
+        moved.notified().await;
     }
 
     /// Talks to the real CDN: `cargo test -- --ignored`.

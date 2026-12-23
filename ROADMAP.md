@@ -28,7 +28,6 @@ What's left before 1.0. Items go once they're done.
 
 Still to check against Signal-Desktop's code:
 
-- Attachment uploads: CDN 2 and 3, resuming, retries.
 - Sending: reactions, edits and deletes waiting like messages do,
   receipts and syncs.
 - When profiles are refreshed, and people without a profile key.

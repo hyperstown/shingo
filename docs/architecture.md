@@ -291,6 +291,14 @@ groups, where Desktop shows them with the story we don't have.
   they wait. Ones older than `attachments::TRANSIT_MAX_AGE` can't be on
   Signal's servers and aren't queued (taken out at startup and after a
   transfer).
+- Uploads (`uploads.rs`) that break off ask the CDN how much it has and
+  go on from there, on CDN 2 (Google's resumable uploads) like Desktop's
+  putEncryptedAttachment and on CDN 3 (TUS) like its
+  `tusProtocol.node.ts`; three tries in a row that got nothing through
+  give up. They have no limit in total (`https::upload`), only a minute
+  without any data moving breaks them off. Only a 2xx means the CDN has
+  the whole file: Desktop also takes CDN 2's 308 for that, which says
+  some of it is missing.
 - Voice messages, audio and video play through Qt Multimedia's FFmpeg
   backend from the decrypted file in memory: one app-wide
   `Media::AudioPlayer` (`media/media_player.h`, on `Data::Session`) and

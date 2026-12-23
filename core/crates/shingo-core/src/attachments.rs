@@ -5,9 +5,7 @@
 
 use std::time::Duration;
 
-use http::{HeaderName, HeaderValue, Method, StatusCode};
-use libsignal_bridge_types::net::chat::AuthenticatedChatConnection;
-use libsignal_net_chat::api::messages::AuthenticatedChatApi as _;
+use http::StatusCode;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
@@ -25,7 +23,6 @@ pub const TRANSIT_MAX_AGE: u64 = 2 * 30 * 24 * 60 * 60 * 1000;
 const REUSE_MAX_AGE: u64 = 3 * 24 * 60 * 60 * 1000;
 const IV_LEN: usize = 16;
 const MAC_LEN: usize = 32;
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Signal-Desktop's `_getAttachment`: `DEFAULT_TIMEOUT` for the answer,
 /// then `GET_ATTACHMENT_CHUNK_TIMEOUT` for each piece of it.
 pub const DOWNLOAD_WAITS: https::Waits = https::Waits {
@@ -290,35 +287,6 @@ pub fn encrypt(plaintext: &[u8]) -> Encrypted {
     Encrypted { keys, data, digest }
 }
 
-/// Where an uploaded attachment ended up.
-pub struct Uploaded {
-    pub cdn: u32,
-    pub key: String,
-}
-
-/// Splits an upload URL into its Signal host and path. Uploads only ever
-/// go to Signal's CDNs, which are behind Signal's own CA.
-fn split_url(url: &str) -> Result<(String, String)> {
-    let uri: http::Uri = url
-        .parse()
-        .map_err(|_| AttachmentError::Upload("bad upload URL".into()))?;
-    let host = uri.host().unwrap_or_default();
-    if uri.scheme_str() != Some("https") || !host.ends_with(".signal.org") {
-        return Err(AttachmentError::Upload(format!("unexpected upload host {host}")));
-    }
-    let path = uri
-        .path_and_query()
-        .map_or("/".to_owned(), |path| path.as_str().to_owned());
-    Ok((host.to_owned(), path))
-}
-
-fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
-    Ok((
-        HeaderName::try_from(name).map_err(|_| AttachmentError::Upload("bad header".into()))?,
-        HeaderValue::try_from(value).map_err(|_| AttachmentError::Upload("bad header".into()))?,
-    ))
-}
-
 /// Whether a file can go to someone else as it was uploaded: it's sure to
 /// still be there. Signal-Desktop's `isValidCdnDataForReuse`.
 pub fn is_reusable(pointer: &proto::AttachmentPointer, now: u64) -> bool {
@@ -330,72 +298,6 @@ pub fn is_reusable(pointer: &proto::AttachmentPointer, now: u64) -> bool {
         && pointer.digest.as_ref().is_some_and(|digest| digest.len() == MAC_LEN)
         && uploaded > now.saturating_sub(REUSE_MAX_AGE)
         && uploaded < now + FUTURE
-}
-
-/// Uploads encrypted attachment data to the CDN the server picks.
-pub async fn upload(chat: &AuthenticatedChatConnection, data: Vec<u8>) -> Result<Uploaded> {
-    let size = data.len() as u64;
-    let form = chat
-        .as_typed(|chat| chat.get_upload_form(size))
-        .await
-        .map_err(|error| AttachmentError::Upload(format!("{error:?}")))?;
-    let (host, path) = split_url(&form.signed_upload_url)?;
-    let mut request = https::Request::get(&host, &path, 64 * 1024);
-    request.method = Method::POST;
-    request.timeout = UPLOAD_TIMEOUT;
-    for (name, value) in &form.headers {
-        let (name, value) = header(name, value)?;
-        request.headers.insert(name, value);
-    }
-
-    if form.cdn == 3 {
-        // TUS: one request that creates the upload with all of the data.
-        use base64::Engine as _;
-        let metadata = format!(
-            "filename {}",
-            base64::engine::general_purpose::STANDARD.encode(&form.key)
-        );
-        for (name, value) in [
-            ("tus-resumable", "1.0.0"),
-            ("upload-length", &size.to_string()),
-            ("upload-metadata", &metadata),
-            ("content-type", "application/offset+octet-stream"),
-        ] {
-            let (name, value) = header(name, value)?;
-            request.headers.insert(name, value);
-        }
-        request.body = data.into();
-        let response = https::send(request).await?;
-        if !response.status.is_success() {
-            return Err(AttachmentError::Upload(format!("CDN 3: {}", response.status)));
-        }
-    } else {
-        // A resumable upload: create it, then send the data to its location.
-        let response = https::send(request).await?;
-        if !response.status.is_success() {
-            return Err(AttachmentError::Upload(format!("CDN {}: {}", form.cdn, response.status)));
-        }
-        let location = response
-            .headers
-            .get(http::header::LOCATION)
-            .and_then(|location| location.to_str().ok())
-            .ok_or(AttachmentError::Upload("no upload location".into()))?;
-        let (host, path) = split_url(location)?;
-        let mut request = https::Request::get(&host, &path, 64 * 1024);
-        request.method = Method::PUT;
-        request.timeout = UPLOAD_TIMEOUT;
-        let (name, value) = header("content-range", &format!("bytes 0-{}/{size}", size.saturating_sub(1)))?;
-        request.headers.insert(name, value);
-        request.body = data.into();
-        let response = https::send(request).await?;
-        if !(response.status.is_success() || response.status == StatusCode::PERMANENT_REDIRECT) {
-            return Err(AttachmentError::Upload(format!("CDN {}: {}", form.cdn, response.status)));
-        }
-    }
-    Ok(Uploaded {
-        cdn: form.cdn,
-        key: form.key,
-    })
 }
 
 #[cfg(test)]

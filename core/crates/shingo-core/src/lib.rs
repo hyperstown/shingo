@@ -54,6 +54,7 @@ mod text;
 mod transfer;
 mod unprocessed;
 mod unsupported;
+mod uploads;
 mod view_once;
 mod voice;
 
@@ -2255,7 +2256,7 @@ impl Shared {
         let size = data.len() as u32;
         let encrypted = attachments::encrypt(&data);
         drop(data);
-        let uploaded = attachments::upload(chat, encrypted.data)
+        let uploaded = uploads::upload(chat, encrypted.data)
             .await
             .map_err(|error| SendError::Attachment(error.to_string()))?;
         let pointer = proto::AttachmentPointer {
