@@ -301,7 +301,16 @@ a newer state must not be held against: someone may have written and then
 left. So a group we know is fetched again only once we have all there was
 (Desktop's `waitForEmptyEventQueue`). One fetched earlier, being new or
 because we write to it, is marked `ahead`: its messages are taken until
-they reach its revision, or there are no more.
+they reach its revision, or there are no more. Changes we heard of
+meanwhile are taken again on top of a state that's older than they are.
+
+Not every change comes with a message, so opening a group's chat fetches
+the group again too, at most every five minutes (`Shared::groups_due`).
+
+A group an admin ended (`groups.ended`, the server's `terminated`) keeps
+its chat and members, but we no longer count as one (`is_member`), so
+nothing is sent there, taken from there or changed. That someone else
+ended it counts as unread, unlike other changes.
 
 ## Kinds of messages
 

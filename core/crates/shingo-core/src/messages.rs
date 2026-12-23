@@ -140,6 +140,8 @@ pub struct Conversation {
 /// What we are and may do in a group.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct GroupRole {
+    /// An admin ended it for good: what's in it stays, but nothing comes.
+    pub ended: bool,
     pub admin: bool,
     /// The only admin while others are in it: leaving takes choosing a new
     /// admin first, like Signal asks.
@@ -613,7 +615,7 @@ macro_rules! may_show_avatar_sql {
         concat!(
             "((",
             trusted_sql!(),
-            " AND (c.kind = 0 OR c.id IN (SELECT id FROM groups WHERE is_member)))
+            " AND (c.kind = 0 OR c.id IN (SELECT id FROM groups WHERE is_member OR ended)))
             OR c.id IN (SELECT gm.member FROM group_members gm
                 JOIN groups g ON g.id = gm.group_id AND g.is_member
                 JOIN conversations c ON c.id = g.id
@@ -1578,6 +1580,16 @@ impl Store {
             send_again: false,
             notice_target: pin_target(&connection, &data)?,
         }))
+    }
+
+    /// Has a notice count as unread, like a message.
+    pub fn mark_notice_unread(&self, notice: Message) -> Result<Message> {
+        self.connection()
+            .execute("UPDATE messages SET read = 0 WHERE id = ?1", [notice.id])?;
+        Ok(Message {
+            unread: true,
+            ..notice
+        })
     }
 
     /// `recipient` got or read what we sent at `sent_at`, their receipt
@@ -2970,17 +2982,18 @@ fn group_role(
     id: &str,
 ) -> rusqlite::Result<GroupRole> {
     let local_aci = store.local_aci();
-    let (member, attributes_access, members_access, announcements_only) = connection
+    let (member, ended, attributes_access, members_access, announcements_only) = connection
         .query_row(
-            "SELECT is_member, attributes_access, members_access, announcements_only
+            "SELECT is_member, ended, attributes_access, members_access, announcements_only
              FROM groups WHERE id = ?1",
             [id],
             |row| {
                 Ok((
                     row.get::<_, bool>(0)?,
-                    crate::groups::Access::from_column(row.get(1)?),
+                    row.get::<_, bool>(1)?,
                     crate::groups::Access::from_column(row.get(2)?),
-                    row.get::<_, bool>(3)?,
+                    crate::groups::Access::from_column(row.get(3)?),
+                    row.get::<_, bool>(4)?,
                 ))
             },
         )
@@ -3004,10 +3017,11 @@ fn group_role(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(GroupRole {
+        ended,
         admin: member && admin,
         last_admin: member && admin && admins == 1 && others > 0,
-        invited: !member && invited,
-        requesting: !member && requesting,
+        invited: !member && !ended && invited,
+        requesting: !member && !ended && requesting,
         can_edit: member && attributes_access.allows(admin),
         can_add_members: member && members_access.allows(admin),
         edit_admins_only: attributes_access == crate::groups::Access::Admin,
@@ -3309,6 +3323,7 @@ pub struct GroupRecord {
     pub master_key: Vec<u8>,
     /// -1 until the state was fetched.
     pub revision: i64,
+    /// We're in it and it hasn't ended.
     pub is_member: bool,
     /// Someone invited us and we haven't answered.
     pub invited: bool,
@@ -3319,14 +3334,15 @@ impl Store {
     /// Remembers a group and the newest revision we heard of, so it is
     /// fetched if we're behind. Messages are in step with one fetched ahead
     /// of them once they reach its revision; at which one we were removed,
-    /// we can't tell.
+    /// the server doesn't say.
     pub fn ensure_group(&self, id: &str, master_key: &[u8], revision: u32) -> Result<()> {
         self.ensure_conversation(id, ConversationKind::Group)?;
         self.connection().execute(
             "INSERT INTO groups (id, master_key, wanted_revision) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE
              SET wanted_revision = MAX(wanted_revision, excluded.wanted_revision),
-                 ahead = ahead AND (excluded.wanted_revision < revision OR NOT is_member)",
+                 ahead = ahead AND (excluded.wanted_revision < revision
+                    OR NOT is_member AND NOT ended)",
             params![id, master_key, revision],
         )?;
         Ok(())
@@ -3355,7 +3371,7 @@ impl Store {
         let record = connection
             .query_row(
                 "SELECT master_key, revision, is_member,
-                    EXISTS (SELECT 1 FROM group_pending p
+                    NOT ended AND EXISTS (SELECT 1 FROM group_pending p
                         WHERE p.group_id = g.id AND p.requesting = 0
                             AND p.member IN (?2, ?3))
                  FROM groups g WHERE id = ?1",
@@ -3411,15 +3427,16 @@ impl Store {
             "UPDATE groups SET revision = ?2, wanted_revision = MAX(wanted_revision, ?2),
                 is_member = ?3, description = ?4, timer = ?5, announcements_only = ?6,
                 attributes_access = ?7, members_access = ?8, link_access = ?9,
-                invite_link_password = ?10
+                invite_link_password = ?10, ended = ?11
              WHERE id = ?1",
             params![
                 id,
                 state.revision,
-                state
-                    .members
-                    .iter()
-                    .any(|member| member.aci.service_id_string() == local_aci),
+                !state.ended
+                    && state
+                        .members
+                        .iter()
+                        .any(|member| member.aci.service_id_string() == local_aci),
                 state.description,
                 state.timer,
                 state.announcements_only,
@@ -3427,6 +3444,7 @@ impl Store {
                 state.members_access.column(),
                 state.link_access.column(),
                 Some(&state.invite_link_password).filter(|password| !password.is_empty()),
+                state.ended,
             ],
         )?;
         transaction.execute("DELETE FROM group_members WHERE group_id = ?1", [id])?;
@@ -3458,6 +3476,7 @@ impl Store {
                 params![id, requesting.aci.service_id_string(), requesting.timestamp as i64],
             )?;
         }
+        crate::group_senders::follow_heard(&transaction, id, &local_aci)?;
         transaction.commit()?;
         Ok(())
     }

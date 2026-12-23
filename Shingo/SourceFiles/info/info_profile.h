@@ -36,6 +36,7 @@ public:
 	[[nodiscard]] rpl::producer<> commonGroupsRequests() const;
 	// The chat's colors, from Color on the open chat's profile.
 	[[nodiscard]] rpl::producer<> colorRequests() const;
+	[[nodiscard]] rpl::producer<> deleteChatRequests() const;
 
 private:
 	void setupCover(bool chatOpen);
@@ -62,6 +63,8 @@ private:
 	int _timer = 0;
 	Data::VerifiedState _verified = Data::VerifiedState::Default;
 	bool _blocked = false;
+	bool _ended = false;
+	bool _archived = false;
 	not_null<Ui::VerticalLayout*> _sections;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
@@ -70,6 +73,7 @@ private:
 	rpl::event_stream<QString> _chatRequests;
 	rpl::event_stream<> _commonGroupsRequests;
 	rpl::event_stream<> _colorRequests;
+	rpl::event_stream<> _deleteChatRequests;
 
 };
 

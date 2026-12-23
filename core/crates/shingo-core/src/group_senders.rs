@@ -18,6 +18,7 @@ pub struct GroupSender {
     /// It was fetched while older messages were still to come, so it may
     /// be newer than they are.
     pub ahead: bool,
+    ended: bool,
     we_member: bool,
     announcements_only: bool,
     member: bool,
@@ -29,7 +30,9 @@ impl GroupSender {
     /// or a vote. Like Signal-Desktop's `handleDataMessage` and
     /// `isValidSenderAciForConversation`.
     pub fn refused(&self, any_member: bool) -> Option<&'static str> {
-        if !any_member && !self.we_member {
+        if !any_member && self.ended {
+            Some("it has ended")
+        } else if !any_member && !self.we_member {
             Some("we're not in the group")
         } else if !self.member {
             Some("its sender isn't in the group")
@@ -67,22 +70,78 @@ fn changes_since(
     Ok(changes)
 }
 
+/// Takes changes that are newer than the state of a group, each where it
+/// belongs: they can come late.
+fn follow(
+    connection: &rusqlite::Connection,
+    id: &str,
+    us: &str,
+    mut changes: Vec<GroupChange>,
+) -> Result<()> {
+    changes.sort_by_key(|change| change.revision);
+    for update in changes.iter().flat_map(|change| &change.updates) {
+        match update {
+            GroupUpdate::MemberAdded { member }
+            | GroupUpdate::JoinedViaLink { member }
+            | GroupUpdate::InviteAccepted { member }
+            | GroupUpdate::JoinApproved { member } => connection.execute(
+                "INSERT OR IGNORE INTO group_members (group_id, member, admin) VALUES (?1, ?2, 0)",
+                params![id, member],
+            )?,
+            GroupUpdate::MemberRemoved { member } => connection.execute(
+                "DELETE FROM group_members WHERE group_id = ?1 AND member = ?2",
+                params![id, member],
+            )?,
+            GroupUpdate::Admin { member, admin } => connection.execute(
+                "UPDATE group_members SET admin = ?3 WHERE group_id = ?1 AND member = ?2",
+                params![id, member, admin],
+            )?,
+            GroupUpdate::AnnouncementsOnly { enabled } => connection.execute(
+                "UPDATE groups SET announcements_only = ?2 WHERE id = ?1",
+                params![id, enabled],
+            )?,
+            GroupUpdate::Terminated => {
+                connection.execute("UPDATE groups SET ended = 1 WHERE id = ?1", [id])?
+            }
+            _ => 0,
+        };
+    }
+    connection.execute(
+        "UPDATE groups SET ahead = 0, is_member = NOT ended AND EXISTS (
+            SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2)
+         WHERE id = ?1",
+        params![id, us],
+    )?;
+    Ok(())
+}
+
+/// We may have heard of newer changes while a group's state came from the
+/// server.
+pub(crate) fn follow_heard(connection: &rusqlite::Connection, id: &str, us: &str) -> Result<()> {
+    let changes = changes_since(connection, id, fetched_revision(connection, id)?)?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    follow(connection, id, us, changes)
+}
+
 impl Store {
     pub fn group_sender(&self, id: &str, sender: &str) -> Result<Option<GroupSender>> {
         Ok(self
             .connection()
             .query_row(
-                "SELECT revision, ahead, is_member, announcements_only,
+                "SELECT revision, ahead, ended, is_member, announcements_only,
                     (SELECT admin FROM group_members WHERE group_id = g.id AND member = ?2)
                  FROM groups g WHERE id = ?1",
                 params![id, sender],
                 |row| {
-                    let admin: Option<bool> = row.get(4)?;
+                    let admin: Option<bool> = row.get(5)?;
                     Ok(GroupSender {
                         revision: row.get(0)?,
                         ahead: row.get(1)?,
-                        we_member: row.get(2)?,
-                        announcements_only: row.get(3)?,
+                        ended: row.get(2)?,
+                        we_member: row.get(3)?,
+                        announcements_only: row.get(4)?,
                         member: admin.is_some(),
                         admin: admin.unwrap_or_default(),
                     })
@@ -114,41 +173,9 @@ impl Store {
         if fetched < 0 || revision <= fetched {
             return Ok(true);
         }
-        // Newer ones may have come before it, so all of them again.
         let mut changes = changes_since(&transaction, id, fetched)?;
         changes.push(change.clone());
-        changes.sort_by_key(|change| change.revision);
-        for update in changes.iter().flat_map(|change| &change.updates) {
-            match update {
-                GroupUpdate::MemberAdded { member }
-                | GroupUpdate::JoinedViaLink { member }
-                | GroupUpdate::InviteAccepted { member }
-                | GroupUpdate::JoinApproved { member } => transaction.execute(
-                    "INSERT OR IGNORE INTO group_members (group_id, member, admin)
-                     VALUES (?1, ?2, 0)",
-                    params![id, member],
-                )?,
-                GroupUpdate::MemberRemoved { member } => transaction.execute(
-                    "DELETE FROM group_members WHERE group_id = ?1 AND member = ?2",
-                    params![id, member],
-                )?,
-                GroupUpdate::Admin { member, admin } => transaction.execute(
-                    "UPDATE group_members SET admin = ?3 WHERE group_id = ?1 AND member = ?2",
-                    params![id, member, admin],
-                )?,
-                GroupUpdate::AnnouncementsOnly { enabled } => transaction.execute(
-                    "UPDATE groups SET announcements_only = ?2 WHERE id = ?1",
-                    params![id, enabled],
-                )?,
-                _ => 0,
-            };
-        }
-        transaction.execute(
-            "UPDATE groups SET ahead = 0, is_member = EXISTS (
-                SELECT 1 FROM group_members WHERE group_id = ?1 AND member = ?2)
-             WHERE id = ?1",
-            params![id, local_aci],
-        )?;
+        follow(&transaction, id, &local_aci, changes)?;
         transaction.commit()?;
         Ok(true)
     }
@@ -221,13 +248,10 @@ mod tests {
         Aci::from_uuid_bytes([person; 16]).service_id_string()
     }
 
-    /// Us, 1, and others in a group at revision 3.
-    fn group(others: &[u8]) -> Store {
-        let store = Store::open_in_memory().unwrap();
-        store.set_local_aci(&id(1));
-        store.ensure_group(GROUP, &KEY, 3).unwrap();
-        let state = GroupState {
-            revision: 3,
+    /// A group with us, 1, and others.
+    fn state(revision: u32, others: &[u8]) -> GroupState {
+        GroupState {
+            revision,
             members: [1]
                 .iter()
                 .chain(others)
@@ -238,8 +262,15 @@ mod tests {
                 })
                 .collect(),
             ..Default::default()
-        };
-        store.apply_group_state(GROUP, &state).unwrap();
+        }
+    }
+
+    /// The same, as we fetched it at revision 3.
+    fn group(others: &[u8]) -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store.set_local_aci(&id(1));
+        store.ensure_group(GROUP, &KEY, 3).unwrap();
+        store.apply_group_state(GROUP, &state(3, others)).unwrap();
         store
     }
 
@@ -283,6 +314,34 @@ mod tests {
         assert!(!store.group(GROUP).unwrap().unwrap().is_member);
         assert!(hear(&store, 9, GroupUpdate::MemberAdded { member: id(1) }));
         assert!(may_write(&store, 2));
+    }
+
+    #[test]
+    fn nobody_writes_in_a_group_that_ended() {
+        let store = group(&[2]);
+        assert!(hear(&store, 5, GroupUpdate::Terminated));
+        assert!(!may_write(&store, 2));
+        let member = store.group_sender(GROUP, &id(2)).unwrap().unwrap();
+        assert!(member.refused(true).is_none(), "members can still react");
+        assert!(!store.group(GROUP).unwrap().unwrap().is_member);
+        // Whatever we hear late doesn't bring it back.
+        assert!(hear(&store, 4, GroupUpdate::MemberAdded { member: id(3) }));
+        assert!(!may_write(&store, 2) && !may_write(&store, 3));
+        assert!(!store.group(GROUP).unwrap().unwrap().is_member);
+    }
+
+    #[test]
+    fn what_we_heard_stays_when_an_older_state_comes() {
+        let store = group(&[2]);
+        // It was on its way as Carol was added and Bob removed.
+        assert!(hear(&store, 4, GroupUpdate::MemberAdded { member: id(3) }));
+        assert!(hear(&store, 5, GroupUpdate::MemberRemoved { member: id(2) }));
+        store.set_group_ahead(GROUP, true).unwrap();
+        store.apply_group_state(GROUP, &state(4, &[2, 3])).unwrap();
+        assert!(!may_write(&store, 2) && may_write(&store, 3));
+        assert!(!store.group_sender(GROUP, &id(3)).unwrap().unwrap().ahead);
+        store.apply_group_state(GROUP, &state(6, &[2])).unwrap();
+        assert!(may_write(&store, 2) && !may_write(&store, 3));
     }
 
     #[test]

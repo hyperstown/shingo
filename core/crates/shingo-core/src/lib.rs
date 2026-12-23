@@ -64,7 +64,7 @@ mod voice;
 
 use text::BodyRange;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -1007,6 +1007,10 @@ struct Shared {
     /// When each group was last fetched for its send endorsements, so a
     /// server that sends none isn't asked on every message.
     endorsements_fetched: Mutex<HashMap<String, u64>>,
+    /// When the server last told us about each group.
+    groups_fetched: Mutex<HashMap<String, u64>>,
+    /// Groups whose chat was opened, to look up what they are like now.
+    groups_opened: Mutex<HashSet<String>>,
     /// Set as Shingo quits, when cut off work isn't a failure.
     quitting: std::sync::atomic::AtomicBool,
     /// The running export's stop flag.
@@ -1080,6 +1084,8 @@ impl Shared {
             send_queue: tokio::sync::Mutex::new(()),
             writing: Mutex::new(()),
             endorsements_fetched: Mutex::default(),
+            groups_fetched: Mutex::default(),
+            groups_opened: Mutex::default(),
             quitting: Default::default(),
             export: Mutex::new(None),
             transfer: Mutex::new(None),
@@ -1856,11 +1862,46 @@ impl Shared {
         }
     }
 
-    /// Fetches the state of groups that are behind, whenever woken.
+    /// A chat was opened. Not everything that changed about it came with a
+    /// message, so it's looked up again.
+    fn chat_opened(&self, id: &str) {
+        if receiver::group_conversation(id) {
+            self.groups_opened.lock().expect("not poisoned").insert(id.to_owned());
+            self.wanted.groups.notify_one();
+        } else if matches!(self.store.expire_profile(id, now_millis() - PROFILE_OPEN_AGE), Ok(true)) {
+            self.wanted.profiles.notify_one();
+        }
+    }
+
+    /// Groups to fetch: those that are behind and, once we've caught up,
+    /// those whose chat was opened. Like in Signal-Desktop's
+    /// `waitThenMaybeUpdateGroup`, not again within five minutes.
+    fn groups_due(&self) -> crate::store::Result<Vec<(String, Vec<u8>)>> {
+        const INTERVAL: u64 = 5 * 60 * 1000;
+        let caught_up = self.caught_up();
+        let mut due = self.store.groups_to_fetch(caught_up)?;
+        if !caught_up {
+            return Ok(due);
+        }
+        let opened = std::mem::take(&mut *self.groups_opened.lock().expect("not poisoned"));
+        for id in opened {
+            let fetched = self.groups_fetched.lock().expect("not poisoned").get(&id).copied();
+            let recent = fetched.is_some_and(|at| now_millis().saturating_sub(at) < INTERVAL);
+            if recent || due.iter().any(|(other, _)| *other == id) || self.store.is_blocked(&id)? {
+                continue;
+            }
+            if let Some(group) = self.store.group(&id)? {
+                due.push((id, group.master_key));
+            }
+        }
+        Ok(due)
+    }
+
+    /// Fetches the state of groups that are due, whenever woken.
     async fn refresh_groups(self: Arc<Self>) {
         loop {
             self.wanted.groups.notified().await;
-            let pending = match self.store.groups_to_fetch(self.caught_up()) {
+            let pending = match self.groups_due() {
                 Ok(pending) => pending,
                 Err(error) => {
                     log::error!("database error: {error}");
@@ -1891,6 +1932,10 @@ impl Shared {
         let wanted = self.store.wanted_revision(id)?;
         match groups::fetch(chat, &self.store, account, &secret).await {
             Ok(state) => {
+                self.groups_fetched
+                    .lock()
+                    .expect("not poisoned")
+                    .insert(id.to_owned(), now_millis());
                 self.store.set_group_ahead(id, !self.caught_up())?;
                 self.store.apply_group_state(id, &state)?;
                 // Like Signal-Desktop's decodeGroupSendEndorsementsResponse.
@@ -5484,12 +5529,7 @@ impl Core {
                 let shared = self.shared.clone();
                 self.runtime.spawn_blocking(move || {
                     if page == Page::Opening {
-                        let expired = shared
-                            .store
-                            .expire_profile(&conversation_id, now_millis() - PROFILE_OPEN_AGE);
-                        if matches!(expired, Ok(true)) {
-                            shared.wanted.profiles.notify_one();
-                        }
+                        shared.chat_opened(&conversation_id);
                     }
                     let id = conversation_id.clone();
                     let loaded = shared.store.load_messages(&id, page, limit, |loaded| {
@@ -6137,5 +6177,33 @@ impl Drop for Core {
         if let Some(session) = self.shared.session.lock().expect("not poisoned").take() {
             session.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_server::Us;
+
+    #[tokio::test]
+    async fn opened_groups_are_looked_up_again() {
+        let us = Us::new();
+        let group = us.group(&[]);
+        let due = || us.shared.groups_due().unwrap().len();
+        us.shared.chat_opened(&group);
+        assert_eq!(due(), 0, "not before we have what was sent before");
+        us.catch_up();
+        assert_eq!((due(), due()), (1, 0));
+
+        let fetched = |at| us.shared.groups_fetched.lock().unwrap().insert(group.clone(), at);
+        fetched(now_millis());
+        us.shared.chat_opened(&group);
+        assert_eq!(due(), 0);
+        fetched(now_millis() - 10 * 60 * 1000);
+        us.shared.chat_opened(&group);
+        assert_eq!(due(), 1);
+        us.shared.store.set_blocked(&group, true).unwrap();
+        us.shared.chat_opened(&group);
+        assert_eq!(due(), 0);
     }
 }

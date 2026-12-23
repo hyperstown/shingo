@@ -137,6 +137,10 @@ rpl::producer<> Panel::chatColorRequests() const {
 	return _chatColorRequests.events();
 }
 
+rpl::producer<> Panel::deleteChatRequests() const {
+	return _deleteChatRequests.events();
+}
+
 void Panel::push(Page page) {
 	_stack.push_back(std::move(page));
 	showPage();
@@ -204,6 +208,8 @@ void Panel::showPage() {
 		}, profile->lifetime());
 		profile->colorRequests(
 		) | rpl::start_to_stream(_chatColorRequests, profile->lifetime());
+		profile->deleteChatRequests(
+		) | rpl::start_to_stream(_deleteChatRequests, profile->lifetime());
 		profile->commonGroupsRequests(
 		) | rpl::on_next([=] {
 			InvokeQueued(this, [=] {

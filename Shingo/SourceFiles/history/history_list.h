@@ -233,6 +233,8 @@ private:
 
 	[[nodiscard]] Element makeElement(const Data::Message &message) const;
 	[[nodiscard]] bool isGroup() const;
+	[[nodiscard]] bool canWrite() const;
+	void setReachable(bool reachable);
 	// The messages are in the order of their ids: the first one not
 	// before it, and the one with it or -1.
 	[[nodiscard]] int indexFrom(int64 id) const;
@@ -401,6 +403,7 @@ private:
 	// Whether the chat has nothing before the messages here, or after.
 	bool _haveOldest = false;
 	bool _haveNewest = false;
+	bool _reachable = true;
 	int _regroupFrom = -1;
 	int _relayoutFrom = -1;
 	int _topSkip = 0;

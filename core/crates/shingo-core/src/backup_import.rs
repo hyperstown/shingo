@@ -682,13 +682,14 @@ impl<'a> Importer<'a> {
         let connection = store.connection();
         connection.execute(
             "UPDATE groups SET description = ?2, timer = ?3, announcements_only = ?4,
-                is_member = ?5
+                ended = ?5, is_member = NOT ?5 AND ?6
              WHERE id = ?1",
             params![
                 id,
                 text(&snapshot.description),
                 timer,
                 snapshot.announcements_only,
+                snapshot.terminated,
                 members.iter().any(|(member, _)| *member == self.local_aci),
             ],
         )?;
@@ -1751,9 +1752,38 @@ pub(crate) mod tests {
         assert_eq!(notices[0].body, "Alice Liddell changed the group name to \u{201C}Climbing\u{201D}.");
         assert_eq!(store.groups_to_fetch(true).unwrap().len(), 1);
 
+        let role = group.group.unwrap();
+        assert!(!role.ended && group.left, "we aren't among its members");
+
         // Importing again changes nothing.
         let (again, _) = import(&store, sample());
         assert_eq!((counts.messages, again.messages), (8, 0));
         assert_eq!(store.messages(&alice, None, 50).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn groups_that_ended_come_in_as_such() {
+        use backups::frame::Item as FrameItem;
+        use backups::recipient::Destination;
+        let (store, us) = store();
+        let us = Aci::parse_from_service_id_string(&us).unwrap();
+        let mut frames = sample();
+        for frame in &mut frames {
+            if let Some(FrameItem::Recipient(recipient)) = &mut frame.item
+                && let Some(Destination::Group(group)) = &mut recipient.destination
+                && let Some(snapshot) = &mut group.snapshot
+            {
+                snapshot.terminated = true;
+                snapshot.members.push(backups::group::Member {
+                    user_id: us.service_id_binary(),
+                    ..Default::default()
+                });
+            }
+        }
+        import(&store, frames);
+        let chats = store.conversations().unwrap();
+        let group = chats.iter().find(|chat| chat.kind == ConversationKind::Group).unwrap();
+        assert!(group.group.as_ref().unwrap().ended && group.left);
+        assert_eq!(group.members, 2);
     }
 }

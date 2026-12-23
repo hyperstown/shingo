@@ -269,6 +269,7 @@ pub fn seed(data_dir: &Path, unlinked: bool) -> Result<(), StoreError> {
     }
     seed_group(&store, us, now)?;
     seed_busy_group(&store, us, now)?;
+    seed_ended_group(&store, us, now)?;
     seed_invitation(&store, us, now)?;
     seed_calls(&store, us, now)?;
     seed_media(&store, us, now)?;
@@ -413,6 +414,77 @@ fn seed_busy_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> 
         }
     }
     store.mark_read(&id, last)?;
+    Ok(())
+}
+
+/// A group that did its job, so Bob ended it.
+fn seed_ended_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
+    let bob = "00000000-0000-4000-8000-0000000000b2";
+    let dana = "00000000-0000-4000-8000-0000000000d4";
+    let master_key = [4u8; 32];
+    let secret = groups::secret_params(&master_key).expect("valid master key");
+    let id = groups::conversation_id(&secret);
+    store.ensure_group(&id, &master_key, 1)?;
+    store.apply_group_state(
+        &id,
+        &GroupState {
+            revision: 1,
+            title: "Concert Tickets".into(),
+            members: [us, bob, dana]
+                .map(|id| Member {
+                    aci: Aci::parse_from_service_id_string(id).expect("valid ACI"),
+                    admin: id == bob,
+                    profile_key: [0; 32],
+                })
+                .into(),
+            attributes_access: groups::Access::Member,
+            members_access: groups::Access::Member,
+            link_access: groups::Access::Nobody,
+            ..Default::default()
+        },
+    )?;
+    store.accept(&id)?;
+    let messages = [
+        (bob, 22 * HOUR, "Got all three, row 12 \u{1F3AB}"),
+        (us, 21 * HOUR, "You're the best! I'll pay you back tonight"),
+        (dana, 20 * HOUR, "Paid. See you at the entrance at seven"),
+    ];
+    for (author, ago, body) in messages {
+        store.insert_message(&NewMessage {
+            conversation_id: &id,
+            author,
+            author_device: 1,
+            sent_at: now - ago,
+            received_at: now - ago,
+            outgoing: author == us,
+            body,
+            status: if author == us {
+                MessageStatus::Read
+            } else {
+                MessageStatus::Delivered
+            },
+            attachments: &[],
+            quote: None,
+            expire_timer: 0,
+            expires_at: None,
+            body_ranges: &[],
+            link_preview: None,
+        })?;
+    }
+    if let Some(offer) = store.find_message(us, now - 21 * HOUR)? {
+        store.set_reaction(offer.id, bob, Some("\u{1F44D}"), now - 21 * HOUR + MINUTE)?;
+    }
+    store.mark_read(&id, None)?;
+    let end = GroupChange {
+        actor: Some(bob.into()),
+        revision: 2,
+        updates: vec![GroupUpdate::Terminated],
+    };
+    store.follow_group_change(&id, &end)?;
+    let ended = now - 19 * HOUR;
+    if let Some(notice) = store.insert_group_change(&id, bob, 1, ended, ended, &end)? {
+        store.mark_notice_unread(notice)?;
+    }
     Ok(())
 }
 
@@ -1138,6 +1210,7 @@ fn seed_group(store: &Store, us: &str, now: u64) -> Result<(), StoreError> {
             link_access: groups::Access::Admin,
             invite_link_password: vec![9; 16],
             announcements_only: false,
+            ended: false,
             endorsements: Vec::new(),
         },
     )?;

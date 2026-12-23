@@ -112,6 +112,8 @@ void AddRightLabel(
 [[nodiscard]] QString CoverStatus(const Data::Conversation &conversation) {
 	if (!conversation.group) {
 		return QString();
+	} else if (conversation.ended) {
+		return u"This group has ended"_q;
 	} else if (conversation.invited) {
 		return u"You were invited"_q;
 	} else if (conversation.requesting) {
@@ -405,10 +407,14 @@ ProfileWidget::ProfileWidget(
 	}) | rpl::on_next([=](const Data::Conversation &conversation) {
 		if (_timer != conversation.expireTimer
 			|| _verified != conversation.verified
-			|| _blocked != conversation.blocked) {
+			|| _blocked != conversation.blocked
+			|| _ended != conversation.ended
+			|| _archived != conversation.archived) {
 			_timer = conversation.expireTimer;
 			_verified = conversation.verified;
 			_blocked = conversation.blocked;
+			_ended = conversation.ended;
+			_archived = conversation.archived;
 			refresh();
 		}
 		reload();
@@ -429,6 +435,8 @@ ProfileWidget::ProfileWidget(
 		_timer = conversation->expireTimer;
 		_verified = conversation->verified;
 		_blocked = conversation->blocked;
+		_ended = conversation->ended;
+		_archived = conversation->archived;
 	}
 	refresh();
 	service->loadInfo(_id);
@@ -454,6 +462,10 @@ rpl::producer<> ProfileWidget::commonGroupsRequests() const {
 
 rpl::producer<> ProfileWidget::colorRequests() const {
 	return _colorRequests.events();
+}
+
+rpl::producer<> ProfileWidget::deleteChatRequests() const {
+	return _deleteChatRequests.events();
 }
 
 void ProfileWidget::setupCover(bool chatOpen) {
@@ -793,9 +805,12 @@ void ProfileWidget::addMembers() {
 			Qt::CaseInsensitive) < 0;
 	});
 	const auto card = addCard();
+	const auto count = int(members.size());
 	card->add(MembersHeader(
 		card,
-		Count(int(members.size()), u"MEMBER"_q, u"MEMBERS"_q),
+		(conversation->ended
+			? Count(count, u"FORMER MEMBER"_q, u"FORMER MEMBERS"_q)
+			: Count(count, u"MEMBER"_q, u"MEMBERS"_q)),
 		true));
 	if (conversation->canAddMembers) {
 		const auto add = card->add(CardButton(
@@ -828,6 +843,10 @@ void ProfileWidget::addMembers() {
 	) | rpl::on_next([=](const PeerList::MenuRequest &request) {
 		showMemberMenu(request.id, request.globalPosition);
 	}, list->lifetime());
+	if (conversation->ended) {
+		finishCard(card);
+		return;
+	}
 
 	// Signal-Desktop's invites under "Requests & Invites".
 	if (!_info.invited.empty()) {
@@ -1044,6 +1063,30 @@ void ProfileWidget::addActions() {
 void ProfileWidget::addGroupActions() {
 	const auto conversation = _session->conversation(_id);
 	const auto card = addCard();
+	// A group that has ended can only be put away, like in Signal-Desktop.
+	if (conversation->ended) {
+		const auto archived = conversation->archived;
+		const auto archive = card->add(CardButton(
+			card,
+			archived ? u"Unarchive chat"_q : u"Archive chat"_q,
+			st::infoMediaButton));
+		Ui::AddButtonIcon(
+			archive,
+			archived ? st::infoIconUnarchive : st::infoIconArchive);
+		archive->setClickedCallback([=] {
+			_session->service()->setArchived(_id, !archived);
+		});
+		const auto remove = card->add(CardButton(
+			card,
+			u"Delete chat"_q,
+			st::infoAttentionButton));
+		Ui::AddButtonIcon(remove, st::infoIconDeleteChat);
+		remove->setClickedCallback([=] {
+			_deleteChatRequests.fire({});
+		});
+		finishCard(card);
+		return;
+	}
 	const auto blocked = conversation->blocked;
 	const auto button = card->add(CardButton(
 		card,

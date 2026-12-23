@@ -90,6 +90,7 @@ public:
 	void setTitleControlsSkip(int left, int right);
 	void showMedia(Data::MediaGallery gallery);
 	void openViewOnce(const Data::Message &message);
+	void confirmDeleteChat();
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -104,7 +105,6 @@ private:
 	// Bubbles and wallpaper from the chat's theme, or the one being tried.
 	void refreshTheme();
 	void confirmClearHistory();
-	void confirmDeleteChat();
 	void createList();
 	void setupComposer();
 	void setupDock();

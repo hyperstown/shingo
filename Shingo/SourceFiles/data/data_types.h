@@ -70,6 +70,9 @@ struct Conversation {
 	// block or delete it instead of having a composer.
 	bool accepted = true;
 
+	// An admin ended the group for good: what's in it stays, but nothing
+	// more comes. We're not in it then.
+	bool ended = false;
 	// Our place in a group.
 	bool admin = false;
 	// The only admin while others are in it: leaving takes choosing a new
@@ -87,11 +90,12 @@ struct Conversation {
 	bool addAdminsOnly = false;
 	bool announcementsOnly = false;
 
+	// Whether what we do to its messages gets to the others.
+	[[nodiscard]] bool reachable() const {
+		return !left && !blocked && accepted;
+	}
 	[[nodiscard]] bool canWrite() const {
-		return !left
-			&& !blocked
-			&& accepted
-			&& (!announcementsOnly || admin);
+		return reachable() && (!announcementsOnly || admin);
 	}
 	[[nodiscard]] bool callsRing() const {
 		return !blocked && (!muted || notifyCalls);

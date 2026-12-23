@@ -243,6 +243,8 @@ pub struct GroupState {
     pub link_access: Access,
     pub invite_link_password: Vec<u8>,
     pub announcements_only: bool,
+    /// An admin ended it: nobody writes there anymore, or changes it.
+    pub ended: bool,
     /// The server's group send endorsements for the members, as it sent
     /// them; empty when it sent none.
     pub endorsements: Vec<u8>,
@@ -331,6 +333,7 @@ fn decrypt_state(secret: &GroupSecretParams, group: proto::Group) -> GroupState 
         link_access: Access::from_proto(access.add_from_invite_link),
         invite_link_password: group.invite_link_password,
         announcements_only: group.announcements_only,
+        ended: group.terminated,
         endorsements: Vec::new(),
     }
 }
@@ -1432,10 +1435,11 @@ pub struct GroupChange {
 pub fn decode_change(secret: &GroupSecretParams, signed: &[u8]) -> Option<GroupChange> {
     let change = proto::GroupChange::decode(signed).ok()?;
     let signature = change.server_signature.as_slice().try_into().ok()?;
-    if server_public_params()
-        .verify_signature(&change.actions, signature)
-        .is_err()
-    {
+    #[cfg(not(test))]
+    let server = server_public_params();
+    #[cfg(test)]
+    let server = crate::fake_server::group_server().get_public_params();
+    if server.verify_signature(&change.actions, signature).is_err() {
         log::warn!("dropping a group change with a bad server signature");
         return None;
     }
@@ -1837,6 +1841,7 @@ mod tests {
             link_access: Access::Nobody,
             invite_link_password: Vec::new(),
             announcements_only: false,
+            ended: false,
             endorsements: Vec::new(),
         };
         let added = [member, invited, banned, new].map(|aci| (ServiceId::from(aci), None));

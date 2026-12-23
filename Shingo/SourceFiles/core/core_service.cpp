@@ -144,6 +144,7 @@ namespace {
 		.contact = map[u"contact"_q].toBool(),
 		.blocked = map[u"blocked"_q].toBool(),
 		.accepted = map[u"accepted"_q].toBool(),
+		.ended = role[u"ended"_q].toBool(),
 		.admin = role[u"admin"_q].toBool(),
 		.lastAdmin = role[u"last_admin"_q].toBool(),
 		.invited = role[u"invited"_q].toBool(),

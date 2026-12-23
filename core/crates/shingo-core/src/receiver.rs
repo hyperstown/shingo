@@ -1716,7 +1716,7 @@ impl Receiver {
             if answered {
                 self.store.clear_join_request(&conversation_id)?;
             }
-            let stored = self.store.insert_group_change(
+            let mut stored = self.store.insert_group_change(
                 &conversation_id,
                 &sender.service_id,
                 sender.device.into(),
@@ -1724,6 +1724,14 @@ impl Receiver {
                 now_millis(),
                 &change,
             )?;
+            // Like in Signal-Desktop's extractDiffs, that someone ended the
+            // group is news, unlike other changes.
+            if change.updates.contains(&groups::GroupUpdate::Terminated)
+                && change.actor.as_ref() != Some(&us)
+                && let Some(notice) = stored
+            {
+                stored = Some(self.store.mark_notice_unread(notice)?);
+            }
             events.extend(self.message_events(&conversation_id, stored)?);
         }
         if direct {
@@ -2882,7 +2890,8 @@ mod tests {
 
     use super::*;
     use crate::connection::Incoming;
-    use crate::fake_server::{Us, until};
+    use crate::fake_server::{self, Us, until};
+    use crate::proto::group_change::Actions;
     use crate::store::{ATTACHMENTS_DIR, IdentityKind};
 
     const OUR_DEVICE: u32 = 2;
@@ -4386,14 +4395,30 @@ mod tests {
 
         /// Something Alice writes at a revision.
         fn writes(&mut self, body: &str, revision: u32) -> proto::Envelope {
+            self.sends(Some(body), revision, None)
+        }
+
+        /// A change of the group that Alice tells us of.
+        fn changes(&mut self, by: Aci, revision: u32, actions: Actions) -> Vec<Event> {
+            let change = fake_server::group_change(&self.master_key, by, revision, actions);
+            let envelope = self.sends(None, revision, Some(change));
+            self.receiver.process(&envelope.encode_to_vec()).unwrap()
+        }
+
+        fn sends(
+            &mut self,
+            body: Option<&str>,
+            revision: u32,
+            change: Option<Vec<u8>>,
+        ) -> proto::Envelope {
             self.sent_at += 100;
             let message = proto::DataMessage {
-                body: Some(body.into()),
+                body: body.map(Into::into),
                 timestamp: Some(self.sent_at),
                 group_v2: Some(proto::GroupContextV2 {
                     master_key: Some(self.master_key.clone()),
                     revision: Some(revision),
-                    group_change: None,
+                    group_change: change,
                 }),
                 ..Default::default()
             };
@@ -4453,6 +4478,82 @@ mod tests {
         assert!(group.says("not admin", 4).is_empty());
         group.fetched(5, Some(true), true);
         assert_eq!(group.says("admin", 5), ["admin"]);
+    }
+
+    #[test]
+    fn nothing_comes_from_a_group_that_ended() {
+        let end = || Actions {
+            terminate_group: Some(Default::default()),
+            ..Default::default()
+        };
+        let mut group = GroupChat::new();
+        let chat = |group: &GroupChat| group.receiver.store.conversation(&group.id).unwrap().unwrap();
+        group.fetched(1, Some(true), false);
+        // What the server never signed doesn't count.
+        let mut forged = fake_server::group_change(&group.master_key, group.alice.aci, 2, end());
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        let forged = group.sends(None, 2, Some(forged)).encode_to_vec();
+        assert!(added_bodies(&group.receiver.process(&forged).unwrap()).is_empty());
+        assert_eq!(group.says("closing this soon", 1), ["closing this soon"]);
+        assert!(!chat(&group).left);
+
+        let events = group.changes(group.alice.aci, 2, end());
+        let Event::MessageAdded { message } = &events[0] else {
+            panic!("no notice");
+        };
+        assert!(message.service && message.unread && !message.alert);
+        let ended = chat(&group);
+        let role = ended.group.unwrap();
+        assert!(ended.left && role.ended && !role.can_edit && !role.can_add_members);
+        assert_eq!(ended.unread, 2);
+        assert!(group.says("anyone still here?", 2).is_empty());
+        let secret = groups::secret_params(&group.master_key).unwrap();
+        let typing = proto::TypingMessage {
+            action: Some(proto::typing_message::Action::Started.into()),
+            group_id: Some(secret.get_group_identifier().to_vec()),
+            ..Default::default()
+        };
+        let sender = Sender {
+            service_id: group.alice.aci.service_id_string(),
+            device: DeviceId::try_from(1u32).unwrap(),
+            e164: None,
+            place: None,
+            newer: Newer::Unfetched,
+        };
+        assert!(group.receiver.handle_typing(&sender, &typing).unwrap().is_empty());
+
+        // When we ended it ourselves, on another device, it's no news.
+        let mut group = GroupChat::new();
+        group.fetched(1, Some(true), false);
+        let us = Aci::parse_from_service_id_string(group.our_address.name()).unwrap();
+        assert_eq!(added_bodies(&group.changes(us, 2, end())), ["You ended the group."]);
+        assert_eq!(chat(&group).unread, 0);
+    }
+
+    /// Coming back, we may fetch a group that ended while we were away
+    /// before we have what was written there until then.
+    #[test]
+    fn what_came_before_the_end_of_a_group_is_kept() {
+        let mut group = GroupChat::new();
+        let us = Aci::parse_from_service_id_string(group.our_address.name()).unwrap();
+        group.receiver.store.set_group_ahead(&group.id, true).unwrap();
+        let state = groups::GroupState {
+            revision: 3,
+            members: [us, group.alice.aci]
+                .map(|aci| groups::Member { aci, admin: false, profile_key: [0; 32] })
+                .into(),
+            ended: true,
+            ..Default::default()
+        };
+        group.receiver.store.apply_group_state(&group.id, &state).unwrap();
+        assert_eq!(group.says("so long everyone", 2), ["so long everyone"]);
+        let end = Actions {
+            terminate_group: Some(Default::default()),
+            ..Default::default()
+        };
+        assert_eq!(added_bodies(&group.changes(group.alice.aci, 3, end)).len(), 1);
+        assert!(group.says("too late", 2).is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

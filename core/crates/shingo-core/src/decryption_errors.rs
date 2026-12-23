@@ -217,12 +217,7 @@ impl Store {
             if let Some(notice) =
                 self.insert_group_change(conversation_id, member, 0, at, at, &change)?
             {
-                self.connection()
-                    .execute("UPDATE messages SET read = 0 WHERE id = ?1", [notice.id])?;
-                return Ok(Some(Message {
-                    unread: true,
-                    ..notice
-                }));
+                return Ok(Some(self.mark_notice_unread(notice)?));
             }
         }
         Ok(None)

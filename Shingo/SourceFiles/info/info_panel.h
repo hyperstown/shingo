@@ -51,6 +51,7 @@ public:
 	[[nodiscard]] rpl::producer<Data::MediaGallery> mediaOpenRequests() const;
 	// Color on the open chat's profile.
 	[[nodiscard]] rpl::producer<> chatColorRequests() const;
+	[[nodiscard]] rpl::producer<> deleteChatRequests() const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -91,6 +92,7 @@ private:
 	rpl::event_stream<QString> _chatRequests;
 	rpl::event_stream<Data::MediaGallery> _mediaOpenRequests;
 	rpl::event_stream<> _chatColorRequests;
+	rpl::event_stream<> _deleteChatRequests;
 
 };
 

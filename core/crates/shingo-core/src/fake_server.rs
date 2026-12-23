@@ -3,7 +3,7 @@
 //! And Shingo with an account on it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -21,6 +21,7 @@ use libsignal_protocol::{
 use prost::Message as _;
 use serde::Deserialize;
 use serde_json::json;
+use zkgroup::ServerSecretParams;
 
 use crate::account::Account;
 use crate::connection::ConnectionState;
@@ -36,6 +37,34 @@ use crate::{Shared, account, groups, proto};
 /// The account libsignal's fake connections are for, and our device.
 pub const OUR_ACI: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 pub const OUR_DEVICE: u32 = 2;
+
+/// The server of groups, whose changes it signs.
+pub fn group_server() -> &'static ServerSecretParams {
+    static SERVER: OnceLock<ServerSecretParams> = OnceLock::new();
+    SERVER.get_or_init(|| ServerSecretParams::generate([4; 32]))
+}
+
+/// A change of a group as its server tells everyone in it.
+pub fn group_change(
+    master_key: &[u8],
+    by: Aci,
+    revision: u32,
+    actions: proto::group_change::Actions,
+) -> Vec<u8> {
+    let secret = groups::secret_params(master_key).unwrap();
+    let actions = proto::group_change::Actions {
+        source_user_id: zkgroup::serialize(&secret.encrypt_service_id(by.into())),
+        version: revision,
+        ..actions
+    }
+    .encode_to_vec();
+    proto::GroupChange {
+        server_signature: group_server().sign([5; 32], &actions).to_vec(),
+        actions,
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
 
 struct Device {
     store: InMemSignalProtocolStore,

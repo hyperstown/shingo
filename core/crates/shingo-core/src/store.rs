@@ -577,6 +577,11 @@ const MIGRATIONS: &[&str] = &[
     // 54: whether a group was fetched while older messages were still to
     // come, so that it may be newer than they are.
     "ALTER TABLE groups ADD COLUMN ahead INTEGER NOT NULL DEFAULT 0;",
+    // 55: whether an admin ended a group for good, as far as we heard.
+    "ALTER TABLE groups ADD COLUMN ended INTEGER NOT NULL DEFAULT 0;
+    UPDATE groups SET ended = 1, is_member = 0 WHERE EXISTS (
+        SELECT 1 FROM messages m WHERE m.conversation_id = groups.id AND m.kind = 1
+            AND m.data LIKE '%\"type\":\"terminated\"%');",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -1116,6 +1121,46 @@ mod tests {
         let store = Store::over(connection).unwrap();
         assert_eq!(store.search_messages("hell", None).unwrap().len(), 1);
         assert!(!store.index_messages().unwrap());
+    }
+
+    #[test]
+    fn groups_that_ended_before_we_kept_that_are_known() {
+        const BEFORE: usize = 54;
+        let connection = Connection::open_in_memory().unwrap();
+        search::add_functions(&connection).unwrap();
+        for migration in &MIGRATIONS[..BEFORE] {
+            connection.execute_batch(migration).unwrap();
+        }
+        for (group, data) in [
+            ("ended", r#"{"actor":"a","revision":4,"updates":[{"type":"terminated"}]}"#),
+            (
+                "going on",
+                r#"{"actor":"a","revision":4,"updates":[{"type":"title","title":"\"type\":\"terminated\""}]}"#,
+            ),
+        ] {
+            connection
+                .execute("INSERT INTO conversations (id, kind) VALUES (?1, 1)", [group])
+                .unwrap();
+            connection
+                .execute("INSERT INTO groups (id, master_key) VALUES (?1, x'01')", [group])
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO messages (conversation_id, author, author_device, sent_at,
+                        received_at, outgoing, body, status, read, kind, data)
+                     VALUES (?1, ?1, 1, 5, 5, 0, '', 0, 1, 1, ?2)",
+                    [group, data],
+                )
+                .unwrap();
+        }
+        connection.pragma_update(None, "user_version", BEFORE as i64).unwrap();
+        let store = Store::over(connection).unwrap();
+        let role = |group: &str| {
+            let chat = store.conversation(group).unwrap().unwrap();
+            (chat.group.unwrap().ended, chat.left)
+        };
+        assert_eq!(role("ended"), (true, true));
+        assert_eq!(role("going on"), (false, false));
     }
 
     #[test]

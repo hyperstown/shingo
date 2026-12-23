@@ -45,6 +45,10 @@ ChatColumns::ChatColumns(
 	) | rpl::on_next([=] {
 		_history->showChooseTheme();
 	}, lifetime());
+	_info->deleteChatRequests(
+	) | rpl::on_next([=] {
+		_history->confirmDeleteChat();
+	}, lifetime());
 	sizeValue(
 	) | rpl::on_next([=] {
 		updateGeometry();

@@ -436,6 +436,16 @@ ListWidget::ListWidget(
 		playNextVoice(state.messageId);
 	}, lifetime());
 
+	if (const auto conversation = _session->conversation(_conversationId)) {
+		_reachable = conversation->reachable();
+	}
+	_session->conversationUpdated(
+	) | rpl::filter([=](const Data::Conversation &conversation) {
+		return (conversation.id == _conversationId);
+	}) | rpl::on_next([=](const Data::Conversation &conversation) {
+		setReachable(conversation.reachable());
+	}, lifetime());
+
 	// Names of group members arrive as their profiles are fetched.
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
@@ -456,6 +466,24 @@ ListWidget::ListWidget(
 bool ListWidget::isGroup() const {
 	const auto conversation = _session->conversation(_conversationId);
 	return conversation && conversation->group;
+}
+
+bool ListWidget::canWrite() const {
+	const auto conversation = _session->conversation(_conversationId);
+	return !conversation || conversation->canWrite();
+}
+
+void ListWidget::setReachable(bool reachable) {
+	if (_reachable == reachable) {
+		return;
+	}
+	_reachable = reachable;
+	for (auto &element : _elements) {
+		if (element.poll) {
+			element.poll->canVote = _reachable && !element.data.poll->ended;
+		}
+	}
+	relayoutFrom(0, false);
 }
 
 rpl::producer<int> ListWidget::scrollRequests() const {
@@ -612,6 +640,7 @@ bool ListWidget::canEdit(const Data::Message &message) const {
 		});
 	return message.outgoing
 		&& sent
+		&& canWrite()
 		&& !message.service
 		&& !message.deleted
 		&& !message.unsupported
@@ -680,8 +709,7 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 			.question = Ui::Text::String(st::msgMinWidth),
 		};
 		view.question.setText(st::semiboldTextStyle, poll->question);
-		const auto conversation = _session->conversation(message.conversationId);
-		view.canVote = !poll->ended && conversation && !conversation->left;
+		view.canVote = _reachable && !poll->ended;
 		for (const auto &option : poll->options) {
 			auto row = PollOption{ .text = Ui::Text::String(st::msgMinWidth) };
 			row.text.setText(st::msgTextStyle, option);
@@ -1780,7 +1808,7 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 		return { index, -1, true };
 	}
 	for (auto j = 0, count = int(i->reactionRects.size()); j != count; ++j) {
-		if (i->reactionRects[j].contains(local)) {
+		if (_reachable && i->reactionRects[j].contains(local)) {
 			return { index, -1, false, j };
 		}
 	}
@@ -2046,7 +2074,8 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 			_session->service()->sendAgain(message.id);
 		}, &st::historyMenuIconSendAgain);
 	}
-	if (!message.deleted && !failed) {
+	const auto writable = canWrite();
+	if (!message.deleted && !failed && _reachable) {
 		const auto chosen = ranges::find(
 			message.reactions,
 			true,
@@ -2063,9 +2092,11 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 				});
 			}));
 		_menu->addSeparator(&st::historyMenuSeparator);
-		_menu->addAction(u"Reply"_q, [=] {
-			_replyRequests.fire_copy(message);
-		}, &st::historyMenuIconReply);
+		if (writable) {
+			_menu->addAction(u"Reply"_q, [=] {
+				_replyRequests.fire_copy(message);
+			}, &st::historyMenuIconReply);
+		}
 	}
 	if (canEdit(message)) {
 		_menu->addAction(u"Edit"_q, [=] {
@@ -2077,6 +2108,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	const auto conversation = _session->conversation(_conversationId);
 	const auto canPin = !message.deleted
 		&& !failed
+		&& _reachable
 		&& conversation
 		&& (!conversation->group || conversation->canEdit);
 	if (canPin && _pinned.contains(message.id)) {
@@ -2099,7 +2131,7 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 				_pollVotesRequests.fire_copy(message);
 			}, &st::historyMenuIconPoll);
 		}
-		if (message.outgoing && !poll->ended) {
+		if (message.outgoing && !poll->ended && writable) {
 			const auto service = _session->service();
 			const auto id = message.id;
 			_menu->addAction(u"End poll"_q, [=] {

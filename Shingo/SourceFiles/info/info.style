@@ -115,6 +115,9 @@ infoAttentionButton: SettingsButton(infoMediaButton) {
 }
 infoIconBlock: icon {{ "info/info_block", attentionButtonFg }};
 infoIconReport: icon {{ "info/info_report", attentionButtonFg }};
+infoIconArchive: icon {{ "menu/archive", windowBoldFg }};
+infoIconUnarchive: icon {{ "menu/unarchive", windowBoldFg }};
+infoIconDeleteChat: icon {{ "menu/delete", attentionButtonFg }};
 infoReportCheckboxPadding: margins(22px, 14px, 22px, 4px);
 infoIconSafety: icon {{ "menu/lock", windowBoldFg }};
 infoRightLabelSkip: 22px;

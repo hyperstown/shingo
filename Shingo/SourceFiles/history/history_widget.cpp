@@ -115,7 +115,9 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 
 // Why only others write in a group we're not about to join.
 [[nodiscard]] QString ReadOnlyText(const Data::Conversation &conversation) {
-	return (conversation.invited || conversation.requesting)
+	return conversation.ended
+		? u"You can't send messages because the group has ended."_q
+		: (conversation.invited || conversation.requesting)
 		? QString()
 		: conversation.left
 		? u"You can't send messages to this group because you're no longer a member."_q
@@ -126,7 +128,9 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 
 [[nodiscard]] QString Status(const Data::Conversation &conversation) {
 	if (conversation.group) {
-		if (conversation.invited) {
+		if (conversation.ended) {
+			return u"This group has ended"_q;
+		} else if (conversation.invited) {
 			return u"You were invited"_q;
 		} else if (conversation.requesting) {
 			return u"Request to join pending"_q;
@@ -1220,6 +1224,7 @@ void Widget::confirmDelete(const Data::Message &message) {
 	const auto conversation = _session->conversation(_id);
 	// Calls are deleted from the call history on our devices only.
 	const auto ours = message.outgoing
+		&& (!conversation || conversation->reachable())
 		&& !never
 		&& !message.deleted
 		&& !message.call
@@ -1314,7 +1319,9 @@ void Widget::applyPins(std::vector<Data::PinnedMessage> pins) {
 
 bool Widget::canPin() const {
 	const auto conversation = _session->conversation(_id);
-	return conversation && (!conversation->group || conversation->canEdit);
+	return conversation
+		&& conversation->reachable()
+		&& (!conversation->group || conversation->canEdit);
 }
 
 void Widget::choosePinDuration(const Data::Message &message) {
