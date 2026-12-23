@@ -284,14 +284,17 @@ it to the members as a group update with the change in its
 `GroupContextV2`. Who is invited or asks to join is in `group_pending`,
 our role per group in `Conversation.group`.
 
-A message with content is dropped when we know its group at the
-message's revision and we or its sender aren't in it, or only admins
-send and the sender isn't one (`Receiver::group_refuses`, Desktop's
-`handleDataMessage`). From a newer revision it's taken and the group
-fetched, as the receiver can't fetch before going on; a group change it
-carries shows as a notice either way. Reactions and votes need only a
-member (`Receiver::outside_group`). Replies to stories are dropped in
-groups, where Desktop shows them with the story we don't have.
+A message with content is dropped when we or its sender aren't in its
+group, or only admins send and the sender isn't one
+(`Receiver::group_refuses`, Desktop's `handleDataMessage`); reactions and
+votes need only a member. What we know of the group is what we fetched
+and then every change that messages told us of (`group_senders.rs`,
+Desktop's `updateGroupViaSingleChange`), each shown as a notice once.
+When someone who can't write by that knows a newer revision, their
+message waits in `unprocessed` while the group is fetched, and those
+after it wait too (`process` in `connection.rs`); if that fails, it
+counts. Replies to stories are dropped in groups, where Desktop shows
+them with the story we don't have.
 
 What we get when catching up was sent to the group as it was then, which
 a newer state must not be held against: someone may have written and then

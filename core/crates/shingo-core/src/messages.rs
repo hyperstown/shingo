@@ -3233,24 +3233,6 @@ fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMe
     })
 }
 
-/// Who may send in a group, `Store::group_senders`.
-pub struct GroupSenders {
-    pub revision: i64,
-    /// It may be newer than the messages that still come.
-    pub ahead: bool,
-    pub we_member: bool,
-    pub sender_member: bool,
-    pub sender_admin: bool,
-    pub announcements_only: bool,
-}
-
-impl GroupSenders {
-    /// Whether this says who could send a message of `revision`.
-    pub fn applies_to(&self, revision: u32) -> bool {
-        !self.ahead && self.revision >= i64::from(revision)
-    }
-}
-
 /// What reading a chat read: incoming messages and edits, as (author,
 /// sent_at), for read receipts and our other devices; and the messages reacted to,
 /// for our other devices only, so they stop notifying about it, like
@@ -3335,14 +3317,16 @@ pub struct GroupRecord {
 
 impl Store {
     /// Remembers a group and the newest revision we heard of, so it is
-    /// fetched if we're behind.
+    /// fetched if we're behind. Messages are in step with one fetched ahead
+    /// of them once they reach its revision; at which one we were removed,
+    /// we can't tell.
     pub fn ensure_group(&self, id: &str, master_key: &[u8], revision: u32) -> Result<()> {
         self.ensure_conversation(id, ConversationKind::Group)?;
         self.connection().execute(
             "INSERT INTO groups (id, master_key, wanted_revision) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE
              SET wanted_revision = MAX(wanted_revision, excluded.wanted_revision),
-                 ahead = ahead AND excluded.wanted_revision < revision",
+                 ahead = ahead AND (excluded.wanted_revision < revision OR NOT is_member)",
             params![id, master_key, revision],
         )?;
         Ok(())
@@ -3364,21 +3348,6 @@ impl Store {
         ))?;
         let rows = statement.query_map([caught_up], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
-
-    /// A group is about to be stored as it is now, maybe `ahead` of the
-    /// messages that still come.
-    pub fn set_group_ahead(&self, id: &str, ahead: bool) -> Result<()> {
-        self.connection()
-            .execute("UPDATE groups SET ahead = ?2 WHERE id = ?1", params![id, ahead])?;
-        Ok(())
-    }
-
-    /// We have all the messages there were, so no group is ahead of them.
-    pub fn groups_in_step(&self) -> Result<()> {
-        self.connection()
-            .execute("UPDATE groups SET ahead = 0 WHERE ahead", [])?;
-        Ok(())
     }
 
     pub fn group(&self, id: &str) -> Result<Option<GroupRecord>> {
@@ -3411,33 +3380,6 @@ impl Store {
             .query_map([id], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         Ok(Some(record))
-    }
-
-    /// Who may send in a group as we know it: its revision (-1 until
-    /// fetched), whether we're in it, whether `sender` is and is an admin,
-    /// and whether only admins may send.
-    pub fn group_senders(&self, id: &str, sender: &str) -> Result<Option<GroupSenders>> {
-        Ok(self
-            .connection()
-            .query_row(
-                "SELECT revision, is_member, announcements_only,
-                    (SELECT admin FROM group_members WHERE group_id = g.id AND member = ?2),
-                    ahead
-                 FROM groups g WHERE id = ?1",
-                params![id, sender],
-                |row| {
-                    let admin: Option<bool> = row.get(3)?;
-                    Ok(GroupSenders {
-                        revision: row.get(0)?,
-                        ahead: row.get(4)?,
-                        we_member: row.get(1)?,
-                        announcements_only: row.get(2)?,
-                        sender_member: admin.is_some(),
-                        sender_admin: admin.unwrap_or_default(),
-                    })
-                },
-            )
-            .optional()?)
     }
 
     /// Stores a freshly fetched group state. Members become contacts, with
@@ -3581,13 +3523,13 @@ impl Store {
         )?)
     }
 
-    /// The server says we aren't a member; stop asking until something new
-    /// happens in the group. That may be `ahead` of the messages that
-    /// still come: in a group we knew, they can be from when we were in it.
+    /// The server says we aren't a member. That may be `ahead` of the
+    /// messages that still come: in a group we knew, they can be from when
+    /// we were in it.
     pub fn set_group_left(&self, id: &str, ahead: bool) -> Result<()> {
         self.connection().execute(
             "UPDATE groups SET is_member = 0, ahead = ?2 AND revision >= 0,
-                revision = MAX(revision, wanted_revision)
+                revision = MAX(revision, 0)
              WHERE id = ?1",
             params![id, ahead],
         )?;

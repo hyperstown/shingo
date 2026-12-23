@@ -25,6 +25,7 @@ mod fake_backlog;
 #[cfg(test)]
 mod fake_server;
 mod group_send;
+mod group_senders;
 mod groups;
 mod https;
 mod info;
@@ -1887,6 +1888,7 @@ impl Shared {
     ) -> Result<(), groups::GroupError> {
         let secret =
             groups::secret_params(master_key).ok_or(groups::GroupError::Malformed("master key"))?;
+        let wanted = self.store.wanted_revision(id)?;
         match groups::fetch(chat, &self.store, account, &secret).await {
             Ok(state) => {
                 self.store.set_group_ahead(id, !self.caught_up())?;
@@ -1923,12 +1925,36 @@ impl Shared {
             }
             Err(error) => return Err(error),
         }
+        self.store.set_group_answered(id, wanted)?;
         // We may have caught up in the meantime.
         if self.caught_up() {
             self.store.groups_in_step()?;
         }
         self.push_conversation(id);
         Ok(())
+    }
+
+    /// Fetches a group that a message can't be judged without. Returns
+    /// whether we know it now as the server does.
+    pub(crate) async fn fetch_group_for_message(&self, id: String) -> bool {
+        // Other messages wait for this one.
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+        let fetch = async {
+            let chat = self.chat.read().await.clone().ok_or("offline")?;
+            let account = self.account().ok_or("no account")?;
+            let group = self.store.group(&id).map_err(|error| error.to_string())?;
+            let group = group.ok_or("no such group")?;
+            self.refresh_group(&chat, &account, &id, &group.master_key)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        let result = tokio::time::timeout(PATIENCE, fetch)
+            .await
+            .unwrap_or_else(|_| Err("it takes too long".to_owned()));
+        if let Err(error) = &result {
+            log::warn!("failed to fetch a group for a message: {error}");
+        }
+        result.is_ok()
     }
 
     /// Reads contacts, groups and settings from the storage service,

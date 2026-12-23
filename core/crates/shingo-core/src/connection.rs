@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::account::Account;
 use crate::net::NetError;
-use crate::receiver::Receiver;
+use crate::receiver::{Batch, Receiver};
 use crate::{Event, Shared};
 
 const MIN_BACKOFF: Duration = if cfg!(test) {
@@ -178,7 +178,8 @@ async fn stay_connected<F: Future<Output = Result<Connected, NetError>>>(
         *shared.chat.write().await = Some(connection.clone());
         shared.wanted.outbox.notify_one();
         shared.wanted.receipts.notify_one();
-        let closed = receive(shared, receiver, incoming).await;
+        let fetch_group = |group| shared.fetch_group_for_message(group);
+        let closed = receive(shared, receiver, incoming, fetch_group).await;
         *shared.chat.write().await = None;
         connection.disconnect().await;
         shared.set_connection_state(ConnectionState::Offline);
@@ -190,11 +191,12 @@ async fn stay_connected<F: Future<Output = Result<Connected, NetError>>>(
 
 /// Processes what comes in until the connection closes: envelopes in
 /// batches of those already waiting, then the server's queue running
-/// empty.
-pub(crate) async fn receive(
+/// empty. `fetch_group` is `Shared::fetch_group_for_message`.
+pub(crate) async fn receive<F: Future<Output = bool>>(
     shared: &Arc<Shared>,
     receiver: &Arc<Receiver>,
     mut incoming: mpsc::UnboundedReceiver<Incoming>,
+    fetch_group: impl Fn(String) -> F,
 ) -> Closed {
     let mut caught_up = false;
     // Like Signal-Desktop's "App loaded - messages: N", for how long
@@ -227,34 +229,12 @@ pub(crate) async fn receive(
                 if !caught_up {
                     catching_up.1 += envelopes.len();
                 }
-                let receiver = receiver.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    receiver.process_batch(&envelopes)
-                })
-                .await;
-                match result {
-                    Ok(Ok(events)) => {
-                        let added = events
-                            .iter()
-                            .filter(|event| matches!(event, Event::MessageAdded { .. }))
-                            .count();
-                        shared.queue.extend(events);
-                        if !caught_up && added > 0 {
-                            new_messages += added;
-                            shared.queue.push(Event::CatchingUp {
-                                messages: new_messages,
-                            });
-                        }
-                        // Acked even when processing failed: the server
-                        // would only redeliver the same undecryptable
-                        // envelope forever.
-                        for envelope_ack in acks {
-                            ack(envelope_ack);
-                        }
-                    }
-                    // Not kept, so not acked: the server sends them again.
-                    Ok(Err(error)) => log::error!("failed to store envelopes: {error}"),
-                    Err(panic) => log::error!("envelope processing panicked: {panic}"),
+                let added = process(shared, receiver, envelopes, acks, &fetch_group).await;
+                if !caught_up && added > 0 {
+                    new_messages += added;
+                    shared.queue.push(Event::CatchingUp {
+                        messages: new_messages,
+                    });
                 }
                 if caught_up {
                     shared.wanted.profiles.notify_one();
@@ -295,6 +275,63 @@ pub(crate) async fn receive(
         }
     }
     Closed::default()
+}
+
+/// Processes envelopes that arrived together, the rest again after one had
+/// to wait for its group. Returns how many messages they brought.
+async fn process<F: Future<Output = bool>>(
+    shared: &Shared,
+    receiver: &Arc<Receiver>,
+    mut envelopes: Vec<Bytes>,
+    mut acks: Vec<Option<ServerMessageAck>>,
+    fetch_group: impl Fn(String) -> F,
+) -> usize {
+    let mut added = 0;
+    let mut show = |events: Vec<Event>| {
+        added += events
+            .iter()
+            .filter(|event| matches!(event, Event::MessageAdded { .. }))
+            .count();
+        shared.queue.extend(events);
+    };
+    while !envelopes.is_empty() {
+        let (receiver, batch) = (receiver.clone(), envelopes.clone());
+        let result = tokio::task::spawn_blocking({
+            let receiver = receiver.clone();
+            move || receiver.process_batch(&batch)
+        })
+        .await;
+        let Batch { events, taken, waiting } = match result {
+            Ok(Ok(batch)) => batch,
+            // Not kept, so not acked: the server sends them again.
+            Ok(Err(error)) => {
+                log::error!("failed to store envelopes: {error}");
+                break;
+            }
+            Err(panic) => {
+                log::error!("envelope processing panicked: {panic}");
+                break;
+            }
+        };
+        show(events);
+        // Acked even when processing failed: the server would only
+        // redeliver the same undecryptable envelope forever.
+        acks.drain(..taken).for_each(ack);
+        envelopes.drain(..taken);
+        let Some(waiting) = waiting else {
+            continue;
+        };
+        let fetched = fetch_group(waiting.group.clone()).await;
+        let result =
+            tokio::task::spawn_blocking(move || receiver.handle_waiting(&waiting, fetched)).await;
+        match result {
+            Ok(Ok(events)) => show(events),
+            // It's tried again at the next start.
+            Ok(Err(error)) => log::error!("failed to store a message that waited: {error}"),
+            Err(panic) => log::error!("handling a message that waited panicked: {panic}"),
+        }
+    }
+    added
 }
 
 #[cfg(test)]
@@ -353,9 +390,9 @@ mod tests {
         let (sender, incoming) = mpsc::unbounded_channel();
         assert!(sender.send(Incoming::QueueEmpty).is_ok());
         drop(sender);
-        receive(&us.shared, &Arc::new(us.receiver()), incoming).await;
-        let group = us.shared.store.group_senders(&group, "anyone").unwrap().unwrap();
-        assert!(!group.ahead);
+        let receiver = Arc::new(us.receiver());
+        receive(&us.shared, &receiver, incoming, |_| std::future::ready(false)).await;
+        assert!(!us.shared.store.group_sender(&group, "anyone").unwrap().unwrap().ahead);
     }
 
     #[test]

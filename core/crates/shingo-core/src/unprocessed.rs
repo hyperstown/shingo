@@ -4,7 +4,7 @@
 //! the session state it moved, before the server is told it arrived, so a
 //! message whose handling failed is tried again rather than lost.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 
 use crate::store::{Result, Store};
 
@@ -23,6 +23,22 @@ pub struct Unprocessed {
     /// What it decrypted to: its sender, device, number and `Content`;
     /// none when it didn't get that far.
     pub decrypted: Option<(String, u32, Option<String>, Vec<u8>)>,
+}
+
+const QUERY: &str =
+    "SELECT id, envelope, sender, sender_device, sender_e164, content FROM unprocessed";
+
+fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Unprocessed> {
+    let sender: Option<String> = row.get(2)?;
+    let content: Option<Vec<u8>> = row.get(5)?;
+    Ok(Unprocessed {
+        id: row.get(0)?,
+        envelope: row.get(1)?,
+        decrypted: match (sender, content) {
+            (Some(sender), Some(content)) => Some((sender, row.get(3)?, row.get(4)?, content)),
+            _ => None,
+        },
+    })
 }
 
 impl Store {
@@ -84,27 +100,19 @@ impl Store {
             log::warn!("gave up {given_up} envelopes that couldn't be handled");
         }
         connection.execute("UPDATE unprocessed SET attempts = attempts + 1", [])?;
-        let mut statement = connection.prepare(
-            "SELECT id, envelope, sender, sender_device, sender_e164, content
-             FROM unprocessed ORDER BY id",
-        )?;
+        let mut statement = connection.prepare(&format!("{QUERY} ORDER BY id"))?;
         let rows = statement
-            .query_map([], |row| {
-                let sender: Option<String> = row.get(2)?;
-                let content: Option<Vec<u8>> = row.get(5)?;
-                Ok(Unprocessed {
-                    id: row.get(0)?,
-                    envelope: row.get(1)?,
-                    decrypted: match (sender, content) {
-                        (Some(sender), Some(content)) => {
-                            Some((sender, row.get(3)?, row.get(4)?, content))
-                        }
-                        _ => None,
-                    },
-                })
-            })?
+            .query_map([], from_row)?
             .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// One that was kept, unless it's gone.
+    pub fn unprocessed(&self, id: i64) -> Result<Option<Unprocessed>> {
+        Ok(self
+            .connection()
+            .query_row(&format!("{QUERY} WHERE id = ?1"), [id], from_row)
+            .optional()?)
     }
 
     /// Whether any wait, for tests.

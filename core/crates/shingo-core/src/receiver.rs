@@ -28,6 +28,7 @@ use crate::polls::NewPoll;
 use crate::pins;
 use crate::shared_contacts::SharedContact;
 use crate::view_once;
+use crate::unprocessed::Unprocessed;
 use crate::{long_text, send_log, unprocessed, unsupported};
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
@@ -66,6 +67,10 @@ pub enum ReceiveError {
     /// and when.
     #[error("the message it's for isn't here")]
     NoMessage(String, u64),
+    /// It's from a newer revision of a group than we know, if we `know` it
+    /// at all, and that decides whether its sender may write there.
+    #[error("the group has to be fetched first")]
+    GroupBehind { id: String, known: bool },
 }
 
 impl ReceiveError {
@@ -127,6 +132,46 @@ struct Sender {
     e164: Option<String>,
     /// The id kept for the message, if it came before and didn't decrypt.
     place: Option<i64>,
+    newer: Newer,
+}
+
+/// What we did about something from a newer revision of a group than we
+/// know, whose sender can't write in the one we know.
+#[derive(Clone, Copy, PartialEq)]
+enum Newer {
+    /// Nothing yet: it waits until the group is fetched.
+    Waits,
+    /// The group couldn't be fetched, so it counts.
+    Unfetched,
+    /// We fetched the group for the first time. They may have left it since.
+    Fetched,
+    /// We fetched the group again. They're in neither.
+    Refetched,
+}
+
+/// A message that waits for its group.
+pub struct Waiting {
+    pub group: String,
+    /// Whether we knew the group.
+    known: bool,
+    /// Where it's kept, `Unprocessed::id`.
+    kept: i64,
+}
+
+/// What came of an envelope.
+enum Outcome {
+    Handled(Vec<Event>),
+    Waits(Waiting),
+}
+
+/// What came of envelopes that arrived together.
+#[derive(Default)]
+pub struct Batch {
+    pub events: Vec<Event>,
+    /// How many of them are done with, or kept.
+    pub taken: usize,
+    /// The last of those, which the rest wait for too.
+    pub waiting: Option<Waiting>,
 }
 
 /// Group call updates only mean something in groups.
@@ -475,42 +520,71 @@ impl Receiver {
         }
     }
 
-    /// Handles one envelope on its own.
+    /// Handles one envelope on its own, with no way to fetch groups.
     #[cfg(test)]
     pub fn process(&self, bytes: &[u8]) -> Result<Vec<Event>> {
-        let _lock = self.store.protocol_lock();
+        let lock = self.store.protocol_lock();
         let result = futures::executor::block_on(self.process_async(bytes));
         let changed = self.changed_conversations();
-        result.map(|events| events.into_iter().chain(changed).collect())
+        drop(lock);
+        match result? {
+            Outcome::Handled(events) => Ok(events.into_iter().chain(changed).collect()),
+            Outcome::Waits(waiting) => Ok(self.handle_waiting(&waiting, false)?),
+        }
     }
 
     /// Handles envelopes that arrived together in one transaction, like
     /// Signal-Desktop's decryptAndCacheBatch: their events once it's
     /// committed, or the error that kept it from the disk. An envelope that
-    /// fails is logged and skipped. The protocol lock is held throughout,
-    /// like Desktop's zone: a message sent meanwhile would leave with
-    /// session state that isn't on the disk yet. Blocking: call it off the
-    /// async runtime.
+    /// fails is logged and skipped; one that waits for its group ends the
+    /// batch. The protocol lock is held throughout, like Desktop's zone: a
+    /// message sent meanwhile would leave with session state that isn't on
+    /// the disk yet. Blocking: call it off the async runtime.
     pub fn process_batch<B: AsRef<[u8]>>(
         &self,
         envelopes: &[B],
-    ) -> std::result::Result<Vec<Event>, StoreError> {
+    ) -> std::result::Result<Batch, StoreError> {
         let _lock = self.store.protocol_lock();
         self.store.in_transaction(|| {
-            let mut events = Vec::new();
+            let mut batch = Batch::default();
             for bytes in envelopes {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     futures::executor::block_on(self.process_async(bytes.as_ref()))
                 }));
+                batch.taken += 1;
                 match result {
-                    Ok(Ok(more)) => events.extend(more),
+                    Ok(Ok(Outcome::Handled(events))) => batch.events.extend(events),
+                    Ok(Ok(Outcome::Waits(waiting))) => {
+                        batch.waiting = Some(waiting);
+                        break;
+                    }
                     Ok(Err(error)) => log::error!("failed to process envelope: {error}"),
                     Err(_) => log::error!("envelope processing panicked"),
                 }
             }
-            events.extend(self.changed_conversations());
-            last_updates_only(events)
+            batch.events.extend(self.changed_conversations());
+            batch.events = last_updates_only(batch.events);
+            batch
         })
+    }
+
+    /// Handles what waited for its group, which we know now as the server
+    /// does if it was `fetched`. Blocking, like `process_batch`.
+    pub fn handle_waiting(
+        &self,
+        waiting: &Waiting,
+        fetched: bool,
+    ) -> std::result::Result<Vec<Event>, StoreError> {
+        let newer = match (fetched, waiting.known) {
+            (false, _) => Newer::Unfetched,
+            (true, false) => Newer::Fetched,
+            (true, true) => Newer::Refetched,
+        };
+        let _lock = self.store.protocol_lock();
+        self.store.in_transaction(|| {
+            let kept = self.store.unprocessed(waiting.kept)?;
+            self.handle_kept(kept, newer)
+        })?
     }
 
     /// Handles again what was kept from before, ahead of what comes new:
@@ -521,26 +595,34 @@ impl Receiver {
         let _lock = self.store.protocol_lock();
         self.store.in_transaction(|| {
             let kept = self.store.take_unprocessed(now_millis())?;
-            let mut events = Vec::new();
-            for item in kept {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    futures::executor::block_on(self.retry(&item))
-                }));
-                match result {
-                    Ok(Ok(more)) => {
-                        events.extend(more);
-                        self.store.forget_unprocessed(item.id)?;
-                    }
-                    Ok(Err(error)) => log::error!("failed again to handle an envelope: {error}"),
-                    Err(_) => log::error!("handling an envelope again panicked"),
-                }
-            }
-            events.extend(self.changed_conversations());
-            Ok(last_updates_only(events))
+            self.handle_kept(kept, Newer::Unfetched)
         })?
     }
 
-    async fn retry(&self, item: &crate::unprocessed::Unprocessed) -> Result<Vec<Event>> {
+    fn handle_kept(
+        &self,
+        kept: impl IntoIterator<Item = Unprocessed>,
+        newer: Newer,
+    ) -> std::result::Result<Vec<Event>, StoreError> {
+        let mut events = Vec::new();
+        for item in kept {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                futures::executor::block_on(self.retry(&item, newer))
+            }));
+            match result {
+                Ok(Ok(more)) => {
+                    events.extend(more);
+                    self.store.forget_unprocessed(item.id)?;
+                }
+                Ok(Err(error)) => log::error!("failed again to handle an envelope: {error}"),
+                Err(_) => log::error!("handling an envelope again panicked"),
+            }
+        }
+        events.extend(self.changed_conversations());
+        Ok(last_updates_only(events))
+    }
+
+    async fn retry(&self, item: &Unprocessed, newer: Newer) -> Result<Vec<Event>> {
         let envelope = proto::Envelope::decode(item.envelope.as_slice())?;
         let (sender, content) = match &item.decrypted {
             Some((service_id, device, e164, content)) => (
@@ -550,6 +632,7 @@ impl Receiver {
                         .map_err(|_| ReceiveError::Malformed("device"))?,
                     e164: e164.clone(),
                     place: None,
+                    newer,
                 },
                 proto::Content::decode(content.as_slice())?,
             ),
@@ -562,7 +645,7 @@ impl Receiver {
                         sender.e164.as_deref(),
                         &plaintext,
                     )?;
-                    (sender, content)
+                    (Sender { newer, ..sender }, content)
                 }
                 Ok(None) => return Ok(Vec::new()),
                 Err(error) if error.is_ours() => return Err(error),
@@ -576,7 +659,7 @@ impl Receiver {
         self.handle_content(&envelope, &sender, content)
     }
 
-    async fn process_async(&self, bytes: &[u8]) -> Result<Vec<Event>> {
+    async fn process_async(&self, bytes: &[u8]) -> Result<Outcome> {
         let envelope = proto::Envelope::decode(bytes)?;
         // The server's own word that something sent unsealed arrived.
         if envelope.r#type() == envelope::Type::ServerDeliveryReceipt {
@@ -585,16 +668,17 @@ impl Receiver {
                 envelope.source_service_id.as_deref(),
             )
             .ok_or(ReceiveError::Malformed("receipt source"))?;
-            return self.handle_receipts(
+            let events = self.handle_receipts(
                 &recipient.service_id_string(),
                 &[envelope.client_timestamp()],
                 MessageStatus::Delivered,
                 envelope.server_timestamp(),
-            );
+            )?;
+            return Ok(Outcome::Handled(events));
         }
         let (sender, plaintext, content) = match self.open(&envelope).await {
             Ok(Some(opened)) => opened,
-            Ok(None) => return Ok(Vec::new()),
+            Ok(None) => return Ok(Outcome::Handled(Vec::new())),
             // Not a message that can't be read but one we couldn't keep:
             // kept to decrypt again, like those Signal-Desktop's
             // decryptAndCacheBatch fails on.
@@ -616,9 +700,16 @@ impl Receiver {
             )),
             now_millis(),
         )?;
-        let events = self.handle_content(&envelope, &sender, content)?;
-        self.store.forget_unprocessed(kept)?;
-        Ok(events)
+        match self.handle_content(&envelope, &sender, content) {
+            Err(ReceiveError::GroupBehind { id: group, known }) => {
+                Ok(Outcome::Waits(Waiting { group, known, kept }))
+            }
+            result => {
+                let events = result?;
+                self.store.forget_unprocessed(kept)?;
+                Ok(Outcome::Handled(events))
+            }
+        }
     }
 
     /// Decrypts an envelope, handling what's only for the protocol: the
@@ -672,6 +763,7 @@ impl Receiver {
                     device: certificate.sender_device_id()?,
                     e164: certificate.sender_e164()?.map(str::to_owned),
                     place: None,
+                    newer: Newer::Waits,
                 };
                 if sender.service_id == self.aci.service_id_string()
                     && sender.device == self.device_id
@@ -707,6 +799,7 @@ impl Receiver {
                     device,
                     e164: None,
                     place: None,
+                    newer: Newer::Waits,
                 };
                 let ciphertext = Ciphertext {
                     kind: match kind {
@@ -979,6 +1072,7 @@ impl Receiver {
                     .map_err(|_| ReceiveError::Malformed("device"))?,
                 e164: None,
                 place: None,
+                newer: Newer::Unfetched,
             };
             let envelope = proto::Envelope::decode(change.envelope.as_slice())?;
             let content = proto::Content::decode(change.content.as_slice())?;
@@ -1452,32 +1546,37 @@ impl Receiver {
         Ok((id, Some(GroupContext { change })))
     }
 
-    /// Why a message can't come from `sender` in a group we know at its
-    /// revision: we or they aren't in it, or only admins may send. Like
-    /// Signal-Desktop's handleDataMessage; when we're behind, it's taken
-    /// and the group fetched, as we can't fetch it before going on. When
-    /// we're ahead it's taken too, as things may have been different.
+    /// Why `sender` can't send a message to a group at a revision, or with
+    /// `any_member` a reaction or a vote. If that's newer than the group we
+    /// know, it has to be fetched before we can tell, as in
+    /// Signal-Desktop's `handleDataMessage`; if it's older and we fetched
+    /// ahead of the messages, things may have been different.
     fn group_refuses(
         &self,
         conversation_id: &str,
-        sender: &str,
+        sender: &Sender,
         revision: u32,
+        any_member: bool,
     ) -> Result<Option<&'static str>> {
-        let Some(group) = self.store.group_senders(conversation_id, sender)? else {
+        let Some(group) = self.store.group_sender(conversation_id, &sender.service_id)? else {
             return Ok(None);
         };
-        if !group.applies_to(revision) {
+        let Some(why) = group.refused(any_member) else {
             return Ok(None);
+        };
+        let revision = i64::from(revision);
+        let behind = revision > group.revision
+            && revision > self.store.followed_revision(conversation_id)?;
+        match sender.newer {
+            Newer::Waits if behind => Err(ReceiveError::GroupBehind {
+                id: conversation_id.to_owned(),
+                known: group.revision >= 0,
+            }),
+            Newer::Unfetched if behind => Ok(None),
+            Newer::Refetched => Ok(Some(why)),
+            _ if group.ahead && !behind => Ok(None),
+            _ => Ok(Some(why)),
         }
-        Ok(if !group.we_member {
-            Some("we're not in the group")
-        } else if !group.sender_member {
-            Some("its sender isn't in the group")
-        } else if group.announcements_only && !group.sender_admin {
-            Some("only admins may send")
-        } else {
-            None
-        })
     }
 
     /// Tells someone their message got here when it came sealed, as the
@@ -1503,16 +1602,6 @@ impl Receiver {
             self.wanted.receipts.notify_one();
         }
         Ok(())
-    }
-
-    /// Whether `sender` isn't in a group we know at `revision`: they can't
-    /// react or vote there, like Signal-Desktop's
-    /// `isValidSenderAciForConversation`.
-    fn outside_group(&self, conversation_id: &str, sender: &str, revision: u32) -> Result<bool> {
-        Ok(self
-            .store
-            .group_senders(conversation_id, sender)?
-            .is_some_and(|group| group.applies_to(revision) && !group.sender_member))
     }
 
     fn handle_data_message(
@@ -1568,9 +1657,10 @@ impl Receiver {
         }
         if (message.reaction.is_some() || message.poll_vote.is_some())
             && let Some(context) = &message.group_v2
-            && self.outside_group(&conversation_id, &sender.service_id, context.revision())?
+            && let Some(why) =
+                self.group_refuses(&conversation_id, sender, context.revision(), true)?
         {
-            log::warn!("dropping a reaction or vote from outside the group");
+            log::warn!("dropping a reaction or vote: {why}");
             return Ok(Vec::new());
         }
         let timestamp = message.timestamp.unwrap_or(envelope.client_timestamp());
@@ -1594,9 +1684,25 @@ impl Receiver {
             );
         }
         let sent_at = timestamp;
-        let mut events = Vec::new();
         let direct = group.is_none();
-        if let Some(change) = group.and_then(|group| group.change) {
+        let change = match group.and_then(|group| group.change) {
+            Some(change) if self.store.follow_group_change(&conversation_id, &change)? => {
+                Some(change)
+            }
+            _ => None,
+        };
+        let mut content = content(message, false);
+        let empty =
+            content.body.is_empty() && content.attachments.is_empty() && !content.view_once;
+        // It may have to wait for its group, so before anything shows.
+        let refused = match &message.group_v2 {
+            Some(context) if !empty => {
+                self.group_refuses(&conversation_id, sender, context.revision(), false)?
+            }
+            _ => None,
+        };
+        let mut events = Vec::new();
+        if let Some(change) = change {
             // An admin answered our request to join.
             let us = self.aci.service_id_string();
             let answered = change.updates.iter().any(|update| {
@@ -1623,19 +1729,14 @@ impl Receiver {
         if direct {
             events.extend(self.apply_timer(&conversation_id, &sender.service_id, message, sent_at)?);
         }
-        let mut content = content(message, false);
-        if content.body.is_empty() && content.attachments.is_empty() && !content.view_once {
+        if let Some(why) = refused {
+            log::warn!("dropping a group message: {why}");
+        }
+        if empty || refused.is_some() {
             return Ok(events);
         }
         if !self.store.is_trusted(&conversation_id)? {
             content.hold_downloads();
-        }
-        if let Some(context) = &message.group_v2
-            && let Some(why) =
-                self.group_refuses(&conversation_id, &sender.service_id, context.revision())?
-        {
-            log::warn!("dropping a group message: {why}");
-            return Ok(events);
         }
         // The countdown starts once we read it.
         let quoted = quote(message);
@@ -1750,7 +1851,9 @@ impl Receiver {
         let sent_at = timestamp;
         let mut events = Vec::new();
         let direct = group.is_none();
-        if let Some(change) = group.and_then(|group| group.change) {
+        if let Some(change) = group.and_then(|group| group.change)
+            && self.store.follow_group_change(&conversation_id, &change)?
+        {
             let stored = self.store.insert_group_change(
                 &conversation_id,
                 &sender.service_id,
@@ -2778,6 +2881,7 @@ mod tests {
     use sha2::{Digest as _, Sha256};
 
     use super::*;
+    use crate::connection::Incoming;
     use crate::fake_server::{Us, until};
     use crate::store::{ATTACHMENTS_DIR, IdentityKind};
 
@@ -2980,7 +3084,9 @@ mod tests {
         // One that can't be read doesn't keep the others out.
         envelopes.insert(1, b"not an envelope".to_vec());
 
-        let events = receiver.process_batch(&envelopes).unwrap();
+        let batch = receiver.process_batch(&envelopes).unwrap();
+        assert_eq!(batch.taken, 4);
+        let events = batch.events;
         assert_eq!(added_bodies(&events), ["one", "two", "three"]);
         // The chat's update comes once, after its messages.
         assert!(matches!(
@@ -3429,6 +3535,7 @@ mod tests {
             device: DeviceId::try_from(1u32).unwrap(),
             e164: None,
             place: None,
+            newer: Newer::Unfetched,
         };
         receiver.handle_content(envelope, &phone, content).unwrap()
     }
@@ -4235,7 +4342,7 @@ mod tests {
 
     /// A group, and what Alice writes there.
     struct GroupChat {
-        receiver: Receiver,
+        receiver: Arc<Receiver>,
         our_address: ProtocolAddress,
         alice: Alice,
         id: String,
@@ -4251,7 +4358,7 @@ mod tests {
             let id = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
             receiver.store.ensure_group(&id, &master_key, 1).unwrap();
             Self {
-                receiver,
+                receiver: Arc::new(receiver),
                 our_address,
                 alice,
                 id,
@@ -4277,8 +4384,8 @@ mod tests {
             self.receiver.store.apply_group_state(&self.id, &state).unwrap();
         }
 
-        /// What shows of something Alice writes at a revision.
-        fn says(&mut self, body: &str, revision: u32) -> Vec<String> {
+        /// Something Alice writes at a revision.
+        fn writes(&mut self, body: &str, revision: u32) -> proto::Envelope {
             self.sent_at += 100;
             let message = proto::DataMessage {
                 body: Some(body.into()),
@@ -4294,8 +4401,40 @@ mod tests {
                 content: Some(proto::content::Content::DataMessage(message)),
                 ..Default::default()
             };
-            let (receiver, us) = (&self.receiver, &self.our_address);
-            added_bodies(&deliver(receiver, us, &mut self.alice, &content, self.sent_at))
+            let encrypted = encrypt(&self.our_address, &mut self.alice, &pad(&content));
+            from_alice(&self.our_address, &self.alice, &encrypted, self.sent_at)
+        }
+
+        /// What shows of it.
+        fn says(&mut self, body: &str, revision: u32) -> Vec<String> {
+            let envelope = self.writes(body, revision);
+            added_bodies(&self.receiver.process(&envelope.encode_to_vec()).unwrap())
+        }
+
+        /// Everything that's in the group, and how often it was fetched,
+        /// when these come in and `fetch` is what the server says.
+        async fn receives(
+            &mut self,
+            messages: &[(&str, u32)],
+            fetch: impl Fn(&Self) -> bool,
+        ) -> (Vec<String>, usize) {
+            let (sender, incoming) = tokio::sync::mpsc::unbounded_channel();
+            for (body, revision) in messages {
+                let envelope = self.writes(body, *revision).encode_to_vec();
+                assert!(sender.send(Incoming::Envelope(envelope.into(), None)).is_ok());
+            }
+            drop(sender);
+            let fetches = std::cell::Cell::new(0);
+            let fetch = |id: String| {
+                assert_eq!(id, self.id);
+                fetches.set(fetches.get() + 1);
+                std::future::ready(fetch(self))
+            };
+            let us = Us::new();
+            crate::connection::receive(&us.shared, &self.receiver, incoming, fetch).await;
+            assert_eq!(self.receiver.store.unprocessed_count().unwrap(), 0);
+            let messages = self.receiver.store.messages(&self.id, None, 100).unwrap();
+            (messages.into_iter().map(|message| message.body).collect(), fetches.get())
         }
     }
 
@@ -4307,13 +4446,84 @@ mod tests {
         // She left at revision 2.
         group.fetched(2, None, false);
         assert!(group.says("left", 2).is_empty());
-        // From a revision we haven't fetched, it's taken.
+        // From a newer revision that can't be fetched, it's taken.
         assert_eq!(group.says("back", 3), ["back"]);
         // Only admins send in an announcement group.
         group.fetched(4, Some(false), true);
         assert!(group.says("not admin", 4).is_empty());
         group.fetched(5, Some(true), true);
         assert_eq!(group.says("admin", 5), ["admin"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn messages_from_a_newer_group_wait_for_it() {
+        let mut group = GroupChat::new();
+        group.fetched(1, None, false);
+        // Alice joined, and nobody told us.
+        let (shown, fetches) = group
+            .receives(&[("hello", 2), ("anyone here?", 2)], |group| {
+                group.fetched(2, Some(false), false);
+                true
+            })
+            .await;
+        assert_eq!((&shown[..], fetches), (&["hello".into(), "anyone here?".into()][..], 1));
+        // We know she's in it, whatever changed since.
+        let (shown, fetches) = group.receives(&[("oh well", 4)], |_| false).await;
+        assert_eq!((shown.len(), fetches), (3, 0));
+
+        // Once she's removed there's nothing to ask for, unless she claims
+        // to know more than we do.
+        group.fetched(5, None, false);
+        let (shown, fetches) = group.receives(&[("me again", 5)], |_| true).await;
+        assert_eq!((shown.len(), fetches), (3, 0));
+        let (shown, fetches) = group.receives(&[("me again", 900)], |_| true).await;
+        assert_eq!((shown.len(), fetches), (3, 1));
+        // When we can't tell, it isn't lost.
+        let (shown, fetches) = group.receives(&[("no idea", 901)], |_| false).await;
+        assert_eq!((shown.len(), fetches), (4, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn groups_that_arent_ours_show_nothing() {
+        let mut group = GroupChat::new();
+        let (shown, fetches) = group
+            .receives(&[("you won a prize", 1)], |group| {
+                group.receiver.store.set_group_left(&group.id, true).unwrap();
+                true
+            })
+            .await;
+        assert_eq!((shown.len(), fetches), (0, 1));
+    }
+
+    /// Catching up, someone goes on writing after they were removed, and
+    /// others change the group after that.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn being_away_lets_nobody_in() {
+        let mut group = GroupChat::new();
+        group.fetched(1, Some(false), false);
+        let removed = groups::GroupChange {
+            actor: None,
+            revision: 2,
+            updates: vec![groups::GroupUpdate::MemberRemoved {
+                member: group.alice.aci.service_id_string(),
+            }],
+        };
+        let store = group.receiver.store.clone();
+        assert!(store.follow_group_change(&group.id, &removed).unwrap());
+        store.insert_group_change(&group.id, "bob", 1, 1, 1, &removed).unwrap().unwrap();
+        let ahead = |group: &GroupChat| {
+            group.receiver.store.set_group_ahead(&group.id, true).unwrap();
+            group.fetched(3, None, false);
+            true
+        };
+        let messages = [("still here", 1), ("still here", 2), ("still here", 3)];
+        let (shown, fetches) = group.receives(&messages, ahead).await;
+        assert_eq!((shown.len(), fetches), (1, 1), "only the notice");
+
+        // In a group we didn't know she may have left since.
+        let mut group = GroupChat::new();
+        let (shown, fetches) = group.receives(&[("welcome", 2), ("hm", 9)], ahead).await;
+        assert_eq!((&shown[..], fetches), (&["welcome".into()][..], 2));
     }
 
     /// While what was sent when we were offline comes in, a group can be

@@ -74,7 +74,8 @@ pub(crate) fn start(shared: &Arc<Shared>, account: Account, spec: &str) {
         let _ = sender.send(Incoming::QueueEmpty);
         drop(sender);
         shared.set_connection_state(ConnectionState::Updating);
-        connection::receive(&shared, &receiver, incoming).await;
+        let no_groups = |_| std::future::ready(false);
+        connection::receive(&shared, &receiver, incoming, no_groups).await;
     });
 }
 
