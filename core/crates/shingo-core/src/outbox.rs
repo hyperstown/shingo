@@ -4,7 +4,9 @@
 //! with what to send and shown right away. It goes once we're connected,
 //! after the ones before it in its chat, and is tried again for a day,
 //! across restarts. When it reached someone it's sent, and those it didn't
-//! reach, our other devices too, get it later the same way.
+//! reach, our other devices too, get it later the same way. So does what
+//! isn't a message in a chat (`Store::queue_content`), Signal-Desktop's
+//! `ts/jobs/singleProtoJobQueue.preload.ts`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,11 +19,13 @@ use prost::Message as _;
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::messages::{AttachmentKind, AttachmentState, MessageStatus, NewAttachment, NewQuote};
-use crate::outgoing::{Outbound, SendError, null_message};
-use crate::send_log::Sent;
+use crate::outgoing::{Outbound, SendError};
+use crate::send_log::{self, Sent};
 use crate::store::{self, Store};
 use crate::text::BodyRange;
-use crate::{Event, QuoteRef, Shared, attachments, long_text, now_millis, polls, proto};
+use crate::{
+    Event, QuoteRef, Shared, attachments, device_sync, long_text, now_millis, polls, proto,
+};
 
 /// How long a message is tried, Signal-Desktop's `MAX_RETRY_TIME`.
 const MAX_AGE: u64 = 24 * 60 * 60 * 1000;
@@ -304,20 +308,44 @@ impl Store {
         Ok(())
     }
 
+    /// Queues something for one person, or for our other devices, that
+    /// isn't a message in a chat.
+    pub(crate) fn queue_content(
+        &self,
+        recipient: &str,
+        content: &proto::Content,
+        timestamp: u64,
+    ) -> store::Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.savepoint()?;
+        let log_id = send_log::insert(
+            &transaction,
+            timestamp,
+            recipient,
+            &content.encode_to_vec(),
+            false,
+            &[recipient.to_owned()],
+            timestamp,
+        )?;
+        transaction.execute(
+            "INSERT INTO undelivered (log_id, recipient, since, attempts, retry_at, held)
+             VALUES (?1, ?2, ?3, 0, 0, 0)",
+            params![log_id, recipient, timestamp as i64],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Queues an empty message to someone, which carries a session we
     /// started anew: Signal-Desktop's `NullMessage` job.
     pub(crate) fn queue_null_message(&self, recipient: &str, now: u64) -> store::Result<()> {
         let content = proto::Content {
-            content: Some(proto::content::Content::NullMessage(null_message())),
+            content: Some(proto::content::Content::NullMessage(proto::NullMessage {
+                padding: Some(device_sync::random_padding()),
+            })),
             ..Default::default()
         };
-        let content = content.encode_to_vec();
-        if let Some(log_id) =
-            self.log_sent(now, recipient, &content, false, &[recipient.to_owned()], now)?
-        {
-            self.add_undelivered(log_id, recipient, false, now)?;
-        }
-        Ok(())
+        self.queue_content(recipient, &content, now)
     }
 
     /// What to send again now to those it didn't reach, oldest first.
@@ -822,8 +850,8 @@ impl Shared {
         Ok(pointer)
     }
 
-    /// Sends messages to those they haven't reached yet, and what our
-    /// other devices missed.
+    /// Sends messages to those they haven't reached yet, what our other
+    /// devices missed, and what else is queued for them or someone.
     async fn send_undelivered(
         &self,
         chat: &AuthenticatedChatConnection,
@@ -860,7 +888,7 @@ impl Shared {
                 Ok(()) => self.store.finish_undelivered(log_id, &recipient)?,
                 Err(error) if error.may_pass() => {
                     let wait = next_try(attempts + 1, &error);
-                    log::warn!("a message still didn't reach someone: {error}");
+                    log::warn!("a message didn't reach someone yet: {error}");
                     let held = matches!(error, SendError::Untrusted);
                     let at = now_millis() + wait;
                     self.store.retry_undelivered(log_id, &recipient, at, held)?;

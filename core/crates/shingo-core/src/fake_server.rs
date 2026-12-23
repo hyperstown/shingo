@@ -159,15 +159,23 @@ impl FakeServer {
             .collect()
     }
 
-    /// The transcripts of what we sent that our phone got.
-    pub fn transcripts(&self) -> Vec<proto::sync_message::Sent> {
+    /// The sync messages our phone got.
+    pub fn synced(&self) -> Vec<proto::SyncMessage> {
         self.inbox(OUR_ACI)
             .into_iter()
             .filter_map(|received| match received.content.content {
-                Some(proto::content::Content::SyncMessage(sync)) => match sync.content {
-                    Some(proto::sync_message::Content::Sent(sent)) => Some(sent),
-                    _ => None,
-                },
+                Some(proto::content::Content::SyncMessage(sync)) => Some(sync),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The transcripts of what we sent that our phone got.
+    pub fn transcripts(&self) -> Vec<proto::sync_message::Sent> {
+        self.synced()
+            .into_iter()
+            .filter_map(|sync| match sync.content {
+                Some(proto::sync_message::Content::Sent(sent)) => Some(sent),
                 _ => None,
             })
             .collect()

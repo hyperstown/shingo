@@ -27,8 +27,13 @@ closes the socket once its data is closed, and the new one goes on.
   is kept as unapproved (`identities.approval`) and what waits for it is
   held (`held`) until the user answers `Info::SafetyChangedBox`: sending
   anyway or verifying releases it, closing the box gives it up.
-- Reactions, edits, deletes, votes and the like are tried once and fail
-  when they reach nobody; Desktop queues those too.
+- Reactions, edits, deletes for everyone, votes and the like are tried
+  once and fail when they reach nobody; Desktop queues those too.
+- What our other devices should do like this one waits the same way
+  (`device_sync.rs`, `Store::queue_content`, Desktop's
+  `singleProtoJobQueue`): blocks and answered message requests, deleted
+  messages and chats, verified keys, calls, call links and a new profile.
+  So do our profile key for someone we accept or call, and null messages.
 - Messages to others go sealed (`sealed_sender.rs`): over an
   unauthenticated connection `Outgoing` keeps, with our sender
   certificate and the recipient's access key from their profile key.

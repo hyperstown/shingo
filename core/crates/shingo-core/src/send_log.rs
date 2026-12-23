@@ -37,18 +37,7 @@ impl Store {
         }
         let mut connection = self.connection();
         let transaction = connection.savepoint()?;
-        transaction.execute(
-            "INSERT INTO send_log (timestamp, conversation_id, content, urgent, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![timestamp as i64, conversation_id, content, urgent, now as i64],
-        )?;
-        let id = transaction.last_insert_rowid();
-        for recipient in recipients {
-            transaction.execute(
-                "INSERT OR IGNORE INTO send_log_recipients (log_id, recipient) VALUES (?1, ?2)",
-                params![id, recipient],
-            )?;
-        }
+        let id = insert(&transaction, timestamp, conversation_id, content, urgent, recipients, now)?;
         transaction.commit()?;
         Ok(Some(id))
     }
@@ -80,6 +69,30 @@ impl Store {
             .execute("DELETE FROM send_log WHERE created_at < ?1", [before as i64])?;
         Ok(())
     }
+}
+
+pub(crate) fn insert(
+    connection: &rusqlite::Connection,
+    timestamp: u64,
+    conversation_id: &str,
+    content: &[u8],
+    urgent: bool,
+    recipients: &[String],
+    now: u64,
+) -> rusqlite::Result<i64> {
+    connection.execute(
+        "INSERT INTO send_log (timestamp, conversation_id, content, urgent, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![timestamp as i64, conversation_id, content, urgent, now as i64],
+    )?;
+    let id = connection.last_insert_rowid();
+    for recipient in recipients {
+        connection.execute(
+            "INSERT OR IGNORE INTO send_log_recipients (log_id, recipient) VALUES (?1, ?2)",
+            params![id, recipient],
+        )?;
+    }
+    Ok(id)
 }
 
 /// Forgets what was sent of a message and its edits, as it's gone,

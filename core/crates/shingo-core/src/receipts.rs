@@ -18,7 +18,7 @@ use crate::outbox::next_try;
 use crate::outgoing::SendError;
 use crate::proto::receipt_message;
 use crate::store::{self, Store};
-use crate::{Shared, account, now_millis};
+use crate::{Shared, account, device_sync, now_millis};
 
 /// How long they are tried, Signal-Desktop's `MAX_RETRY_TIME`.
 const MAX_AGE: u64 = 24 * 60 * 60 * 1000;
@@ -301,17 +301,14 @@ impl Shared {
             ReceiptKind::Delivered => Type::Delivery,
             ReceiptKind::Read => Type::Read,
             ReceiptKind::Viewed => Type::Viewed,
-            ReceiptKind::ReadSync => {
+            ReceiptKind::ReadSync | ReceiptKind::ViewedSync | ReceiptKind::ViewOnceOpenSync => {
+                let content = match due.kind {
+                    ReceiptKind::ReadSync => device_sync::read(&due.messages),
+                    ReceiptKind::ViewedSync => device_sync::viewed(&due.messages),
+                    _ => device_sync::view_once_open(author, *sent_at),
+                };
                 let _queue = self.send_queue.lock().await;
-                return outgoing.send_read_sync(chat, &due.messages).await;
-            }
-            ReceiptKind::ViewedSync => {
-                let _queue = self.send_queue.lock().await;
-                return outgoing.send_viewed_sync(chat, &due.messages).await;
-            }
-            ReceiptKind::ViewOnceOpenSync => {
-                let _queue = self.send_queue.lock().await;
-                return outgoing.send_view_once_open_sync(chat, author, *sent_at).await;
+                return outgoing.send_to_our_devices(chat, &content).await;
             }
         };
         let enabled = kind == Type::Delivery
@@ -345,7 +342,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_server::{OUR_ACI, Us, a_moment, until};
+    use crate::fake_server::{Us, a_moment, until};
     use crate::messages::{ConversationKind, MessageStatus, NewMessage};
     use crate::proto;
     use crate::proto::content::Content;
@@ -399,18 +396,6 @@ mod tests {
                 .collect()
         }
 
-        /// What our phone learned from us.
-        fn synced(&self) -> Vec<proto::SyncMessage> {
-            self.server
-                .inbox(OUR_ACI)
-                .into_iter()
-                .filter_map(|received| match received.content.content {
-                    Some(Content::SyncMessage(sync)) => Some(sync),
-                    _ => None,
-                })
-                .collect()
-        }
-
         /// Those of one kind, in however many messages they came.
         fn told(&self, who: &str, kind: receipt_message::Type) -> Vec<u64> {
             self.receipts(who)
@@ -421,7 +406,7 @@ mod tests {
         }
 
         fn synced_reads(&self) -> Vec<(String, u64)> {
-            self.synced()
+            self.server.synced()
                 .into_iter()
                 .flat_map(|sync| sync.read)
                 .map(|read| (read.sender_aci().to_owned(), read.timestamp()))
@@ -575,7 +560,7 @@ mod tests {
         us.shared.open_view_once(photo);
         until(|| us.waiting() == 0).await;
         assert_eq!(us.told(&alice, receipt_message::Type::Viewed), [100, 200]);
-        let synced = us.synced();
+        let synced = us.server.synced();
         let viewed: Vec<_> = synced.iter().flat_map(|sync| &sync.viewed).collect();
         assert_eq!(viewed.len(), 1);
         assert_eq!((viewed[0].sender_aci(), viewed[0].timestamp()), (alice.as_str(), 100));

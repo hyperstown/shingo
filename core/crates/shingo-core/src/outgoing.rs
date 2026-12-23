@@ -33,10 +33,10 @@ use libsignal_protocol::{
 };
 use zkgroup::groups::{GroupSecretParams, GroupSendFullToken};
 use prost::Message as _;
-use rand::Rng as _;
 use serde::Deserialize;
 
 use crate::account::Account;
+use crate::device_sync;
 use crate::net::Network;
 use crate::sealed_sender::SealedSender;
 use crate::disappearing::Timer;
@@ -247,16 +247,6 @@ async fn seal_for_sender_key(
     .await?)
 }
 
-/// A message that says nothing, of a random size: Signal-Desktop's
-/// `getNullMessage`.
-pub(crate) fn null_message() -> proto::NullMessage {
-    let mut padding = vec![0; rand::rng().random_range(1..=512)];
-    rand::rng().fill(padding.as_mut_slice());
-    proto::NullMessage {
-        padding: Some(padding),
-    }
-}
-
 /// Content is padded to a multiple of 160 bytes, ending in 0x80 0x00...
 pub(crate) fn pad(content: &proto::Content) -> Vec<u8> {
     let mut bytes = content.encode_to_vec();
@@ -360,12 +350,6 @@ pub enum Outbound {
         data: proto::DataMessage,
         started: Option<u64>,
     },
-}
-
-/// Whose chat a sync message is about: a person's, or a group's by its id.
-pub enum Thread {
-    Person(ServiceId),
-    Group(Vec<u8>),
 }
 
 pub enum Destination {
@@ -645,13 +629,7 @@ impl Outgoing {
             Some(edit) => sent.edit_message = Some(edit),
             None => sent.message = Some(data),
         }
-        let transcript = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::Sent(sent)),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
+        let transcript = device_sync::message(proto::sync_message::Content::Sent(sent));
         let us = ServiceId::from(self.aci);
         let logged = log(&transcript, &[us])?;
         if let Err(error) = self
@@ -674,148 +652,22 @@ impl Outgoing {
         Ok(at)
     }
 
-    /// Tells our other devices we deleted these messages here, as
-    /// (conversation, author, sent_at).
-    pub async fn send_delete_sync(
+    /// Sends our other devices a sync message, and keeps it for when they
+    /// can't decrypt it.
+    pub async fn send_to_our_devices(
         &self,
         chat: &AuthenticatedChatConnection,
-        deleted: &[(proto::ConversationIdentifier, String, u64)],
+        content: &proto::Content,
     ) -> Result<()> {
-        let mut by_conversation: Vec<proto::sync_message::delete_for_me::MessageDeletes> =
-            Vec::new();
-        for (conversation, author, sent_at) in deleted {
-            let message = addressable(author, *sent_at);
-            match by_conversation
-                .iter_mut()
-                .find(|deletes| deletes.conversation.as_ref() == Some(conversation))
-            {
-                Some(deletes) => deletes.messages.push(message),
-                None => by_conversation.push(proto::sync_message::delete_for_me::MessageDeletes {
-                    conversation: Some(conversation.clone()),
-                    messages: vec![message],
-                }),
-            }
-        }
-        self.send_delete_for_me(
-            chat,
-            proto::sync_message::DeleteForMe {
-                message_deletes: by_conversation,
-                ..Default::default()
-            },
-        )
-        .await
-    }
-
-    /// Tells our other devices we deleted a chat's messages: the ones up
-    /// to the newest of `recent` they have (or of `lasting`, the newest
-    /// that don't disappear, if they have none of those). With `full` the
-    /// chat leaves their chat list too; a chat with nothing they could
-    /// find in it just goes. Mirrors Signal-Desktop's
-    /// `destroyMessagesInner` in `ts/models/conversations.preload.ts`.
-    pub async fn send_conversation_delete_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        conversation: proto::ConversationIdentifier,
-        recent: &[(String, u64)],
-        lasting: &[(String, u64)],
-        full: bool,
-    ) -> Result<()> {
-        use proto::sync_message::delete_for_me::{ConversationDelete, LocalOnlyConversationDelete};
-        let delete = if recent.is_empty() {
-            proto::sync_message::DeleteForMe {
-                local_only_conversation_deletes: vec![LocalOnlyConversationDelete {
-                    conversation: Some(conversation),
-                }],
-                ..Default::default()
-            }
-        } else {
-            let addressables = |messages: &[(String, u64)]| {
-                messages
-                    .iter()
-                    .map(|(author, sent_at)| addressable(author, *sent_at))
-                    .collect()
-            };
-            proto::sync_message::DeleteForMe {
-                conversation_deletes: vec![ConversationDelete {
-                    conversation: Some(conversation),
-                    most_recent_messages: addressables(recent),
-                    most_recent_non_expiring_messages: addressables(lasting),
-                    is_full_delete: Some(full),
-                }],
-                ..Default::default()
-            }
-        };
-        self.send_delete_for_me(chat, delete).await
-    }
-
-    async fn send_delete_for_me(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        delete: proto::sync_message::DeleteForMe,
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::DeleteForMe(delete)),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices our profile changed, so they fetch it.
-    pub async fn send_fetch_latest_profile(
-        &self,
-        chat: &AuthenticatedChatConnection,
-    ) -> Result<()> {
-        use proto::sync_message::fetch_latest::Type;
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::FetchLatest(
-                    proto::sync_message::FetchLatest {
-                        r#type: Some(Type::LocalProfile.into()),
-                    },
-                )),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Our profile key alone, so someone we call sees who we are; mirrors
-    /// Signal-Desktop's sendProfileKeyUpdate.
-    pub async fn send_profile_key(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        destination: ServiceId,
-    ) -> Result<()> {
+        let us = ServiceId::from(self.aci);
         let timestamp = now_millis();
-        let content = proto::Content {
-            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
-                profile_key: Some(self.profile_key.clone()),
-                flags: Some(proto::data_message::Flags::ProfileKeyUpdate as u32),
-                timestamp: Some(timestamp),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        let chat_id = destination.service_id_string();
-        self.send_kept(chat, destination, timestamp, &content, &chat_id, None).await
+        self.send_to(chat, us, timestamp, Payload::SyncToOurDevices(&pad(content)), false)
+            .await?;
+        let us = us.service_id_string();
+        let content = content.encode_to_vec();
+        self.store
+            .log_sent(timestamp, &us, &content, false, std::slice::from_ref(&us), timestamp)?;
+        Ok(())
     }
 
     /// Tells someone, or a group's members, that we started or stopped
@@ -1535,288 +1387,6 @@ impl Outgoing {
         self.send_kept(chat, author, now_millis(), &content, conversation_id, token).await
     }
 
-    /// Tells our other devices which messages we read here.
-    pub async fn send_read_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        read: &[(String, u64)],
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                read: read
-                    .iter()
-                    .map(|(author, timestamp)| proto::sync_message::Read {
-                        sender_aci: Some(author.clone()),
-                        timestamp: Some(*timestamp),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices which voice messages we played here.
-    pub async fn send_viewed_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        viewed: &[(String, u64)],
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                viewed: viewed
-                    .iter()
-                    .map(|(author, timestamp)| proto::sync_message::Viewed {
-                        sender_aci: Some(author.clone()),
-                        timestamp: Some(*timestamp),
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices we opened a view-once photo or video, so
-    /// they erase it too.
-    pub async fn send_view_once_open_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        author: &str,
-        timestamp: u64,
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::ViewOnceOpen(
-                    proto::sync_message::ViewOnceOpen {
-                        sender_aci: Some(author.to_owned()),
-                        timestamp: Some(timestamp),
-                        ..Default::default()
-                    },
-                )),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices how a call went here, for their call
-    /// history; mirrors Signal-Desktop's `updateRemoteCallHistory`.
-    pub async fn send_call_event_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        event: proto::sync_message::CallEvent,
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::CallEvent(event)),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices about a call link we made, like
-    /// Signal-Desktop's `sendCallLinkUpdateSync`.
-    pub async fn send_call_link_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        root_key: Vec<u8>,
-        admin_key: Option<Vec<u8>>,
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::CallLinkUpdate(
-                    proto::sync_message::CallLinkUpdate {
-                        root_key: Some(root_key),
-                        admin_passkey: admin_key,
-                        r#type: Some(proto::sync_message::call_link_update::Type::Update.into()),
-                    },
-                )),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices we cleared the call history up to
-    /// `before`, like Signal-Desktop's `clearCallHistoryDataAndSync`.
-    pub async fn send_call_log_clear(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        before: u64,
-    ) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::CallLogEvent(
-                    proto::sync_message::CallLogEvent {
-                        r#type: Some(proto::sync_message::call_log_event::Type::Clear.into()),
-                        timestamp: Some(before),
-                        ..Default::default()
-                    },
-                )),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices that we verified, or unverified, a
-    /// contact's key. A null message of the same size goes to the contact
-    /// first, so the server can't tell, like Signal-Desktop's
-    /// `syncVerification`.
-    pub async fn send_verified_sync(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        contact: ServiceId,
-        identity_key: &[u8],
-        state: proto::verified::State,
-    ) -> Result<()> {
-        let null_message = null_message();
-        let content = proto::Content {
-            content: Some(proto::content::Content::NullMessage(null_message.clone())),
-            ..Default::default()
-        };
-        let chat_id = contact.service_id_string();
-        self.send_kept(chat, contact, now_millis(), &content, &chat_id, None).await?;
-        let sync = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::Verified(proto::Verified {
-                    destination_aci: Some(contact.service_id_string()),
-                    identity_key: Some(identity_key.to_vec()),
-                    state: Some(state.into()),
-                    null_message: Some(null_message.encode_to_vec()),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&sync)),
-            false,
-        )
-        .await
-    }
-
-    /// Tells our other devices how we answered a chat: blocking,
-    /// unblocking (accepting) or reporting it, like Signal-Desktop's
-    /// `syncMessageRequestResponse`.
-    pub async fn send_message_request_response(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        thread: Thread,
-        response: proto::sync_message::message_request_response::Type,
-    ) -> Result<()> {
-        let (thread_aci, thread_aci_binary, group_id) = match thread {
-            Thread::Person(person) => (
-                Some(person.service_id_string()),
-                Some(person.service_id_binary()),
-                None,
-            ),
-            Thread::Group(group_id) => (None, None, Some(group_id)),
-        };
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::MessageRequestResponse(
-                    proto::sync_message::MessageRequestResponse {
-                        thread_aci,
-                        thread_aci_binary,
-                        group_id,
-                        r#type: Some(response.into()),
-                        ..Default::default()
-                    },
-                )),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
-    /// Asks our phone for its contact list.
-    pub async fn send_contacts_request(&self, chat: &AuthenticatedChatConnection) -> Result<()> {
-        let content = proto::Content {
-            content: Some(proto::content::Content::SyncMessage(proto::SyncMessage {
-                content: Some(proto::sync_message::Content::Request(
-                    proto::sync_message::Request {
-                        r#type: Some(proto::sync_message::request::Type::Contacts.into()),
-                    },
-                )),
-                ..Default::default()
-            })),
-            ..Default::default()
-        };
-        self.send_to(
-            chat,
-            self.aci.into(),
-            now_millis(),
-            Payload::SyncToOurDevices(&pad(&content)),
-            false,
-        )
-        .await
-    }
-
     async fn send_to(
         &self,
         chat: &AuthenticatedChatConnection,
@@ -2336,16 +1906,6 @@ pub(crate) fn prepare(
         }
     }
     Err(SendError::Refused("no time left to send it at".into()))
-}
-
-/// A message as sync messages name it: by author and sent time.
-fn addressable(author: &str, sent_at: u64) -> proto::AddressableMessage {
-    proto::AddressableMessage {
-        author: Some(proto::addressable_message::Author::AuthorServiceId(
-            author.to_owned(),
-        )),
-        sent_timestamp: Some(sent_at),
-    }
 }
 
 #[cfg(test)]

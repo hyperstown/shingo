@@ -15,6 +15,7 @@ pub mod dev;
 mod crypto;
 mod database_key;
 mod decryption_errors;
+mod device_sync;
 mod disappearing;
 mod early_changes;
 mod encoding;
@@ -79,7 +80,7 @@ use crate::messages::{
 };
 use crate::net::Network;
 use crate::outbox::Extras;
-use crate::outgoing::{Destination, Outbound, Outgoing, SendError, Thread};
+use crate::outgoing::{Destination, Outbound, Outgoing, SendError};
 use crate::protocol_store::ProtocolStore;
 use crate::receipts::ReceiptKind;
 use crate::receiver::Receiver;
@@ -977,21 +978,6 @@ const CALLS_LIMIT: u32 = 200;
 /// Signal-Desktop's `destroyMessagesInner`.
 const DELETE_SYNC_MESSAGES: u32 = 5;
 
-/// How other devices refer to a conversation in sync messages.
-fn conversation_identifier(conversation_id: &str) -> proto::ConversationIdentifier {
-    use proto::conversation_identifier::Identifier;
-    let identifier = match conversation_id
-        .strip_prefix("group:")
-        .and_then(encoding::decode_base64)
-    {
-        Some(group_id) => Identifier::ThreadGroupId(group_id),
-        None => Identifier::ThreadServiceId(conversation_id.to_owned()),
-    };
-    proto::ConversationIdentifier {
-        identifier: Some(identifier),
-    }
-}
-
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1699,12 +1685,7 @@ impl Shared {
             });
             return;
         }
-        let outgoing = self.outgoing.lock().expect("not poisoned").clone();
-        if let Some(outgoing) = outgoing
-            && let Err(error) = outgoing.send_fetch_latest_profile(&chat).await
-        {
-            log::warn!("failed to tell our devices about our profile: {error}");
-        }
+        self.tell_devices(device_sync::profile_changed());
         self.refresh_self_profile(&account).await;
     }
 
@@ -3218,7 +3199,7 @@ impl Shared {
             // A call leaves the call history, on our other devices too.
             match self.store.call_for_message(id) {
                 Ok(Some(call)) => {
-                    self.clone().record_call(call).await;
+                    self.record_call(&call);
                     continue;
                 }
                 Ok(None) => {}
@@ -3311,34 +3292,21 @@ impl Shared {
                 }
                 continue;
             }
-            synced.push((
-                conversation_identifier(&message.conversation_id),
-                message.author.clone(),
-                message.sent_at,
-            ));
+            synced.push((message.conversation_id, message.author, message.sent_at));
             self.remove_message(id);
         }
-        if !synced.is_empty()
-            && let Some(chat) = &chat
-            && let Err(error) = outgoing.send_delete_sync(chat, &synced).await
-        {
-            log::warn!("failed to sync deleted messages to our devices: {error}");
+        for deleted in synced.chunks(device_sync::MAX_DELETES) {
+            self.tell_devices(device_sync::deleted_messages(deleted));
         }
     }
 
     /// Deletes a chat's messages here, then tells our other devices.
     /// Mirrors Signal-Desktop's `destroyMessagesInner` in
     /// `ts/models/conversations.preload.ts`.
-    async fn delete_conversation(self: Arc<Self>, conversation_id: String, keep_in_list: bool) {
-        let named = |messages: Vec<messages::AddressableMessage>| {
-            messages
-                .into_iter()
-                .map(|message| (message.author, message.sent_at))
-                .collect::<Vec<_>>()
-        };
+    fn delete_conversation(&self, conversation_id: &str, keep_in_list: bool) {
         let recent = match self
             .store
-            .addressable_messages(&conversation_id, DELETE_SYNC_MESSAGES, false)
+            .addressable_messages(conversation_id, DELETE_SYNC_MESSAGES, false)
         {
             Ok(recent) => recent,
             Err(error) => {
@@ -3348,22 +3316,22 @@ impl Shared {
         };
         let lasting = if recent.iter().any(|message| message.disappearing) {
             self.store
-                .addressable_messages(&conversation_id, DELETE_SYNC_MESSAGES, true)
+                .addressable_messages(conversation_id, DELETE_SYNC_MESSAGES, true)
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
         if let Err(error) =
             self.store
-                .delete_conversation_messages(&conversation_id, None, keep_in_list)
+                .delete_conversation_messages(conversation_id, None, keep_in_list)
         {
             log::error!("failed to delete a chat: {error}");
             self.push_error("Couldn't delete the messages.");
             return;
         }
-        self.push_conversation(&conversation_id);
+        self.push_conversation(conversation_id);
         self.queue.push(Event::ConversationCleared {
-            conversation_id: conversation_id.clone(),
+            conversation_id: conversation_id.to_owned(),
         });
 
         // A cleared chat with nothing the phone could find stays as it is
@@ -3371,26 +3339,12 @@ impl Shared {
         if recent.is_empty() && keep_in_list {
             return;
         }
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let _queue = self.send_queue.lock().await;
-        let Some(chat) = self.chat.read().await.clone() else {
-            log::warn!("offline, not syncing a deleted chat");
-            return;
-        };
-        if let Err(error) = outgoing
-            .send_conversation_delete_sync(
-                &chat,
-                conversation_identifier(&conversation_id),
-                &named(recent),
-                &named(lasting),
-                !keep_in_list,
-            )
-            .await
-        {
-            log::warn!("failed to sync a deleted chat to our devices: {error}");
-        }
+        self.tell_devices(device_sync::deleted_chat(
+            conversation_id,
+            &recent,
+            &lasting,
+            !keep_in_list,
+        ));
     }
 
     /// Exports a chat; one export runs at a time. Mirrors what tdesktop's
@@ -3967,10 +3921,10 @@ impl Shared {
 
     /// Marks a contact's safety number verified or not, and tells our
     /// other devices.
-    async fn set_verified(self: Arc<Self>, conversation_id: String, verified: bool) {
+    fn set_verified(&self, conversation_id: &str, verified: bool) {
         let notice = match self
             .store
-            .set_verified(&conversation_id, verified, false, now_millis())
+            .set_verified(conversation_id, verified, false, now_millis())
         {
             Ok(notice) => notice,
             Err(error) => {
@@ -3981,28 +3935,18 @@ impl Shared {
         if let Some(message) = notice {
             self.queue.push(Event::MessageAdded { message });
         }
-        self.push_conversation(&conversation_id);
-        self.push_safety_number(&conversation_id);
+        self.push_conversation(conversation_id);
+        self.push_safety_number(conversation_id);
         self.release_held();
 
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        let (Ok(Some((key, state))), Some(contact)) = (
-            self.store.identity(&conversation_id),
-            ServiceId::parse_from_service_id_string(&conversation_id),
-        ) else {
-            return;
-        };
-        let _queue = self.send_queue.lock().await;
-        if let Err(error) = outgoing
-            .send_verified_sync(&chat, contact, &key.serialize(), state.proto())
-            .await
-        {
-            log::warn!("failed to sync the verification to our devices: {error}");
+        match self.store.identity(conversation_id) {
+            Ok(Some((key, state))) => self.tell_devices(device_sync::verified(
+                conversation_id,
+                &key.serialize(),
+                state.proto(),
+            )),
+            Ok(None) => {}
+            Err(error) => log::error!("database error: {error}"),
         }
     }
 
@@ -4020,8 +3964,7 @@ impl Shared {
             return;
         }
         self.push_conversation(&conversation_id);
-        self.sync_message_request_response(&conversation_id, Type::Block)
-            .await;
+        self.sync_message_request_response(&conversation_id, Type::Block);
         // Blocking a group leaves it, Signal's "Block and Leave".
         self.leave_group_if_in(&conversation_id).await;
     }
@@ -4094,18 +4037,11 @@ impl Shared {
                 });
             }
         }
-        self.sync_message_request_response(&conversation_id, response)
-            .await;
-        let outgoing = self.outgoing.lock().expect("not poisoned").clone();
+        self.sync_message_request_response(&conversation_id, response);
         if matches!(answer, MessageRequestAnswer::Accept)
-            && let Some(person) = ServiceId::parse_from_service_id_string(&conversation_id)
-            && let Some(outgoing) = outgoing
-            && let Some(chat) = self.chat.read().await.clone()
+            && !receiver::group_conversation(&conversation_id)
         {
-            let _queue = self.send_queue.lock().await;
-            if let Err(error) = outgoing.send_profile_key(&chat, person).await {
-                log::warn!("failed to send our profile key: {error}");
-            }
+            self.send_profile_key(&conversation_id);
         }
     }
 
@@ -4122,8 +4058,7 @@ impl Shared {
             self.push_conversation(&conversation_id);
         }
         let response = if block { Type::BlockAndSpam } else { Type::Spam };
-        self.sync_message_request_response(&conversation_id, response)
-            .await;
+        self.sync_message_request_response(&conversation_id, response);
 
         #[derive(Serialize)]
         struct Report {
@@ -4200,8 +4135,8 @@ impl Shared {
 
     /// Applies a call event from here to the history, and tells our other
     /// devices when that's something they keep too.
-    async fn record_call(self: Arc<Self>, details: call_history::CallEventDetails) {
-        let update = match self.store.apply_call_event(&details) {
+    fn record_call(&self, details: &call_history::CallEventDetails) {
+        let update = match self.store.apply_call_event(details) {
             Ok(update) => update,
             Err(error) => {
                 log::error!("database error: {error}");
@@ -4209,17 +4144,8 @@ impl Shared {
             }
         };
         self.push_call_update(&details.peer_id, &update);
-        let Some(sync) = update.sync else {
-            return;
-        };
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        if let Err(error) = outgoing.send_call_event_sync(&chat, sync).await {
-            log::warn!("failed to sync a call to our devices: {error}");
+        if let Some(event) = update.sync {
+            self.tell_devices(proto::sync_message::Content::CallEvent(event));
         }
     }
 
@@ -4470,34 +4396,21 @@ impl Shared {
         });
     }
 
-    async fn save_call_link(self: Arc<Self>, link: call_links::CallLink, sync: bool) {
+    fn save_call_link(&self, link: call_links::CallLink, sync: bool) {
         if let Err(error) = self.store.save_call_link(&link, now_millis()) {
             log::error!("database error: {error}");
             return;
         }
         self.push_call_links();
-        if !sync {
-            return;
-        }
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        if let Err(error) = outgoing
-            .send_call_link_sync(
-                &chat,
+        if sync {
+            self.tell_devices(device_sync::call_link(
                 link.root_key.into_vec(),
                 link.admin_key.map(ByteBuf::into_vec),
-            )
-            .await
-        {
-            log::warn!("failed to tell our other devices about a call link: {error}");
+            ));
         }
     }
 
-    async fn clear_call_history(self: Arc<Self>) {
+    fn clear_call_history(&self) {
         let before = now_millis();
         let removed = match self.store.clear_call_history(before, None) {
             Ok(removed) => removed,
@@ -4520,35 +4433,17 @@ impl Shared {
             self.push_conversation(&id);
         }
         self.queue.push(Event::Calls { calls: Vec::new() });
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        if let Err(error) = outgoing.send_call_log_clear(&chat, before).await {
-            log::warn!("failed to sync clearing the call history: {error}");
-        }
+        self.tell_devices(device_sync::call_log_cleared(before));
     }
 
-    async fn share_profile_for_call(self: Arc<Self>, conversation_id: String) {
-        if let Err(error) = self.store.share_profile(&conversation_id) {
+    fn share_profile_for_call(&self, conversation_id: &str) {
+        if let Err(error) = self.store.share_profile(conversation_id) {
             log::error!("database error: {error}");
             return;
         }
-        self.push_conversation(&conversation_id);
-        let Some(destination) = ServiceId::parse_from_service_id_string(&conversation_id) else {
-            return;
-        };
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        let _queue = self.send_queue.lock().await;
-        if let Err(error) = outgoing.send_profile_key(&chat, destination).await {
-            log::warn!("failed to send our profile key: {error}");
+        self.push_conversation(conversation_id);
+        if !receiver::group_conversation(conversation_id) {
+            self.send_profile_key(conversation_id);
         }
     }
 
@@ -4572,33 +4467,13 @@ impl Shared {
         net::get_json(&*chat, "/v2/calling/relays").await
     }
 
-    async fn sync_message_request_response(
+    fn sync_message_request_response(
         &self,
         conversation_id: &str,
         response: proto::sync_message::message_request_response::Type,
     ) {
-        let thread = match conversation_id
-            .strip_prefix("group:")
-            .and_then(encoding::decode_base64)
-        {
-            Some(group_id) => Thread::Group(group_id),
-            None => match ServiceId::parse_from_service_id_string(conversation_id) {
-                Some(person) => Thread::Person(person),
-                None => return,
-            },
-        };
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            return;
-        };
-        let Some(chat) = self.chat.read().await.clone() else {
-            return;
-        };
-        let _queue = self.send_queue.lock().await;
-        if let Err(error) = outgoing
-            .send_message_request_response(&chat, thread, response)
-            .await
-        {
-            log::warn!("failed to tell our devices about the chat: {error}");
+        if let Some(answer) = device_sync::message_request_response(conversation_id, response) {
+            self.tell_devices(answer);
         }
     }
 
@@ -4709,7 +4584,11 @@ impl Shared {
             let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
                 continue;
             };
-            match outgoing.send_contacts_request(&chat).await {
+            let request = device_sync::request(proto::sync_message::request::Type::Contacts);
+            match outgoing
+                .send_to_our_devices(&chat, &device_sync::message(request))
+                .await
+            {
                 Ok(()) => {
                     if let Err(error) = self.store.put_item(contacts::REQUESTED_ITEM, &true) {
                         log::error!("database error: {error}");
@@ -5229,8 +5108,7 @@ impl Core {
                     event,
                     duration,
                 };
-                self.runtime
-                    .spawn(self.shared.clone().record_call(details));
+                self.write(move |shared| shared.record_call(&details));
             }
             Command::SendCallOpaque {
                 recipients,
@@ -5273,8 +5151,7 @@ impl Core {
                 );
             }
             Command::SaveCallLink { link, sync } => {
-                self.runtime
-                    .spawn(self.shared.clone().save_call_link(link, sync));
+                self.write(move |shared| shared.save_call_link(link, sync));
             }
             Command::DeleteCallLink { room_id } => {
                 let shared = self.shared.clone();
@@ -5298,16 +5175,14 @@ impl Core {
                 });
             }
             Command::ClearCallHistory => {
-                self.runtime
-                    .spawn(self.shared.clone().clear_call_history());
+                self.write(Shared::clear_call_history);
             }
             Command::GetIceServers { call_id } => {
                 self.runtime
                     .spawn(self.shared.clone().get_ice_servers(call_id));
             }
             Command::ShareProfileForCall { conversation_id } => {
-                self.runtime
-                    .spawn(self.shared.clone().share_profile_for_call(conversation_id));
+                self.write(move |shared| shared.share_profile_for_call(&conversation_id));
             }
             Command::CancelTransfer => self.shared.cancel_transfer(),
             Command::LoadConversations => {
@@ -5774,11 +5649,9 @@ impl Core {
                 conversation_id,
                 keep_in_list,
             } => {
-                self.runtime.spawn(
-                    self.shared
-                        .clone()
-                        .delete_conversation(conversation_id, keep_in_list),
-                );
+                self.write(move |shared| {
+                    shared.delete_conversation(&conversation_id, keep_in_list);
+                });
             }
             Command::ExportChat {
                 conversation_id,
@@ -5841,8 +5714,7 @@ impl Core {
                 conversation_id,
                 verified,
             } => {
-                self.runtime
-                    .spawn(self.shared.clone().set_verified(conversation_id, verified));
+                self.write(move |shared| shared.set_verified(&conversation_id, verified));
             }
             // Right away, since the send it allows comes next.
             Command::ApproveSafetyNumbers { conversation_id } => {
