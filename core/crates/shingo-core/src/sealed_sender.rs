@@ -111,6 +111,13 @@ pub enum CertificateError {
     Invalid,
 }
 
+const CERTIFICATE_ITEM: &str = "sender_certificate";
+
+/// Our number changed, which the certificate with it has to follow.
+pub fn forget_certificate(store: &Store) -> Result<(), StoreError> {
+    store.remove_item(CERTIFICATE_ITEM)
+}
+
 /// Our sender certificate, with our phone number in it or not: kept until
 /// an hour before it expires, then fetched again.
 pub async fn certificate(
@@ -119,7 +126,7 @@ pub async fn certificate(
     with_number: bool,
 ) -> Result<SenderCertificate, CertificateError> {
     let item = if with_number {
-        "sender_certificate"
+        CERTIFICATE_ITEM
     } else {
         "sender_certificate_no_number"
     };

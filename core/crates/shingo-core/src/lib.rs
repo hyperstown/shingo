@@ -736,8 +736,8 @@ pub enum Event {
     /// otherwise only linking again helps.
     TransferFailed { retriable: bool, reason: String },
     Linked { account: AccountInfo },
-    /// Our device was renamed on the phone.
-    DeviceName { name: String },
+    /// The phone renamed our device, or changed our number.
+    AccountChanged { account: AccountInfo },
     /// What `FetchLinkPreview` found; `preview` is missing when the link
     /// has none.
     LinkPreview {
@@ -1300,6 +1300,37 @@ impl Shared {
             }
             None => Ok(()),
         }
+    }
+
+    /// Takes over our new number, whose keys the receiver has already.
+    /// Mirrors Signal-Desktop's `setPni` and `setNumber`.
+    fn take_new_number(&self) -> store::Result<()> {
+        let Some(new) = self.store.item::<account::NewNumber>(account::NEW_NUMBER_ITEM)? else {
+            return Ok(());
+        };
+        log::info!("our number changed");
+        self.store.set_local_pni(&new.pni);
+        self.store
+            .set_conversation_e164(&self.store.local_aci(), &new.number)?;
+        self.update_account(|account| account.set_number(new))?;
+        sealed_sender::forget_certificate(&self.store)?;
+        groups::forget_credentials(&self.store)?;
+        keys::check_now(&self.store)?;
+        self.store.remove_item(account::NEW_NUMBER_ITEM)?;
+        if let Some(account) = self.account() {
+            self.push_account(&account);
+        }
+        Ok(())
+    }
+
+    fn push_account(&self, account: &Account) {
+        self.queue.extend([
+            Event::AccountChanged {
+                account: account.into(),
+            },
+            self.self_profile_event(account),
+        ]);
+        self.push_conversation(&account.aci);
     }
 
     /// Our account even before the session starts, or without one.
@@ -4676,13 +4707,13 @@ impl Shared {
             };
             match account::fetch_device_name(&chat, &account).await {
                 Ok(Some(name)) if name != account.device_name => {
-                    let renamed =
-                        self.update_account(|account| account.device_name.clone_from(&name));
-                    if let Err(error) = renamed {
+                    if let Err(error) = self.update_account(|account| account.device_name = name) {
                         log::error!("database error: {error}");
                         continue;
                     }
-                    self.queue.push(Event::DeviceName { name });
+                    if let Some(account) = self.account() {
+                        self.push_account(&account);
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => log::warn!("failed to fetch our device name: {error}"),
@@ -4691,13 +4722,16 @@ impl Shared {
     }
 
     /// Keeps our keys on the server stocked and fresh, checking when we
-    /// come online and every two days.
+    /// come online and every two days, and with a new number.
     async fn refresh_keys(self: Arc<Self>) {
         loop {
             let wait = keys::until_next_check(&self.store, now_millis());
             tokio::select! {
                 () = tokio::time::sleep(std::time::Duration::from_millis(wait)) => {}
                 () = self.wanted.keys.notified() => {}
+            }
+            if let Err(error) = self.take_new_number() {
+                log::error!("database error: {error}");
             }
             if keys::until_next_check(&self.store, now_millis()) > 0 {
                 continue;
@@ -4991,6 +5025,12 @@ impl Shared {
     /// Connects to the chat service as our linked device and starts
     /// receiving messages.
     fn start_session(self: &Arc<Self>, account: Account) {
+        *self.account.lock().expect("not poisoned") = Some(account.clone());
+        // One the receiver had just before we quit.
+        if let Err(error) = self.take_new_number() {
+            log::error!("database error: {error}");
+        }
+        let account = self.account().unwrap_or(account);
         let weak = Arc::downgrade(self);
         let identity_changes: protocol_store::IdentityChanges = Arc::new(move |address| {
             if let Some(shared) = weak.upgrade() {
@@ -5007,15 +5047,10 @@ impl Shared {
             )
             .with_identity_changes(identity_changes.clone());
             let pni = match (&account.pni_identity, account.pni_registration_id) {
-                (Some(identity), Some(registration_id)) => Some(
-                    ProtocolStore::new(
-                        self.store.clone(),
-                        IdentityKind::Pni,
-                        IdentityKeyPair::try_from(identity.as_slice()).ok()?,
-                        registration_id,
-                    )
-                    .with_identity_changes(identity_changes.clone()),
-                ),
+                (Some(identity), Some(registration_id)) => Some(aci.for_number(
+                    IdentityKeyPair::try_from(identity.as_slice()).ok()?,
+                    registration_id,
+                )),
                 _ => None,
             };
             Some((aci, pni))
@@ -5037,7 +5072,6 @@ impl Shared {
             aci_store,
             pni_store,
         ));
-        *self.account.lock().expect("not poisoned") = Some(account.clone());
         if let Err(error) = self.request_syncs() {
             log::error!("database error: {error}");
         }

@@ -5,20 +5,17 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use libsignal_core::{Aci, DeviceId, ServiceId};
+use libsignal_core::{Aci, DeviceId, Pni, ServiceId};
 use libsignal_protocol::{
     CiphertextMessageType, ContentHint, DecryptionErrorMessage, IdentityKey, IdentityKeyPair,
-    PlaintextContent,
-    PreKeySignalMessage, SessionStore as _,
-    ProtocolAddress,
-    PublicKey,
-    SenderKeyDistributionMessage, SignalMessage, Timestamp, group_decrypt,
-    message_decrypt_prekey, message_decrypt_signal, process_sender_key_distribution_message,
-    sealed_sender_decrypt_to_usmc,
+    GenericSignedPreKey as _, KyberPreKeyRecord, PlaintextContent, PreKeySignalMessage,
+    ProtocolAddress, PublicKey, SenderKeyDistributionMessage, SessionStore as _, SignalMessage,
+    SignedPreKeyRecord, Timestamp, group_decrypt, message_decrypt_prekey, message_decrypt_signal,
+    process_sender_key_distribution_message, sealed_sender_decrypt_to_usmc,
 };
 use prost::Message as _;
 
-use crate::account::Account;
+use crate::account::{self, Account};
 use crate::decryption_errors::{DecryptionError, RETRY_LIMIT};
 use crate::disappearing::Timer;
 use crate::early_changes::{self, EarlyChange};
@@ -90,7 +87,8 @@ pub struct Receiver {
     aci: Aci,
     device_id: DeviceId,
     aci_store: ProtocolStore,
-    pni: Option<(ServiceId, ProtocolStore)>,
+    /// What goes with our number, and changes with it.
+    pni: std::sync::Mutex<Option<(Pni, ProtocolStore)>>,
     trust_roots: Vec<PublicKey>,
     /// Our ACI identity key without its type byte, for calls.
     identity_key: Vec<u8>,
@@ -448,7 +446,7 @@ impl Receiver {
         let pni = account
             .pni
             .as_deref()
-            .and_then(ServiceId::parse_from_service_id_string)
+            .and_then(Pni::parse_from_service_id_string)
             .zip(pni_store);
         let trust_roots = SERVER_TRUST_ROOTS
             .iter()
@@ -468,7 +466,7 @@ impl Receiver {
             aci,
             device_id: DeviceId::try_from(account.device_id).expect("valid device id"),
             aci_store,
-            pni,
+            pni: std::sync::Mutex::new(pni),
             trust_roots,
             identity_key,
             changed: Default::default(),
@@ -633,13 +631,16 @@ impl Receiver {
             envelope.destination_service_id_binary.as_deref(),
             envelope.destination_service_id.as_deref(),
         );
-        let (local, mut store) = match (&self.pni, destination) {
-            (Some((pni, store)), Some(destination)) if *pni == destination => {
-                (*pni, store.clone())
-            }
-            (None, Some(ServiceId::Pni(_))) => {
-                log::info!("dropping envelope for our PNI, we have no PNI identity");
-                return Ok(None);
+        let (local, mut store) = match destination {
+            Some(ServiceId::Pni(destination)) => {
+                let ours = self.pni.lock().expect("not poisoned").clone();
+                match ours {
+                    Some((pni, store)) if pni == destination => (ServiceId::from(pni), store),
+                    _ => {
+                        log::warn!("dropping an envelope for a number that isn't ours");
+                        return Ok(None);
+                    }
+                }
             }
             _ => (ServiceId::from(self.aci), self.aci_store.clone()),
         };
@@ -1080,6 +1081,9 @@ impl Receiver {
                             .put_item(crate::account::NEW_KEYS_ITEM, &keys.encode_to_vec())?;
                         self.wanted.storage.notify_one();
                     }
+                    Some(sync_message::Content::PniChangeNumber(change)) => {
+                        self.handle_number_change(envelope, change)?;
+                    }
                     // The phone renamed us; the name is fetched, like
                     // Signal-Desktop's onDeviceNameChangeSync.
                     Some(sync_message::Content::DeviceNameChange(_)) => {
@@ -1139,6 +1143,54 @@ impl Receiver {
             Some(Content::TypingMessage(typing)) => self.handle_typing(sender, typing),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// The phone changed our number: the keys of the identity that goes
+    /// with it open what comes for it from now on, and our account follows
+    /// once they're stored (`Shared::take_new_number`). Mirrors
+    /// Signal-Desktop's `#handlePNIChangeNumber`.
+    fn handle_number_change(
+        &self,
+        envelope: &proto::Envelope,
+        change: &sync_message::PniChangeNumber,
+    ) -> Result<()> {
+        fn given(bytes: &Option<Vec<u8>>) -> Option<&[u8]> {
+            bytes.as_deref().filter(|bytes| !bytes.is_empty())
+        }
+        // Here it's a plain UUID.
+        let pni = match given(&envelope.updated_pni_binary) {
+            Some(bytes) => uuid::Uuid::from_slice(bytes).ok(),
+            None => envelope.updated_pni().parse().ok(),
+        };
+        let (Some(pni), Some(identity), Some(signed), Some(registration_id), Some(number)) = (
+            pni.map(Pni::from),
+            given(&change.identity_key_pair),
+            given(&change.signed_pre_key),
+            change.registration_id,
+            change.new_e164.clone().filter(|number| !number.is_empty()),
+        ) else {
+            log::warn!("dropping a change of our number that lacks something");
+            return Ok(());
+        };
+        let key_pair = IdentityKeyPair::try_from(identity)?;
+        let signed = SignedPreKeyRecord::deserialize(signed)?;
+        let last_resort = given(&change.last_resort_kyber_pre_key)
+            .map(KyberPreKeyRecord::deserialize)
+            .transpose()?;
+        self.store.set_new_numbers_keys(&signed, last_resort.as_ref())?;
+        self.store.put_item(
+            account::NEW_NUMBER_ITEM,
+            &account::NewNumber {
+                number,
+                pni: pni.service_id_string(),
+                identity: identity.to_vec(),
+                registration_id,
+            },
+        )?;
+        let store = self.aci_store.for_number(key_pair, registration_id);
+        *self.pni.lock().expect("not poisoned") = Some((pni, store));
+        self.wanted.keys.notify_one();
+        Ok(())
     }
 
     /// `recipient` got or read what we sent at these times.
@@ -2690,13 +2742,13 @@ mod tests {
     use std::time::SystemTime;
 
     use libsignal_protocol::{
-        CiphertextMessage, GenericSignedPreKey as _, IdentityKeyPair, InMemSignalProtocolStore,
-        KeyPair, PreKeyBundle, SenderCertificate, ServerCertificate, message_encrypt,
-        process_prekey_bundle, sealed_sender_encrypt,
+        CiphertextMessage, IdentityKeyPair, InMemSignalProtocolStore, KeyPair, PreKeyBundle,
+        SenderCertificate, ServerCertificate, message_encrypt, process_prekey_bundle,
+        sealed_sender_encrypt,
     };
 
     use super::*;
-    use crate::account;
+    use crate::fake_server::{Us, until};
     use crate::store::IdentityKind;
 
     const OUR_DEVICE: u32 = 2;
@@ -2706,6 +2758,58 @@ mod tests {
         identity: IdentityKeyPair,
         address: ProtocolAddress,
         store: InMemSignalProtocolStore,
+    }
+
+    /// What others get to write to an identity of ours.
+    struct Published {
+        address: ProtocolAddress,
+        identity: IdentityKeyPair,
+        registration_id: u32,
+        signed: SignedPreKeyRecord,
+        kyber: KyberPreKeyRecord,
+    }
+
+    impl Published {
+        fn new(id: ServiceId, registration_id: u32) -> Self {
+            let device = DeviceId::try_from(OUR_DEVICE).unwrap();
+            let identity = IdentityKeyPair::generate(&mut rand::rng());
+            Self {
+                address: ProtocolAddress::new(id.service_id_string(), device),
+                identity,
+                registration_id,
+                signed: account::generate_signed_prekey(&identity).unwrap(),
+                kyber: account::generate_last_resort_kyber_prekey(&identity).unwrap(),
+            }
+        }
+    }
+
+    impl Alice {
+        /// Starts a session with us.
+        fn meet(&mut self, us: &Published) {
+            let bundle = PreKeyBundle::new(
+                us.registration_id,
+                us.address.device_id(),
+                None,
+                us.signed.id().unwrap(),
+                us.signed.public_key().unwrap(),
+                us.signed.signature().unwrap(),
+                us.kyber.id().unwrap(),
+                us.kyber.public_key().unwrap(),
+                us.kyber.signature().unwrap(),
+                *us.identity.identity_key(),
+            )
+            .unwrap();
+            futures::executor::block_on(process_prekey_bundle(
+                &us.address,
+                &self.address,
+                &mut self.store.session_store,
+                &mut self.store.identity_store,
+                &bundle,
+                SystemTime::now(),
+                &mut rand::rng(),
+            ))
+            .unwrap();
+        }
     }
 
     fn pad(content: &proto::Content) -> Vec<u8> {
@@ -2775,23 +2879,17 @@ mod tests {
     /// Our receiver with published keys, and Alice with a session to us.
     fn setup() -> (Receiver, ProtocolAddress, Alice) {
         let store = Arc::new(Store::open_in_memory().unwrap());
-        let identity = IdentityKeyPair::generate(&mut rand::rng());
         let our_aci = Aci::from(uuid::Uuid::from_bytes(rand::random()));
-        let signed = account::generate_signed_prekey(&identity).unwrap();
-        let kyber = account::generate_last_resort_kyber_prekey(&identity).unwrap();
-        store.save_signed_prekey(IdentityKind::Aci, &signed).unwrap();
-        store.save_kyber_prekey(IdentityKind::Aci, &kyber, true).unwrap();
-        let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, identity, 1234);
+        let us = Published::new(our_aci.into(), 1234);
+        store.save_signed_prekey(IdentityKind::Aci, &us.signed).unwrap();
+        store.save_kyber_prekey(IdentityKind::Aci, &us.kyber, true).unwrap();
+        let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, us.identity, 1234);
         let receiver = Receiver::new(
             store,
             Arc::default(),
-            &account(our_aci, &identity),
+            &account(our_aci, &us.identity),
             protocol,
             None,
-        );
-        let our_address = ProtocolAddress::new(
-            our_aci.service_id_string(),
-            DeviceId::try_from(OUR_DEVICE).unwrap(),
         );
 
         let alice_aci = Aci::from(uuid::Uuid::from_bytes(rand::random()));
@@ -2805,30 +2903,8 @@ mod tests {
             ),
             store: InMemSignalProtocolStore::new(alice_identity, 5678).unwrap(),
         };
-        let bundle = PreKeyBundle::new(
-            1234,
-            DeviceId::try_from(OUR_DEVICE).unwrap(),
-            None,
-            signed.id().unwrap(),
-            signed.public_key().unwrap(),
-            signed.signature().unwrap(),
-            kyber.id().unwrap(),
-            kyber.public_key().unwrap(),
-            kyber.signature().unwrap(),
-            *identity.identity_key(),
-        )
-        .unwrap();
-        futures::executor::block_on(process_prekey_bundle(
-            &our_address,
-            &alice.address,
-            &mut alice.store.session_store,
-            &mut alice.store.identity_store,
-            &bundle,
-            SystemTime::now(),
-            &mut rand::rng(),
-        ))
-        .unwrap();
-        (receiver, our_address, alice)
+        alice.meet(&us);
+        (receiver, us.address, alice)
     }
 
     fn added_bodies(events: &[Event]) -> Vec<String> {
@@ -3310,13 +3386,113 @@ mod tests {
             server_timestamp: Some(timestamp + 1),
             ..Default::default()
         };
+        phone_sent(receiver, &envelope, content)
+    }
+
+    fn phone_sent(
+        receiver: &Receiver,
+        envelope: &proto::Envelope,
+        content: proto::Content,
+    ) -> Vec<Event> {
         let phone = Sender {
             service_id: receiver.aci.service_id_string(),
             device: DeviceId::try_from(1u32).unwrap(),
             e164: None,
             place: None,
         };
-        receiver.handle_content(&envelope, &phone, content).unwrap()
+        receiver.handle_content(envelope, &phone, content).unwrap()
+    }
+
+    /// Our phone changed our number to one with this identity.
+    fn number_changed(receiver: &Receiver, number: &str, pni: Pni, keys: &Published) {
+        let change = sync_message::PniChangeNumber {
+            identity_key_pair: Some(keys.identity.serialize().into_vec()),
+            signed_pre_key: Some(keys.signed.serialize().unwrap()),
+            last_resort_kyber_pre_key: Some(keys.kyber.serialize().unwrap()),
+            registration_id: Some(keys.registration_id),
+            new_e164: Some(number.to_owned()),
+        };
+        let envelope = proto::Envelope {
+            updated_pni_binary: Some(uuid::Uuid::from(pni).as_bytes().to_vec()),
+            ..Default::default()
+        };
+        let change = sync(proto::SyncMessage {
+            content: Some(sync_message::Content::PniChangeNumber(change)),
+            ..Default::default()
+        });
+        assert!(phone_sent(receiver, &envelope, change).is_empty());
+    }
+
+    #[test]
+    fn a_new_number_brings_the_keys_for_what_it_gets() {
+        let (receiver, _, mut alice) = setup();
+        let count = |table: &str| -> u32 {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            receiver.store.connection().query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        let [first, second] = [1, 2].map(|id| Pni::from(uuid::Uuid::from_bytes([id; 16])));
+        let [firsts, seconds] = [first, second].map(|pni| Published::new(pni.into(), 77));
+        let mut write = |to: &Published, body: &str, timestamp: u64| {
+            alice.meet(to);
+            let text = text(body, timestamp);
+            added_bodies(&deliver(&receiver, &to.address, &mut alice, &text, timestamp))
+        };
+        // Not ours yet.
+        assert!(write(&firsts, "too early", 1000).is_empty());
+        number_changed(&receiver, "+15550000001", first, &firsts);
+        assert_eq!(write(&firsts, "hello", 2000), ["hello"]);
+        number_changed(&receiver, "+15550000002", second, &seconds);
+        assert!(write(&firsts, "too late", 3000).is_empty());
+        assert_eq!(write(&seconds, "hello again", 4000), ["hello again"]);
+        // What isn't for us isn't asked for again, and the old keys went.
+        assert_eq!(count("decryption_errors"), 0);
+        assert_eq!(count("signed_prekeys WHERE identity = 'pni'"), 1);
+        assert_eq!(count("kyber_prekeys WHERE identity = 'pni'"), 1);
+        assert_eq!(count("sessions WHERE identity = 'pni'"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn our_account_follows_our_number() {
+        const CREDENTIALS: &str = "group_credentials";
+        const CERTIFICATE: &str = "sender_certificate";
+        let us = Us::new();
+        let shared = &us.shared;
+        let worker = tokio::spawn(shared.clone().refresh_keys());
+        us.connect().await;
+        shared.wanted.keys.notify_one();
+        until(|| us.server.uploads().len() == 1).await;
+
+        for item in [CREDENTIALS, CERTIFICATE] {
+            shared.store.put_item(item, &"with the old number").unwrap();
+        }
+        let pni = Pni::from(uuid::Uuid::from_bytes([1; 16]));
+        let keys = Published::new(pni.into(), 77);
+        number_changed(&us.receiver(), "+15550000001", pni, &keys);
+        // The phone's keys are replaced too.
+        until(|| us.server.uploads().len() == 2).await;
+        let (whose, uploaded) = us.server.uploads().remove(1);
+        assert_eq!(whose, "pni");
+        for kind in ["preKeys", "pqPreKeys", "signedPreKey", "pqLastResortPreKey"] {
+            assert!(uploaded.get(kind).is_some(), "{kind}");
+        }
+        for account in [shared.account(), Account::load(&shared.store).unwrap()] {
+            let account = account.unwrap();
+            assert_eq!(account.number.as_deref(), Some("+15550000001"));
+            assert_eq!(account.pni, Some(pni.service_id_string()));
+            assert_eq!(account.pni_registration_id, Some(77));
+            assert_eq!(account.pni_identity, Some(keys.identity.serialize().into_vec()));
+        }
+        assert_eq!(shared.store.local_pni(), pni.service_id_string());
+        for item in [CREDENTIALS, CERTIFICATE, account::NEW_NUMBER_ITEM] {
+            let left: Option<serde_json::Value> = shared.store.item(item).unwrap();
+            assert!(left.is_none(), "{item}");
+        }
+        let told = shared.queue.events.lock().unwrap().iter().any(|event| {
+            matches!(event, Event::AccountChanged { account }
+                if account.number.as_deref() == Some("+15550000001"))
+        });
+        assert!(told);
+        worker.abort();
     }
 
     /// Our phone read the message `author` sent at `sent_at`.

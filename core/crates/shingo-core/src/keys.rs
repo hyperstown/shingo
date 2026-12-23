@@ -14,7 +14,7 @@ use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatC
 use libsignal_net::chat::Request;
 use libsignal_protocol::{
     GenericSignedPreKey as _, IdentityKeyPair, KeyPair, KyberPreKeyId, KyberPreKeyRecord, PreKeyId,
-    PreKeyRecord, kem,
+    PreKeyRecord, SignedPreKeyRecord, kem,
 };
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,8 @@ const CHECK_INTERVAL: u64 = 2 * DAY;
 /// When a check failed.
 const RETRY_INTERVAL: u64 = 5 * 60 * 1000;
 const NEXT_CHECK_ITEM: &str = "keys_next_check";
+/// Set while the keys that came with a new number are to be replaced.
+const REPLACE_NUMBERS_ITEM: &str = "keys_replace_numbers";
 
 /// One-time keys are made in batches when the server has fewer than the
 /// minimum or more than the maximum left.
@@ -154,6 +156,11 @@ pub fn until_next_check(store: &Store, now: u64) -> u64 {
     }
 }
 
+/// Has the keys checked when they are next, not only in some days.
+pub fn check_now(store: &Store) -> std::result::Result<(), StoreError> {
+    store.remove_item(NEXT_CHECK_ITEM)
+}
+
 /// Checks both of our identities' keys and schedules the next check. Only
 /// the ACI's failing makes that sooner: hardly anyone writes to a number's
 /// identity, whose keys can wait.
@@ -164,14 +171,16 @@ pub async fn refresh(
     now: u64,
 ) -> Result<()> {
     let aci = account.aci_identity.as_slice();
-    if let Err(error) = refresh_identity(chat, store, IdentityKind::Aci, aci, now).await {
+    if let Err(error) = refresh_identity(chat, store, IdentityKind::Aci, aci, false, now).await {
         NextCheck::save(store, now + RETRY_INTERVAL)?;
         return Err(error);
     }
-    if let Some(pni) = account.pni_identity.as_deref()
-        && let Err(error) = refresh_identity(chat, store, IdentityKind::Pni, pni, now).await
-    {
-        log::warn!("failed to refresh our number's keys: {error}");
+    if let Some(pni) = account.pni_identity.as_deref() {
+        let replace = store.item(REPLACE_NUMBERS_ITEM)?.unwrap_or_default();
+        match refresh_identity(chat, store, IdentityKind::Pni, pni, replace, now).await {
+            Ok(()) => store.remove_item(REPLACE_NUMBERS_ITEM)?,
+            Err(error) => log::warn!("failed to refresh our number's keys: {error}"),
+        }
     }
     NextCheck::save(store, now + CHECK_INTERVAL)
 }
@@ -181,6 +190,7 @@ async fn refresh_identity(
     store: &Store,
     identity: IdentityKind,
     key_pair: &[u8],
+    replace: bool,
     now: u64,
 ) -> Result<()> {
     let key_pair = IdentityKeyPair::try_from(key_pair)?;
@@ -191,7 +201,7 @@ async fn refresh_identity(
     // after.
     let mut created = Vec::new();
     let mut upload = Upload::default();
-    if counts.count < MINIMUM || counts.count > MAXIMUM {
+    if replace || counts.count < MINIMUM || counts.count > MAXIMUM {
         let mut keys = Vec::new();
         for id in store.next_key_ids(identity, Kind::OneTime, BATCH)? {
             let record = PreKeyRecord::new(PreKeyId::from(id), &KeyPair::generate(&mut rand::rng()));
@@ -204,7 +214,7 @@ async fn refresh_identity(
         }
         upload.pre_keys = Some(keys);
     }
-    if counts.pq_count < MINIMUM || counts.pq_count > MAXIMUM {
+    if replace || counts.pq_count < MINIMUM || counts.pq_count > MAXIMUM {
         let mut keys = Vec::new();
         for id in store.next_key_ids(identity, Kind::Kyber, BATCH)? {
             let record = KyberPreKeyRecord::generate(
@@ -218,7 +228,7 @@ async fn refresh_identity(
         }
         upload.pq_pre_keys = Some(keys);
     }
-    if store.newest_key(identity, Kind::Signed)? + ROTATION_AGE <= now {
+    if replace || store.newest_key(identity, Kind::Signed)? + ROTATION_AGE <= now {
         let record = account::generate_signed_prekey(&key_pair)?;
         if !store.key_exists(identity, Kind::Signed, record.id()?.into())? {
             store.save_signed_prekey(identity, &record)?;
@@ -226,7 +236,7 @@ async fn refresh_identity(
             upload.signed_pre_key = Some(UploadSignedPreKey::signed(&record)?);
         }
     }
-    if store.newest_key(identity, Kind::LastResort)? + ROTATION_AGE <= now {
+    if replace || store.newest_key(identity, Kind::LastResort)? + ROTATION_AGE <= now {
         let record = account::generate_last_resort_kyber_prekey(&key_pair)?;
         if !store.key_exists(identity, Kind::LastResort, record.id()?.into())? {
             store.save_kyber_prekey(identity, &record, true)?;
@@ -292,6 +302,30 @@ async fn request(
 }
 
 impl Store {
+    /// The keys of our new number's identity, which the phone made and the
+    /// server has, instead of the old one's; the next check replaces them
+    /// with our own. Mirrors `removeOurOldPni` and
+    /// `updateOurPniKeyMaterial` in Signal-Desktop's
+    /// `SignalProtocolStore.preload.ts`.
+    pub fn set_new_numbers_keys(
+        &self,
+        signed: &SignedPreKeyRecord,
+        last_resort: Option<&KyberPreKeyRecord>,
+    ) -> std::result::Result<(), StoreError> {
+        let identity = IdentityKind::Pni;
+        for table in ["prekeys", "signed_prekeys", "kyber_prekeys", "kyber_base_keys", "sessions"] {
+            self.connection().execute(
+                &format!("DELETE FROM {table} WHERE identity = ?1"),
+                [identity.column()],
+            )?;
+        }
+        self.save_signed_prekey(identity, signed)?;
+        if let Some(last_resort) = last_resort {
+            self.save_kyber_prekey(identity, last_resort, true)?;
+        }
+        self.put_item(REPLACE_NUMBERS_ITEM, &true)
+    }
+
     /// `count` unused ids, counting on from where the last batch ended
     /// like Signal-Desktop's `getNextKeyId`.
     fn next_key_ids(&self, identity: IdentityKind, kind: Kind, count: u32) -> Result<Vec<u32>> {
@@ -424,7 +458,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use libsignal_protocol::{SignedPreKeyId, SignedPreKeyRecord, Timestamp};
+    use libsignal_protocol::{SignedPreKeyId, Timestamp};
 
     use super::*;
     use crate::fake_server::FakeServer;

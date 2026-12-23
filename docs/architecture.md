@@ -216,6 +216,12 @@ says there's something new (`Shared::sync_storage`):
   two days and with each new version. Those whose upload got no answer
   stay, as the server may have them, but aren't taken for replaced
   (`confirmed`); only what it turned down goes.
+- When the phone changes our number, a `PniChangeNumber` sync brings the
+  keys of the identity that goes with it. The receiver takes those at once
+  (`handle_number_change`, Desktop's `#handlePNIChangeNumber`), as the next
+  envelope may need them; `Shared::take_new_number` then changes our
+  account, forgets what was issued for the old number and has the phone's
+  keys replaced with our own. Envelopes for any other number are dropped.
 
 ## Groups
 

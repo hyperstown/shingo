@@ -75,6 +75,16 @@ impl ProtocolStore {
         self
     }
 
+    /// The same for the identity that goes with our number.
+    pub fn for_number(&self, identity: IdentityKeyPair, registration_id: u32) -> Self {
+        Self {
+            kind: IdentityKind::Pni,
+            identity,
+            registration_id,
+            ..self.clone()
+        }
+    }
+
     fn blob(&self, sql: &str, params: impl rusqlite::Params) -> Result<Option<Vec<u8>>> {
         self.store
             .connection()

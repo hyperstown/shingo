@@ -620,8 +620,8 @@ void Service::handleEvent(const QCborMap &event) {
 	} else if (type == u"linked"_q) {
 		_account = ParseAccount(event[u"account"_q].toMap());
 		_state = State::Linked;
-	} else if (type == u"device_name"_q) {
-		_account.deviceName = event[u"name"_q].toString();
+	} else if (type == u"account_changed"_q) {
+		_account = ParseAccount(event[u"account"_q].toMap());
 		_accountChanges.fire({});
 	} else if (type == u"link_preview"_q) {
 		const auto preview = event[u"preview"_q];

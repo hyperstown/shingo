@@ -105,6 +105,20 @@ pub struct Account {
 /// over.
 pub const NEW_KEYS_ITEM: &str = "new_account_keys";
 
+/// What came when the phone changed our number, until `Shared` takes it
+/// over.
+pub const NEW_NUMBER_ITEM: &str = "new_number";
+
+/// Our new number and the identity that goes with it.
+#[derive(Serialize, Deserialize)]
+pub struct NewNumber {
+    pub number: String,
+    pub pni: String,
+    #[serde(with = "base64_bytes")]
+    pub identity: Vec<u8>,
+    pub registration_id: u32,
+}
+
 /// A setting made on the phone, if we heard of it. They come from the
 /// storage service, some from configuration syncs too.
 fn setting<T: serde::de::DeserializeOwned>(store: &Store, item: &str) -> Option<T> {
@@ -187,6 +201,13 @@ impl Account {
         self.master_key = keys.master.filter(|key| !key.is_empty());
         self.media_root_backup_key =
             keys.media_root_backup_key.filter(|key| !key.is_empty());
+    }
+
+    pub fn set_number(&mut self, new: NewNumber) {
+        self.number = Some(new.number);
+        self.pni = Some(new.pni);
+        self.pni_identity = Some(new.identity);
+        self.pni_registration_id = Some(new.registration_id);
     }
 
     /// The HTTP username: our ACI, plus the device ID for linked devices.

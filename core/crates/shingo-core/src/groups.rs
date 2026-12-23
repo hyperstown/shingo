@@ -367,6 +367,11 @@ fn today() -> u64 {
     now - now % SECONDS_PER_DAY
 }
 
+/// Our number changed, whose identity is in the credentials.
+pub fn forget_credentials(store: &Store) -> std::result::Result<(), StoreError> {
+    store.remove_item(CREDENTIALS_ITEM)
+}
+
 /// Today's auth credential, from the cache or freshly fetched for a week.
 async fn auth_credential(
     chat: &AuthenticatedChatConnection,
