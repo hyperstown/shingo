@@ -46,6 +46,7 @@ private:
 	const not_null<ChatColumns*> _chat;
 	QString _id;
 	base::unique_qptr<Ui::LayerStackWidget> _layer;
+	QPointer<QWidget> _focusBeforeLayer;
 	rpl::event_stream<> _closeRequests;
 
 };

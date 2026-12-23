@@ -57,6 +57,7 @@ Viewer::Viewer(
 , _session(session)
 , _items(std::move(gallery.items))
 , _viewOnce(std::move(viewOnce))
+, _previousFocus(parent->window()->focusWidget())
 , _save(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewSave))
 , _close(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewClose))
 , _previous(Ui::CreateChild<Ui::IconButton>(this, st::mediaviewPrevious))
@@ -375,6 +376,9 @@ void Viewer::close() {
 		return;
 	}
 	_closing = true;
+	if (_previousFocus) {
+		_previousFocus->setFocus();
+	}
 	if (_player) {
 		_player->pause();
 	}

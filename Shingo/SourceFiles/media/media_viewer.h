@@ -83,6 +83,7 @@ private:
 	bool _seeking = false;
 	Ui::Animations::Simple _shown;
 	bool _closing = false;
+	const QPointer<QWidget> _previousFocus;
 	not_null<Ui::IconButton*> _save;
 	not_null<Ui::IconButton*> _close;
 	not_null<Ui::IconButton*> _previous;

@@ -10,6 +10,7 @@
 #include "ui/layers/box_content.h"
 #include "ui/layers/layer_widget.h"
 #include "ui/qt_object_factory.h"
+#include "ui/ui_utility.h"
 #include "styles/palette.h"
 #include "styles/style_shingo.h"
 
@@ -105,6 +106,7 @@ void ChatWindow::ensureLayerCreated() {
 	if (_layer) {
 		return;
 	}
+	_focusBeforeLayer = focusWidget();
 	_layer = base::make_unique_q<Ui::LayerStackWidget>(
 		body(),
 		[] { return Ui::ShowPtr(); });
@@ -112,7 +114,11 @@ void ChatWindow::ensureLayerCreated() {
 	) | rpl::filter([=] {
 		return _layer != nullptr; // The last one is sent from destructor.
 	}) | rpl::on_next([=] {
+		const auto focused = Ui::InFocusChain(_layer.get());
 		base::take(_layer) = nullptr;
+		if (focused && _focusBeforeLayer) {
+			_focusBeforeLayer->setFocus();
+		}
 	}, _layer->lifetime());
 	body()->sizeValue(
 	) | rpl::on_next([=](QSize size) {

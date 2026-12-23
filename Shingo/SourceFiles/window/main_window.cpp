@@ -22,6 +22,7 @@
 #include "ui/layers/box_content.h"
 #include "ui/layers/layer_widget.h"
 #include "ui/toast/toast.h"
+#include "ui/ui_utility.h"
 #include <QtWidgets/QApplication>
 #include "styles/palette.h"
 #include "styles/style_shingo.h"
@@ -270,6 +271,7 @@ void MainWindow::ensureLayerCreated() {
 	if (_layer) {
 		return;
 	}
+	_focusBeforeLayer = focusWidget();
 	_layer = base::make_unique_q<Ui::LayerStackWidget>(
 		body(),
 		[] { return Ui::ShowPtr(); });
@@ -287,7 +289,11 @@ void MainWindow::ensureLayerCreated() {
 }
 
 void MainWindow::destroyLayer() {
+	const auto focused = _layer && Ui::InFocusChain(_layer.get());
 	base::take(_layer) = nullptr;
+	if (focused && _focusBeforeLayer) {
+		_focusBeforeLayer->setFocus();
+	}
 }
 
 void MainWindow::showContent(object_ptr<Ui::RpWidget> content) {
