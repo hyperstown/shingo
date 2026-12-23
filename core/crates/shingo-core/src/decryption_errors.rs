@@ -16,7 +16,6 @@ use libsignal_protocol::{ContentHint, PlaintextContent};
 use rand::Rng as _;
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::connection::ConnectionState;
 use crate::groups::{GroupChange, GroupUpdate};
 use crate::messages::{Message, keep_place};
 use crate::outbox::next_try;
@@ -264,7 +263,7 @@ impl Shared {
     pub(crate) async fn run_decryption_errors(self: Arc<Self>) {
         loop {
             let mut wait = IDLE;
-            if *self.connection_state.lock().expect("not poisoned") == ConnectionState::Online {
+            if self.caught_up() {
                 if let Err(error) = self.handle_decryption_errors().await {
                     log::error!("database error: {error}");
                 } else {

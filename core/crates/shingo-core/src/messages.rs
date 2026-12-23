@@ -3236,10 +3236,19 @@ fn stored_message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMe
 /// Who may send in a group, `Store::group_senders`.
 pub struct GroupSenders {
     pub revision: i64,
+    /// It may be newer than the messages that still come.
+    pub ahead: bool,
     pub we_member: bool,
     pub sender_member: bool,
     pub sender_admin: bool,
     pub announcements_only: bool,
+}
+
+impl GroupSenders {
+    /// Whether this says who could send a message of `revision`.
+    pub fn applies_to(&self, revision: u32) -> bool {
+        !self.ahead && self.revision >= i64::from(revision)
+    }
 }
 
 /// What reading a chat read: incoming messages and edits, as (author,
@@ -3332,25 +3341,44 @@ impl Store {
         self.connection().execute(
             "INSERT INTO groups (id, master_key, wanted_revision) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE
-             SET wanted_revision = MAX(wanted_revision, excluded.wanted_revision)",
+             SET wanted_revision = MAX(wanted_revision, excluded.wanted_revision),
+                 ahead = ahead AND excluded.wanted_revision < revision",
             params![id, master_key, revision],
         )?;
         Ok(())
     }
 
     /// Groups whose state is older than a revision we heard of, or whose
-    /// photo waited for us to accept them.
-    pub fn groups_to_fetch(&self) -> Result<Vec<(String, Vec<u8>)>> {
+    /// photo waited for us to accept them. Until we've `caught_up`, only
+    /// those we know nothing of: what comes then was sent to the group as
+    /// it was, not as it is now. Signal-Desktop waits the same way, with
+    /// `waitForEmptyEventQueue`.
+    pub fn groups_to_fetch(&self, caught_up: bool) -> Result<Vec<(String, Vec<u8>)>> {
         let connection = self.connection();
         let mut statement = connection.prepare(concat!(
             "SELECT id, master_key FROM groups
-             WHERE revision < wanted_revision OR revision < 0
+             WHERE revision < 0 OR ?1 AND (revision < wanted_revision
                 OR id IN (SELECT c.id FROM conversations c WHERE c.avatar_waits AND ",
             may_show_avatar_sql!(),
-            ")"
+            "))"
         ))?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = statement.query_map([caught_up], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A group is about to be stored as it is now, maybe `ahead` of the
+    /// messages that still come.
+    pub fn set_group_ahead(&self, id: &str, ahead: bool) -> Result<()> {
+        self.connection()
+            .execute("UPDATE groups SET ahead = ?2 WHERE id = ?1", params![id, ahead])?;
+        Ok(())
+    }
+
+    /// We have all the messages there were, so no group is ahead of them.
+    pub fn groups_in_step(&self) -> Result<()> {
+        self.connection()
+            .execute("UPDATE groups SET ahead = 0 WHERE ahead", [])?;
+        Ok(())
     }
 
     pub fn group(&self, id: &str) -> Result<Option<GroupRecord>> {
@@ -3393,13 +3421,15 @@ impl Store {
             .connection()
             .query_row(
                 "SELECT revision, is_member, announcements_only,
-                    (SELECT admin FROM group_members WHERE group_id = g.id AND member = ?2)
+                    (SELECT admin FROM group_members WHERE group_id = g.id AND member = ?2),
+                    ahead
                  FROM groups g WHERE id = ?1",
                 params![id, sender],
                 |row| {
                     let admin: Option<bool> = row.get(3)?;
                     Ok(GroupSenders {
                         revision: row.get(0)?,
+                        ahead: row.get(4)?,
                         we_member: row.get(1)?,
                         announcements_only: row.get(2)?,
                         sender_member: admin.is_some(),
@@ -3552,12 +3582,14 @@ impl Store {
     }
 
     /// The server says we aren't a member; stop asking until something new
-    /// happens in the group.
-    pub fn set_group_left(&self, id: &str) -> Result<()> {
+    /// happens in the group. That may be `ahead` of the messages that
+    /// still come: in a group we knew, they can be from when we were in it.
+    pub fn set_group_left(&self, id: &str, ahead: bool) -> Result<()> {
         self.connection().execute(
-            "UPDATE groups SET is_member = 0, revision = MAX(revision, wanted_revision)
+            "UPDATE groups SET is_member = 0, ahead = ?2 AND revision >= 0,
+                revision = MAX(revision, wanted_revision)
              WHERE id = ?1",
-            [id],
+            params![id, ahead],
         )?;
         Ok(())
     }
@@ -4260,16 +4292,36 @@ mod tests {
             .unwrap();
         assert!(store.hold_avatar("member", true).unwrap());
         assert!(store.hold_avatar("group", true).unwrap());
-        assert!(store.groups_to_fetch().unwrap().is_empty());
+        assert!(store.groups_to_fetch(true).unwrap().is_empty());
         store.accept("group").unwrap();
         assert_eq!(to_fetch(), ["member"]);
-        assert_eq!(store.groups_to_fetch().unwrap().len(), 1);
+        assert_eq!(store.groups_to_fetch(true).unwrap().len(), 1);
         assert!(!store.hold_avatar("member", true).unwrap());
         assert!(!store.hold_avatar("group", true).unwrap());
-        assert!(store.groups_to_fetch().unwrap().is_empty());
+        assert!(store.groups_to_fetch(true).unwrap().is_empty());
         // Without a photo there's nothing to wait for.
         store.set_blocked("them", true).unwrap();
         assert!(!store.hold_avatar("them", false).unwrap());
+    }
+
+    #[test]
+    fn known_groups_are_fetched_once_we_caught_up() {
+        let store = Store::open_in_memory().unwrap();
+        let to_fetch = |caught_up| -> Vec<String> {
+            let groups = store.groups_to_fetch(caught_up).unwrap();
+            groups.into_iter().map(|(id, _)| id).collect()
+        };
+        store.ensure_group("known", &[1; 32], 0).unwrap();
+        let state = GroupState {
+            revision: 3,
+            ..Default::default()
+        };
+        store.apply_group_state("known", &state).unwrap();
+        assert!(to_fetch(true).is_empty());
+        store.ensure_group("known", &[1; 32], 4).unwrap();
+        store.ensure_group("new", &[2; 32], 7).unwrap();
+        assert_eq!(to_fetch(false), ["new"]);
+        assert_eq!(to_fetch(true), ["known", "new"]);
     }
 
     #[test]

@@ -293,6 +293,13 @@ carries shows as a notice either way. Reactions and votes need only a
 member (`Receiver::outside_group`). Replies to stories are dropped in
 groups, where Desktop shows them with the story we don't have.
 
+What we get when catching up was sent to the group as it was then, which
+a newer state must not be held against: someone may have written and then
+left. So a group we know is fetched again only once we have all there was
+(Desktop's `waitForEmptyEventQueue`). One fetched earlier, being new or
+because we write to it, is marked `ahead`: its messages are taken until
+they reach its revision, or there are no more.
+
 ## Kinds of messages
 
 - Pins and group admins' deletes are in `pins.rs` (Signal-Desktop's

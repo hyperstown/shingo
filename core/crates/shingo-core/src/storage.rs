@@ -701,7 +701,7 @@ mod tests {
         let (read, synced) = sync(&store, &phone).unwrap();
         assert_eq!((read, synced.contacts, synced.groups, synced.account), (4, 2, 1, true));
         assert_eq!(chat(&store, &alice).title, "Alice");
-        let (group, _) = store.groups_to_fetch().unwrap().remove(0);
+        let (group, _) = store.groups_to_fetch(true).unwrap().remove(0);
         assert!(chat(&store, &group).muted && !chat(&store, &alice).muted);
         assert_eq!(store.item(USERNAME_ITEM).unwrap(), Some("us.01".to_owned()));
         assert_eq!(sync(&store, &phone).unwrap().0, 0);

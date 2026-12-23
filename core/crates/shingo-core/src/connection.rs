@@ -262,6 +262,9 @@ pub(crate) async fn receive(
             }
             Incoming::QueueEmpty => {
                 shared.set_connection_state(ConnectionState::Online);
+                if let Err(error) = shared.store.groups_in_step() {
+                    log::error!("database error: {error}");
+                }
                 if !caught_up {
                     caught_up = true;
                     log::info!(
@@ -340,6 +343,19 @@ mod tests {
         }
         let state = *us.shared.connection_state.lock().unwrap();
         assert_eq!(state, ConnectionState::Expired);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_group_is_ahead_once_we_caught_up() {
+        let us = Us::new();
+        let group = us.group(&[&us.meet(1)]);
+        us.shared.store.set_group_ahead(&group, true).unwrap();
+        let (sender, incoming) = mpsc::unbounded_channel();
+        assert!(sender.send(Incoming::QueueEmpty).is_ok());
+        drop(sender);
+        receive(&us.shared, &Arc::new(us.receiver()), incoming).await;
+        let group = us.shared.store.group_senders(&group, "anyone").unwrap().unwrap();
+        assert!(!group.ahead);
     }
 
     #[test]

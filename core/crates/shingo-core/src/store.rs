@@ -574,6 +574,9 @@ const MIGRATIONS: &[&str] = &[
         DELETE FROM messages_search WHERE rowid = old.id;
     END;
     INSERT INTO messages_to_index SELECT id FROM messages WHERE kind = 0 AND body != '';",
+    // 54: whether a group was fetched while older messages were still to
+    // come, so that it may be newer than they are.
+    "ALTER TABLE groups ADD COLUMN ahead INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

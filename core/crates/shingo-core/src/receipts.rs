@@ -12,7 +12,6 @@ use libsignal_bridge_types::net::chat::AuthenticatedChatConnection;
 use libsignal_core::ServiceId;
 use rusqlite::params;
 
-use crate::connection::ConnectionState;
 use crate::messages::StoredMessage;
 use crate::outbox::next_try;
 use crate::outgoing::SendError;
@@ -262,8 +261,7 @@ impl Shared {
     ) -> store::Result<Option<u64>> {
         let now = now_millis();
         self.store.drop_old_receipts(now.saturating_sub(MAX_AGE))?;
-        let caught_up =
-            *self.connection_state.lock().expect("not poisoned") == ConnectionState::Online;
+        let caught_up = self.caught_up();
         for due in self.store.receipts_due(now, caught_up)? {
             match self.send_batch(chat, &due).await {
                 Ok(()) => self.store.finish_receipts(&due.ids)?,

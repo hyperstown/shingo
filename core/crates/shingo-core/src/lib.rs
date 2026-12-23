@@ -1859,7 +1859,7 @@ impl Shared {
     async fn refresh_groups(self: Arc<Self>) {
         loop {
             self.wanted.groups.notified().await;
-            let pending = match self.store.groups_to_fetch() {
+            let pending = match self.store.groups_to_fetch(self.caught_up()) {
                 Ok(pending) => pending,
                 Err(error) => {
                     log::error!("database error: {error}");
@@ -1889,6 +1889,7 @@ impl Shared {
             groups::secret_params(master_key).ok_or(groups::GroupError::Malformed("master key"))?;
         match groups::fetch(chat, &self.store, account, &secret).await {
             Ok(state) => {
+                self.store.set_group_ahead(id, !self.caught_up())?;
                 self.store.apply_group_state(id, &state)?;
                 // Like Signal-Desktop's decodeGroupSendEndorsementsResponse.
                 if !state.endorsements.is_empty() {
@@ -1918,9 +1919,13 @@ impl Shared {
                 self.wanted.profiles.notify_one();
             }
             Err(groups::GroupError::NotMember | groups::GroupError::NotFound) => {
-                self.store.set_group_left(id)?;
+                self.store.set_group_left(id, !self.caught_up())?;
             }
             Err(error) => return Err(error),
+        }
+        // We may have caught up in the meantime.
+        if self.caught_up() {
+            self.store.groups_in_step()?;
         }
         self.push_conversation(id);
         Ok(())
@@ -2699,7 +2704,7 @@ impl Shared {
             .await;
         match result {
             Ok(()) | Err(groups::GroupError::NotMember | groups::GroupError::NotFound) => {
-                if let Err(error) = self.store.set_group_left(conversation_id) {
+                if let Err(error) = self.store.set_group_left(conversation_id, false) {
                     log::error!("database error: {error}");
                 }
                 self.push_conversation(conversation_id);
@@ -4781,7 +4786,7 @@ impl Shared {
             // What the phone changed may still be on its way until we have
             // all the server had for us.
             let check = self.wanted.number_check.load(std::sync::atomic::Ordering::Relaxed)
-                && *self.connection_state.lock().expect("not poisoned") == ConnectionState::Online;
+                && self.caught_up();
             if !refresh && !check {
                 continue;
             }
@@ -5175,6 +5180,11 @@ impl Shared {
         if let Some(previous) = self.session.lock().expect("not poisoned").replace(task) {
             previous.abort();
         }
+    }
+
+    /// Whether we're connected and have all the server had for us.
+    fn caught_up(&self) -> bool {
+        *self.connection_state.lock().expect("not poisoned") == ConnectionState::Online
     }
 
     fn set_connection_state(&self, state: ConnectionState) {

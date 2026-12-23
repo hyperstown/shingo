@@ -1455,7 +1455,8 @@ impl Receiver {
     /// Why a message can't come from `sender` in a group we know at its
     /// revision: we or they aren't in it, or only admins may send. Like
     /// Signal-Desktop's handleDataMessage; when we're behind, it's taken
-    /// and the group fetched, as we can't fetch it before going on.
+    /// and the group fetched, as we can't fetch it before going on. When
+    /// we're ahead it's taken too, as things may have been different.
     fn group_refuses(
         &self,
         conversation_id: &str,
@@ -1465,7 +1466,7 @@ impl Receiver {
         let Some(group) = self.store.group_senders(conversation_id, sender)? else {
             return Ok(None);
         };
-        if group.revision < i64::from(revision) {
+        if !group.applies_to(revision) {
             return Ok(None);
         }
         Ok(if !group.we_member {
@@ -1511,9 +1512,7 @@ impl Receiver {
         Ok(self
             .store
             .group_senders(conversation_id, sender)?
-            .is_some_and(|group| {
-                group.revision >= i64::from(revision) && !group.sender_member
-            }))
+            .is_some_and(|group| group.applies_to(revision) && !group.sender_member))
     }
 
     fn handle_data_message(
@@ -3404,7 +3403,7 @@ mod tests {
         let conversation = receiver.store.conversation(&group_id).unwrap().unwrap();
         assert_eq!(conversation.kind, ConversationKind::Group);
         assert_eq!(conversation.preview_author.as_deref(), Some(alice.aci.service_id_string().as_str()));
-        assert_eq!(receiver.store.groups_to_fetch().unwrap(), [(group_id, master_key)]);
+        assert_eq!(receiver.store.groups_to_fetch(false).unwrap(), [(group_id, master_key)]);
         let sender = receiver.store.conversation(&alice.aci.service_id_string()).unwrap().unwrap();
         assert_eq!(sender.last_activity, 0, "the sender is a contact, not a chat");
         assert_eq!(receiver.store.profiles_to_fetch(0).unwrap().len(), 1, "authors get names");
@@ -4234,55 +4233,109 @@ mod tests {
         assert_eq!(chat().unread_reactions, 0);
     }
 
-    #[test]
-    fn group_messages_need_members_and_admins_where_they_must_be() {
-        let (receiver, our_address, mut alice) = setup();
-        let us = Aci::parse_from_service_id_string(our_address.name()).unwrap();
-        receiver.store.set_local_aci(our_address.name());
-        let master_key = vec![8u8; 32];
-        let group = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
-        receiver.store.ensure_group(&group, &master_key, 1).unwrap();
-        let carol = Aci::from_uuid_bytes([3; 16]);
-        let alice_aci = alice.aci;
-        let state = |revision, alice_in: bool, alice_admin, announcements_only| groups::GroupState {
-            revision,
-            members: [(us, false), (alice_aci, alice_admin), (carol, false)]
-                .into_iter()
-                .filter(|(aci, _)| alice_in || *aci != alice_aci)
-                .map(|(aci, admin)| groups::Member { aci, admin, profile_key: [0; 32] })
-                .collect(),
-            announcements_only,
-            ..Default::default()
-        };
-        let said = |body: &str, revision, timestamp| proto::Content {
-            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+    /// A group, and what Alice writes there.
+    struct GroupChat {
+        receiver: Receiver,
+        our_address: ProtocolAddress,
+        alice: Alice,
+        id: String,
+        master_key: Vec<u8>,
+        sent_at: u64,
+    }
+
+    impl GroupChat {
+        fn new() -> Self {
+            let (receiver, our_address, alice) = setup();
+            receiver.store.set_local_aci(our_address.name());
+            let master_key = vec![8; 32];
+            let id = groups::conversation_id(&groups::secret_params(&master_key).unwrap());
+            receiver.store.ensure_group(&id, &master_key, 1).unwrap();
+            Self {
+                receiver,
+                our_address,
+                alice,
+                id,
+                master_key,
+                sent_at: 1000,
+            }
+        }
+
+        /// The server's state of it: with us and maybe Alice, as an admin
+        /// or not.
+        fn fetched(&self, revision: u32, alice: Option<bool>, announcements_only: bool) {
+            let us = Aci::parse_from_service_id_string(self.our_address.name()).unwrap();
+            let state = groups::GroupState {
+                revision,
+                members: [Some((us, false)), alice.map(|admin| (self.alice.aci, admin))]
+                    .into_iter()
+                    .flatten()
+                    .map(|(aci, admin)| groups::Member { aci, admin, profile_key: [0; 32] })
+                    .collect(),
+                announcements_only,
+                ..Default::default()
+            };
+            self.receiver.store.apply_group_state(&self.id, &state).unwrap();
+        }
+
+        /// What shows of something Alice writes at a revision.
+        fn says(&mut self, body: &str, revision: u32) -> Vec<String> {
+            self.sent_at += 100;
+            let message = proto::DataMessage {
                 body: Some(body.into()),
-                timestamp: Some(timestamp),
+                timestamp: Some(self.sent_at),
                 group_v2: Some(proto::GroupContextV2 {
-                    master_key: Some(master_key.clone()),
+                    master_key: Some(self.master_key.clone()),
                     revision: Some(revision),
                     group_change: None,
                 }),
                 ..Default::default()
-            })),
-            ..Default::default()
-        };
-        let mut send = |body: &str, revision, timestamp| {
-            added_bodies(&deliver(&receiver, &our_address, &mut alice, &said(body, revision, timestamp), timestamp))
-        };
+            };
+            let content = proto::Content {
+                content: Some(proto::content::Content::DataMessage(message)),
+                ..Default::default()
+            };
+            let (receiver, us) = (&self.receiver, &self.our_address);
+            added_bodies(&deliver(receiver, us, &mut self.alice, &content, self.sent_at))
+        }
+    }
 
-        receiver.store.apply_group_state(&group, &state(1, true, false, false)).unwrap();
-        assert_eq!(send("member", 1, 1000), ["member"]);
+    #[test]
+    fn group_messages_need_members_and_admins_where_they_must_be() {
+        let mut group = GroupChat::new();
+        group.fetched(1, Some(false), false);
+        assert_eq!(group.says("member", 1), ["member"]);
         // She left at revision 2.
-        receiver.store.apply_group_state(&group, &state(2, false, false, false)).unwrap();
-        assert!(send("left", 2, 1100).is_empty());
+        group.fetched(2, None, false);
+        assert!(group.says("left", 2).is_empty());
         // From a revision we haven't fetched, it's taken.
-        assert_eq!(send("back", 3, 1200), ["back"]);
+        assert_eq!(group.says("back", 3), ["back"]);
         // Only admins send in an announcement group.
-        receiver.store.apply_group_state(&group, &state(4, true, false, true)).unwrap();
-        assert!(send("not admin", 4, 1300).is_empty());
-        receiver.store.apply_group_state(&group, &state(5, true, true, true)).unwrap();
-        assert_eq!(send("admin", 5, 1400), ["admin"]);
+        group.fetched(4, Some(false), true);
+        assert!(group.says("not admin", 4).is_empty());
+        group.fetched(5, Some(true), true);
+        assert_eq!(group.says("admin", 5), ["admin"]);
+    }
+
+    /// While what was sent when we were offline comes in, a group can be
+    /// fetched as it is by now.
+    #[test]
+    fn what_someone_wrote_before_they_left_is_kept() {
+        let mut group = GroupChat::new();
+        group.fetched(1, Some(false), false);
+        group.receiver.store.set_group_ahead(&group.id, true).unwrap();
+        group.fetched(3, None, false);
+        assert_eq!(group.says("before I left", 1), ["before I left"]);
+        // From here on she was gone.
+        assert!(group.says("gone", 3).is_empty());
+        assert!(group.says("gone", 1).is_empty());
+
+        // The same goes for us, until we have all there was.
+        group.fetched(4, Some(false), false);
+        group.receiver.store.ensure_group(&group.id, &group.master_key, 5).unwrap();
+        group.receiver.store.set_group_left(&group.id, true).unwrap();
+        assert_eq!(group.says("before you left", 4), ["before you left"]);
+        group.receiver.store.groups_in_step().unwrap();
+        assert!(group.says("you are gone", 4).is_empty());
     }
 
     #[test]

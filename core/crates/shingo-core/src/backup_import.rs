@@ -1749,7 +1749,7 @@ pub(crate) mod tests {
         let notices = store.messages(&group.id, None, 50).unwrap();
         assert!(notices[0].service);
         assert_eq!(notices[0].body, "Alice Liddell changed the group name to \u{201C}Climbing\u{201D}.");
-        assert_eq!(store.groups_to_fetch().unwrap().len(), 1);
+        assert_eq!(store.groups_to_fetch(true).unwrap().len(), 1);
 
         // Importing again changes nothing.
         let (again, _) = import(&store, sample());
