@@ -363,6 +363,8 @@ public:
 	[[nodiscard]] rpl::producer<Data::Conversation> conversationUpdates() const;
 	[[nodiscard]] rpl::producer<Data::MessagesSlice> messagesLoaded() const;
 	[[nodiscard]] rpl::producer<Data::Message> messageAdded() const;
+	// Someone reacted to a message of ours, to notify about.
+	[[nodiscard]] rpl::producer<Data::Reacted> reacted() const;
 	[[nodiscard]] rpl::producer<Data::Message> messageUpdated() const;
 	[[nodiscard]] rpl::producer<Data::MessageRemoved> messageRemoved() const;
 	// Many of a chat's messages are gone at once: load it again.
@@ -427,6 +429,7 @@ private:
 	rpl::event_stream<Data::Conversation> _conversationUpdates;
 	rpl::event_stream<Data::MessagesSlice> _messagesLoaded;
 	rpl::event_stream<Data::Message> _messageAdded;
+	rpl::event_stream<Data::Reacted> _reacted;
 	rpl::event_stream<Data::Message> _messageUpdated;
 	rpl::event_stream<Data::MessageRemoved> _messageRemoved;
 	rpl::event_stream<QString> _conversationCleared;

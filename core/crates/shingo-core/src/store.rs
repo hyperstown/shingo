@@ -436,6 +436,10 @@ const MIGRATIONS: &[&str] = &[
         attempts INTEGER NOT NULL DEFAULT 0,
         received_at INTEGER NOT NULL
     );",
+    // 42: reactions someone else made that we haven't seen yet, like
+    // Signal-Desktop's ReactionReadStatus.
+    "ALTER TABLE reactions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX unread_reactions ON reactions (message_id) WHERE unread = 1;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

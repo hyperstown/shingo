@@ -4,6 +4,13 @@ Notes on the subsystems and the Signal-Desktop code each one follows. Read
 the part you're changing first, and keep it current. Build rules and traps
 are in `AGENTS.md`.
 
+## Starting
+
+One Shingo runs for a data folder, like Telegram Desktop's `Sandbox`
+(`core/single_instance.h`): another start asks it, over a local socket
+named after the folder, to show its window, and quits. One that's quitting
+closes the socket once its data is closed, and the new one goes on.
+
 ## Sending
 
 - Messages to others go sealed (`sealed_sender.rs`): over an
@@ -65,6 +72,12 @@ are in `AGENTS.md`.
   (`catching_up`), and the log says `caught up: N envelopes in X ms`,
   like Desktop's "App loaded - messages: N". `SHINGO_FAKE_BACKLOG`
   replays one offline to time it.
+- Reactions someone else makes are unread until their chat is read
+  (`reactions.unread`, Desktop's `ReactionReadStatus`). One to a message
+  of ours notifies like a message (`Event::Reacted`), and reading the
+  chat tells our other devices the messages reacted to were read, so the
+  phone stops notifying about them (`Store::mark_read`, Desktop's
+  `markConversationRead`).
 - Message requests: whether a chat is accepted is `accepted_sql` in
   `messages.rs` (Signal-Desktop's `isConversationAccepted`; calls use
   `trusted_sql`). Until then the chat shows Block / Delete / Accept

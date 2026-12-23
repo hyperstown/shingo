@@ -11,9 +11,10 @@ class Session;
 
 namespace Window {
 
-// Desktop notifications for incoming messages, through the freedesktop.org
-// notification service: one per chat, replaced by newer messages and
-// closed once the chat is read. Plasma's inline replies send right away.
+// Desktop notifications for incoming messages and reactions to ours,
+// through the freedesktop.org notification service: one per chat,
+// replaced by newer messages and closed once the chat is read. Plasma's
+// inline replies send right away.
 // With the cooldown on, a busy chat notifies once per cooldown, unless a
 // message mentions us or replies to us. While catching up on what came
 // when we were away, like Signal-Desktop, only the newest one notifies,
@@ -39,6 +40,7 @@ private Q_SLOTS:
 
 private:
 	void handle(const Data::Message &message);
+	void handle(const Data::Reacted &reacted);
 	void setCatchingUp(bool catchingUp);
 	[[nodiscard]] bool takeChatTurn(const Data::Message &message);
 	void show(const QString &conversationId, const Data::Message &message);

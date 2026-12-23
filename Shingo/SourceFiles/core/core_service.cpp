@@ -108,6 +108,7 @@ namespace {
 		.avatar = map[u"avatar"_q].toString(),
 		.lastActivity = uint64(map[u"last_activity"_q].toInteger()),
 		.unread = int(map[u"unread"_q].toInteger()),
+		.unreadReactions = int(map[u"unread_reactions"_q].toInteger()),
 		.preview = map[u"preview"_q].toString(),
 		.previewMedia = map[u"preview_media"_q].toString(),
 		.previewAuthor = map[u"preview_author"_q].toString(),
@@ -635,6 +636,13 @@ void Service::handleEvent(const QCborMap &event) {
 		});
 	} else if (type == u"message_added"_q) {
 		_messageAdded.fire(ParseMessage(event[u"message"_q].toMap()));
+	} else if (type == u"reacted"_q) {
+		_reacted.fire({
+			.conversationId = event[u"conversation_id"_q].toString(),
+			.reactor = event[u"reactor"_q].toString(),
+			.emoji = event[u"emoji"_q].toString(),
+			.message = ParseMessage(event[u"message"_q].toMap()),
+		});
 	} else if (type == u"message_updated"_q) {
 		_messageUpdated.fire(ParseMessage(event[u"message"_q].toMap()));
 	} else if (type == u"message_removed"_q) {
@@ -1737,6 +1745,10 @@ rpl::producer<Data::MessagesSlice> Service::messagesLoaded() const {
 
 rpl::producer<Data::Message> Service::messageAdded() const {
 	return _messageAdded.events();
+}
+
+rpl::producer<Data::Reacted> Service::reacted() const {
+	return _reacted.events();
 }
 
 rpl::producer<Data::Message> Service::messageUpdated() const {

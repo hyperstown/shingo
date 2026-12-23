@@ -44,6 +44,7 @@ C++ paths below are under `Shingo/SourceFiles/`.
   `QT_FORCE_STDERR_LOGGING=1` shows Qt's warnings.
 - Fakes, with `SHINGO_OFFLINE`: `SHINGO_FAKE_ONLINE=1` shows as
   connected, `SHINGO_FAKE_TYPING=chat:sender` starts typing,
+  `SHINGO_FAKE_REACTION=chat:sender` reacts to our newest message there,
   `SHINGO_FAKE_BACKLOG=<messages>[:<people>]` replays a backlog to catch
   up on, `SHINGO_FAKE_MICROPHONE=1` records a tone,
   `SHINGO_FAKE_CALL_PEER` answers calls (`calls_fake_peer.h`). Run calls

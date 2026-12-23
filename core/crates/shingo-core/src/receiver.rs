@@ -1721,7 +1721,20 @@ impl Receiver {
         if !self.store.set_reaction(message.id, reactor, emoji, sent_at)? {
             return Ok(Vec::new());
         }
-        self.updated_message_events(conversation_id, message.id)
+        let mut events = self.updated_message_events(conversation_id, message.id)?;
+        if let Some(emoji) = emoji
+            && message.outgoing
+            && reactor != self.aci.service_id_string()
+            && let Some(target) = self.store.message(message.id)?
+        {
+            events.push(Event::Reacted {
+                conversation_id: conversation_id.to_owned(),
+                reactor: reactor.to_owned(),
+                emoji: emoji.to_owned(),
+                message: target,
+            });
+        }
+        Ok(events)
     }
 
     /// `author` edited their message sent at `target`. Mirrors
@@ -2874,6 +2887,59 @@ mod tests {
         let deleted = receiver.store.message(carols).unwrap().unwrap();
         assert!(deleted.deleted);
         assert_eq!(deleted.deleted_by.as_deref(), Some(alice_id.as_str()));
+    }
+
+    #[test]
+    fn reactions_to_ours_notify_and_are_read_with_the_chat() {
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let us = our_address.name().to_owned();
+        receiver.store.set_local_aci(&us);
+        receiver.store.ensure_conversation(&alice_id, ConversationKind::Direct).unwrap();
+        receiver
+            .store
+            .insert_message(&NewMessage {
+                conversation_id: &alice_id,
+                author: &us,
+                author_device: OUR_DEVICE,
+                sent_at: 500,
+                received_at: 500,
+                outgoing: true,
+                body: "hello",
+                status: MessageStatus::Delivered,
+                attachments: &[],
+                quote: None,
+                expire_timer: 0,
+                expires_at: None,
+                body_ranges: &[],
+                link_preview: None,
+            })
+            .unwrap();
+        let our_aci = Aci::parse_from_service_id_string(&us).unwrap();
+        let reaction = proto::Content {
+            content: Some(proto::content::Content::DataMessage(proto::DataMessage {
+                timestamp: Some(1000),
+                reaction: Some(proto::data_message::Reaction {
+                    emoji: Some("👍".into()),
+                    target_author_aci_binary: Some(our_aci.service_id_binary()),
+                    target_sent_timestamp: Some(500),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let events = deliver(&receiver, &our_address, &mut alice, &reaction, 1000);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Reacted { emoji, message, .. } if emoji == "👍" && message.body == "hello"
+        )));
+        let chat = || receiver.store.conversation(&alice_id).unwrap().unwrap();
+        assert_eq!((chat().unread, chat().unread_reactions), (0, 1));
+        // Reading the chat tells our phone, which stops notifying about it.
+        let read = receiver.store.mark_read(&alice_id).unwrap();
+        assert_eq!(read.reacted, [(us.clone(), 500)]);
+        assert_eq!(chat().unread_reactions, 0);
     }
 
     #[test]

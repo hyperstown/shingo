@@ -77,6 +77,8 @@ pub struct Conversation {
     pub avatar: Option<String>,
     pub last_activity: u64,
     pub unread: u32,
+    /// Reactions someone else made here that we haven't seen yet.
+    pub unread_reactions: u32,
     pub preview: String,
     /// "Photo", "Voice message"... when the last message has media.
     pub preview_media: Option<String>,
@@ -1468,14 +1470,16 @@ impl Store {
         sent_at: u64,
     ) -> Result<bool> {
         let connection = self.connection();
+        // Ours are seen; someone else's wait until the chat is read.
+        let unread = reactor != self.local_aci();
         let changed = match emoji {
             Some(emoji) => connection.execute(
-                "INSERT INTO reactions (message_id, reactor, emoji, sent_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO reactions (message_id, reactor, emoji, sent_at, unread)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (message_id, reactor) DO UPDATE
-                 SET emoji = excluded.emoji, sent_at = excluded.sent_at
+                 SET emoji = excluded.emoji, sent_at = excluded.sent_at, unread = excluded.unread
                  WHERE excluded.sent_at >= sent_at",
-                params![id, reactor, emoji, sent_at as i64],
+                params![id, reactor, emoji, sent_at as i64, unread],
             )?,
             None => connection.execute(
                 "DELETE FROM reactions
@@ -2308,9 +2312,8 @@ impl Store {
         Ok(())
     }
 
-    /// Marks a conversation read. Returns the incoming messages that were
-    /// unread, as (author, sent_at), to send read receipts for.
-    pub fn mark_read(&self, conversation_id: &str) -> Result<Vec<(String, u64)>> {
+    /// Marks a conversation read, its messages and the reactions in it.
+    pub fn mark_read(&self, conversation_id: &str) -> Result<ChatRead> {
         let connection = self.connection();
         // The unread ones only: SQLite would go through every message they
         // sent by `messages_by_direction`.
@@ -2318,7 +2321,17 @@ impl Store {
             "SELECT author, sent_at FROM messages INDEXED BY unread_messages
              WHERE conversation_id = ?1 AND read = 0 AND outgoing = 0 AND kind = 0",
         )?;
-        let unread = statement
+        let messages = statement
+            .query_map([conversation_id], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT m.author, m.sent_at FROM reactions r INDEXED BY unread_reactions
+             JOIN messages m ON m.id = r.message_id
+             WHERE r.unread = 1 AND m.conversation_id = ?1",
+        )?;
+        let reacted = statement
             .query_map([conversation_id], |row| {
                 Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
             })?
@@ -2331,8 +2344,9 @@ impl Store {
             "UPDATE messages SET read = 1 WHERE conversation_id = ?1 AND read = 0",
             [conversation_id],
         )?;
+        mark_reactions_read(&connection, conversation_id, i64::MAX)?;
         start_expiry(&connection, conversation_id, now_millis())?;
-        Ok(unread)
+        Ok(ChatRead { messages, reacted })
     }
 
     /// Our other device read the message `(author, sent_at)` and so
@@ -2352,6 +2366,7 @@ impl Store {
                  WHERE conversation_id = ?1 AND sent_at <= ?2 AND read = 0",
                 params![conversation_id, sent_at as i64],
             )?;
+            mark_reactions_read(&connection, conversation_id, sent_at as i64)?;
             start_expiry(&connection, conversation_id, now_millis())?;
         }
         Ok(conversation_id)
@@ -2397,7 +2412,10 @@ const CONVERSATION_QUERY: &str = concat!(
             WHEN EXISTS (SELECT 1 FROM polls p WHERE p.message_id = m.id) THEN 'Poll'
             WHEN EXISTS (SELECT 1 FROM shared_contacts s WHERE s.message_id = m.id)
                 THEN 'Contact'
-        END
+        END,
+        (SELECT COUNT(*) FROM reactions r INDEXED BY unread_reactions
+            JOIN messages rm ON rm.id = r.message_id
+            WHERE r.unread = 1 AND rm.conversation_id = c.id)
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -2569,6 +2587,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             avatar: None,
             last_activity: row.get::<_, i64>(4)? as u64,
             unread: row.get(6)?,
+            unread_reactions: row.get(28)?,
             preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
             preview_media: match row.get::<_, Option<String>>(27)? {
                 Some(media) => Some(media),
@@ -2712,6 +2731,32 @@ pub struct GroupSenders {
     pub sender_member: bool,
     pub sender_admin: bool,
     pub announcements_only: bool,
+}
+
+/// What reading a chat read: incoming messages, as (author, sent_at),
+/// for read receipts and our other devices; and the messages reacted to,
+/// for our other devices only, so they stop notifying about it, like
+/// Signal-Desktop's markConversationRead.
+#[derive(Debug, Default, PartialEq)]
+pub struct ChatRead {
+    pub messages: Vec<(String, u64)>,
+    pub reacted: Vec<(String, u64)>,
+}
+
+/// Reactions in a chat to messages sent up to `until` are seen.
+fn mark_reactions_read(
+    connection: &rusqlite::Connection,
+    conversation_id: &str,
+    until: i64,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE reactions SET unread = 0 WHERE rowid IN (
+            SELECT r.rowid FROM reactions r INDEXED BY unread_reactions
+            JOIN messages m ON m.id = r.message_id
+            WHERE r.unread = 1 AND m.conversation_id = ?1 AND m.sent_at <= ?2)",
+        params![conversation_id, until],
+    )?;
+    Ok(())
 }
 
 /// What we know about a group locally.

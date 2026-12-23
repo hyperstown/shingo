@@ -759,6 +759,14 @@ pub enum Event {
     ConversationUpdated { conversation: Conversation },
     /// New messages so far while catching up on the server's queue.
     CatchingUp { messages: usize },
+    /// Someone reacted to a message of ours, to notify about like
+    /// Signal-Desktop's maybeNotify for reactions.
+    Reacted {
+        conversation_id: String,
+        reactor: String,
+        emoji: String,
+        message: Message,
+    },
     Messages {
         conversation_id: String,
         before_id: Option<i64>,
@@ -1053,9 +1061,10 @@ impl Shared {
             if let Ok(spec) = std::env::var("SHINGO_FAKE_BACKLOG") {
                 fake_backlog::start(self, account.clone(), &spec);
             }
-            // Development aid: "chat:sender,chat:sender" start typing, once
-            // the chats are shown.
+            // Development aids: "chat:sender,chat:sender" start typing, or
+            // react to our newest message there, once the chats are shown.
             let typing = std::env::var("SHINGO_FAKE_TYPING").unwrap_or_default();
+            let reacting = std::env::var("SHINGO_FAKE_REACTION").unwrap_or_default();
             let shared = self.clone();
             self.runtime.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -1069,10 +1078,40 @@ impl Shared {
                         });
                     }
                 }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                for pair in reacting.split(',') {
+                    if let Some((conversation_id, sender)) = pair.rsplit_once(':')
+                        && let Err(error) = shared.fake_reaction(conversation_id, sender)
+                    {
+                        log::error!("fake reaction: {error}");
+                    }
+                }
             });
         } else {
             self.start_session(account);
         }
+    }
+
+    /// For `SHINGO_FAKE_REACTION`, with the events the receiver has.
+    fn fake_reaction(&self, conversation_id: &str, sender: &str) -> Result<(), store::StoreError> {
+        let ours = self
+            .store
+            .messages(conversation_id, None, 100)?
+            .into_iter()
+            .rfind(|message| message.outgoing && !message.service && !message.deleted);
+        let Some(message) = ours else {
+            return Ok(());
+        };
+        self.store.set_reaction(message.id, sender, Some("👍"), now_millis())?;
+        self.push_message(message.id);
+        self.push_conversation(conversation_id);
+        self.queue.push(Event::Reacted {
+            conversation_id: conversation_id.to_owned(),
+            reactor: sender.to_owned(),
+            emoji: "👍".to_owned(),
+            message,
+        });
+        Ok(())
     }
 
     fn start_transfer(self: &Arc<Self>, account: Account) {
@@ -2517,17 +2556,24 @@ impl Shared {
     }
 
     /// Tells the authors (if our account sends read receipts) and our other
-    /// devices that we read these messages. Mirrors Signal-Desktop's
+    /// devices that we read these messages; the messages whose reactions
+    /// we saw go to our devices only. Mirrors Signal-Desktop's
     /// `sendReadReceiptsFor` and read syncs.
-    async fn send_read_receipts(&self, read: Vec<(String, u64)>, receipts: bool) {
+    async fn send_read_receipts(&self, read: messages::ChatRead, receipts: bool) {
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             return;
         };
         let Some(chat) = self.chat.read().await.clone() else {
             return;
         };
+        let messages::ChatRead { messages: read, reacted } = read;
+        let mut synced = read.clone();
+        synced.extend(reacted.into_iter().filter(|target| !read.contains(target)));
+        if synced.is_empty() {
+            return;
+        }
         let _queue = self.send_queue.lock().await;
-        if let Err(error) = outgoing.send_read_sync(&chat, &read).await {
+        if let Err(error) = outgoing.send_read_sync(&chat, &synced).await {
             log::warn!("failed to sync read messages to our devices: {error}");
         }
         if !receipts {
@@ -6241,7 +6287,7 @@ impl Core {
                     };
                     shared.push_conversation(&conversation_id);
                     shared.wanted.expiry.notify_one();
-                    if !read.is_empty() {
+                    if !read.messages.is_empty() || !read.reacted.is_empty() {
                         // A message request's senders don't learn we read
                         // it until it's accepted, like Signal-Desktop's
                         // markConversationRead.

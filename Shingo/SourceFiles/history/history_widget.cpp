@@ -1952,7 +1952,8 @@ void Widget::layoutRequest(int width) {
 
 void Widget::markRead() {
 	const auto conversation = _session->conversation(_id);
-	if (conversation && conversation->unread > 0) {
+	if (conversation
+		&& (conversation->unread > 0 || conversation->unreadReactions > 0)) {
 		_session->service()->markRead(_id);
 	}
 }

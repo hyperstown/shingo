@@ -141,6 +141,11 @@ Notifications::Notifications(
 		InvokeQueued(this, [=] { handle(message); });
 	}, _lifetime);
 
+	service->reacted(
+	) | rpl::on_next([=](const Data::Reacted &reacted) {
+		InvokeQueued(this, [=] { handle(reacted); });
+	}, _lifetime);
+
 	service->connectionStateValue(
 	) | rpl::on_next([=](Data::ConnectionState state) {
 		// After the messages that came before it, queued like them.
@@ -151,7 +156,7 @@ Notifications::Notifications(
 
 	_session->conversationUpdated(
 	) | rpl::filter([=](const Data::Conversation &conversation) {
-		return !conversation.unread;
+		return !conversation.unread && !conversation.unreadReactions;
 	}) | rpl::on_next([=](const Data::Conversation &conversation) {
 		_notified.remove(conversation.id);
 		close(conversation.id);
@@ -186,6 +191,32 @@ void Notifications::handle(const Data::Message &message) {
 		_held = message;
 		return;
 	} else if (takeChatTurn(message)) {
+		show(message.conversationId, message);
+	}
+}
+
+// Signal-Desktop's maybeNotify for reactions to our messages, shown like
+// a message from whoever reacted: not for the chat looked at, a muted one,
+// or while catching up.
+void Notifications::handle(const Data::Reacted &reacted) {
+	if (!Core::NotificationsSetting() || _catchingUp) {
+		return;
+	}
+	const auto conversation = _session->conversation(reacted.conversationId);
+	if ((conversation
+			&& (conversation->muted || !conversation->unreadReactions))
+		|| _shown() == reacted.conversationId) {
+		return;
+	}
+	auto message = Data::Message();
+	message.id = reacted.message.id;
+	message.conversationId = reacted.conversationId;
+	message.author = reacted.reactor;
+	message.sentAt = reacted.message.sentAt;
+	message.body = u"Reacted %1 to: %2"_q.arg(
+		reacted.emoji,
+		MessageText(_session, reacted.message));
+	if (takeChatTurn(message)) {
 		show(message.conversationId, message);
 	}
 }

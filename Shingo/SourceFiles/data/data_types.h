@@ -33,6 +33,8 @@ struct Conversation {
 	QString avatar;
 	uint64 lastActivity = 0;
 	int unread = 0;
+	// Reactions someone else made here that we haven't seen yet.
+	int unreadReactions = 0;
 	QString preview;
 	QString previewMedia;
 	QString previewAuthor;
@@ -382,6 +384,14 @@ struct Message {
 	QString deletedBy;
 	// For a notice that a message was pinned: that message, 0 without.
 	int64 noticeTarget = 0;
+};
+
+// Someone reacted to a message of ours.
+struct Reacted {
+	QString conversationId;
+	QString reactor;
+	QString emoji;
+	Message message;
 };
 
 // A chat's pinned message.
