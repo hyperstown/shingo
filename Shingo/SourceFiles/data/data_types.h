@@ -362,6 +362,7 @@ struct Message {
 	bool service = false;
 	// A notice to hear about like about a message: one that got lost.
 	bool alert = false;
+	bool unread = false; // When it was loaded.
 	bool edited = false;
 	uint64 editedAt = 0;
 	// Deleted for everyone by its author; only a notice remains.

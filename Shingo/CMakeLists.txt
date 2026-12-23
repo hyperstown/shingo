@@ -125,6 +125,8 @@ PRIVATE
     history/history_forward_box.h
     history/history_list.cpp
     history/history_list.h
+    history/history_jump_down.cpp
+    history/history_jump_down.h
     history/history_mentions.cpp
     history/history_mentions.h
     history/history_pinned_bar.cpp

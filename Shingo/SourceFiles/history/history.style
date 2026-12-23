@@ -256,6 +256,21 @@ historyFileCancel: icon {{ "history_file_cancel", historyFileInIconFg }};
 
 historyPadding: margins(0px, 8px, 0px, 8px);
 historyLoadMoreThreshold: 400px;
+// The chat stays at its newest message when it's no further than this.
+historyAtBottomThreshold: 15px;
+
+// The button over the composer to go to the newest messages.
+historyToDownSize: 42px;
+historyToDownSkip: 10px;
+historyToDownArrow: icon {{ "history_down_arrow", historyToDownFg }};
+historyToDownArrowOver: icon {{ "history_down_arrow", historyToDownFgOver }};
+historyToDownRipple: RippleAnimation(defaultRippleAnimation) {
+	color: historyToDownBgRipple;
+}
+historyToDownBadgeFont: semiboldFont;
+historyToDownBadgeSize: 20px;
+historyToDownBadgePadding: 6px;
+historyToDownShownAfter: 480px;
 
 // Signal-Desktop's: a tick in a ring when sent, two rings when delivered,
 // two filled ones when read.

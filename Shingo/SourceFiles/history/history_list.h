@@ -32,12 +32,16 @@ public:
 		not_null<Data::Session*> session,
 		const QString &conversationId);
 
+	// How much of the list shows, with room over the oldest message and
+	// under the newest for what floats over it. What was in view stays.
+	struct Viewport {
+		int width = 0;
+		int height = 0;
+		int topSkip = 0;
+		int bottomSkip = 0;
+	};
+	void setViewport(const Viewport &viewport);
 	void setVisibleTopBottom(int top, int bottom);
-	// Room over the oldest message and under the newest, for what floats
-	// over the list.
-	// Whether the skip changed, and the messages need laying out again.
-	bool setTopSkip(int skip);
-	bool setBottomSkip(int skip);
 	// Our bubbles in the chat's theme, or the palette's without one.
 	void setBubbleColors(
 		std::optional<Window::Theme::BubbleColors> colors);
@@ -51,9 +55,19 @@ public:
 		QWidget *owner,
 		float64 scale);
 
-	// Fired with the added height when older messages were inserted above,
-	// so the scroll can keep the visible messages in place.
-	[[nodiscard]] rpl::producer<int> heightAddedAbove() const;
+	// Where the part in view has to start: messages were loaded, came or
+	// changed, or we go to one.
+	[[nodiscard]] rpl::producer<int> scrollRequests() const;
+	// Other messages may be in view, or there may be more below them.
+	[[nodiscard]] rpl::producer<> viewChanges() const;
+	// The newest message in view to its end, which counts as read then.
+	[[nodiscard]] int64 readSeen();
+	// Whether there's enough below what's in view to offer going there.
+	[[nodiscard]] bool canJumpDown() const;
+	// To where it wasn't read yet if that's further down, else to the
+	// newest message.
+	void jumpDown();
+	void jumpTo(int64 messageId);
 
 	// A downloaded photo, video or sticker the user clicked.
 	[[nodiscard]] rpl::producer<Data::MediaGallery> mediaOpenRequests() const;
@@ -90,18 +104,10 @@ public:
 	// was that.
 	void react(int64 messageId, const QString &emoji);
 
-	// Where the list wants to scroll to show a message: its top.
-	[[nodiscard]] rpl::producer<int> scrollToRequests() const;
-	// Where the visible part has to start to stay where it was, as more
-	// of a long text shows below.
-	[[nodiscard]] rpl::producer<int> keepScrollRequests() const;
-	void jumpTo(int64 messageId);
-
 	// Our newest message that can still be edited, for the Up key.
 	[[nodiscard]] std::optional<Data::Message> lastEditable() const;
 
 protected:
-	int resizeGetHeight(int newWidth) override;
 	void paintEvent(QPaintEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
@@ -161,6 +167,8 @@ private:
 		Data::Message data;
 		Ui::Text::String text;
 		QString time;
+		// "Unread messages" and the day go over the message.
+		bool unreadBar = false;
 		QString dayTitle;
 		bool attachedTop = false;
 		bool attachedBottom = false;
@@ -211,15 +219,43 @@ private:
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
 
+	// What stays where it is as the messages are laid out again: the end
+	// of the chat, or else the first message in view, or the next one if
+	// that's gone.
+	struct View {
+		bool newest = false;
+		int64 id = 0;
+		int shift = 0; // Of its bubble from the top of what's in view.
+		int top = 0;
+	};
+
 	[[nodiscard]] Element makeElement(const Data::Message &message) const;
 	[[nodiscard]] bool isGroup() const;
+	// The messages are in the order of their ids: the first one not
+	// before it, and the one with it or -1.
+	[[nodiscard]] int indexFrom(int64 id) const;
+	[[nodiscard]] int indexOf(int64 id) const;
+	void request(Data::MessagesPage page);
+	void loadMore();
 	void applySlice(Data::MessagesSlice &&slice);
+	// Where it shows after `slice` took the place of all messages.
+	[[nodiscard]] int openingTop(const Data::MessagesSlice &slice);
 	void addMessage(const Data::Message &message);
 	void updateMessage(const Data::Message &message);
 	void removeMessage(int64 id);
 	[[nodiscard]] bool canEdit(const Data::Message &message) const;
 	void refreshGrouping(int from = 0);
-	void relayout();
+	// For a new unread message before the one at `index`.
+	void refreshUnreadBar(int64 id, int index);
+	void setUnreadFrom(int64 id);
+	[[nodiscard]] bool active() const;
+	// Takes the size the messages have now, scrolled to `top` or with what
+	// was in view staying there.
+	void updateSize(QSize size, std::optional<int> top = std::nullopt);
+	[[nodiscard]] int viewTop() const;
+	void viewUpdated();
+	// Highlights a message we jump to; returns where it shows.
+	[[nodiscard]] int showJumpTarget(int index);
 	// Regroups (with `regroup`) and lays out the messages from `index` on,
 	// right away or once a batch of events is handled: catching up adds
 	// them by thousands, to the end.
@@ -234,13 +270,11 @@ private:
 	[[nodiscard]] static int PreviewNaturalWidth(
 		const Preview &preview,
 		const Data::LinkPreview &data);
-	void loadOlder();
 
 	void requestImage(const Data::Attachment &attachment);
 	// Plays the GIFs in view while the window is active, stops the rest.
 	void refreshGifs();
 	void requestThumbnail(const QString &path);
-	void showJumpTarget();
 	void imageReady(int64 attachmentId, QImage image);
 	void updateLoadingAnimation();
 	[[nodiscard]] Hit hitTest(QPoint point) const;
@@ -254,7 +288,11 @@ private:
 	void readMore(int index);
 	void saveAs(const Data::Attachment &attachment);
 
-	void paintDay(QPainter &p, const QString &title, int top) const;
+	void paintDay(
+		QPainter &p,
+		const QString &title,
+		int top,
+		const style::color &fg) const;
 	void paintService(Painter &p, const Element &element) const;
 	void paintElement(Painter &p, const Element &element) const;
 	void paintBubble(QPainter &p, const Element &element) const;
@@ -356,16 +394,22 @@ private:
 	const QString _conversationId;
 	const Fn<void()> _repaint;
 	std::vector<Element> _elements;
-	bool _loading = false;
-	bool _loadedAll = false;
+	// The page we wait for: answers to anything asked before are late.
+	std::optional<Data::MessagesPage> _loading;
+	// Whether the chat has nothing before the messages here, or after.
+	bool _haveOldest = false;
+	bool _haveNewest = false;
 	int _regroupFrom = -1;
 	int _relayoutFrom = -1;
-	// No shown message is newer, so newer ones need no looking for.
-	int64 _newestId = 0;
 	int _topSkip = 0;
 	int _bottomSkip = 0;
 	int _visibleTop = 0;
 	int _visibleBottom = 0;
+	View _view;
+	bool _resizing = false; // What's in view isn't settled yet.
+	int64 _newestSeen = 0;
+	int64 _readTill = 0;
+	int64 _unreadFrom = 0; // The unread bar is over the first from here on.
 	std::optional<BubbleColors> _bubbleColors;
 	std::optional<QColor> _serviceBg;
 	QImage _blurred;
@@ -416,7 +460,8 @@ private:
 	Hit _pressed;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
-	rpl::event_stream<int> _heightAddedAbove;
+	rpl::event_stream<int> _scrollRequests;
+	rpl::event_stream<> _viewChanges;
 	rpl::event_stream<Data::MediaGallery> _mediaOpenRequests;
 	rpl::event_stream<Data::Message> _editRequests;
 	rpl::event_stream<Data::Message> _deleteRequests;
@@ -433,8 +478,6 @@ private:
 	base::flat_set<int64> _pinned;
 	rpl::event_stream<Data::Message> _editHistoryRequests;
 	rpl::event_stream<ReactionPickerRequest> _reactionPickerRequests;
-	rpl::event_stream<int> _scrollToRequests;
-	rpl::event_stream<int> _keepScrollRequests;
 
 };
 

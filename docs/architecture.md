@@ -146,6 +146,25 @@ closes the socket once its data is closed, and the new one goes on.
   that isn't found or a name that doesn't decrypt never clears the name
   we had; the identity key a profile carries is kept.
 
+## The open chat
+
+- A chat loads in pages (`Page` in `messages.rs`): where it opens, its
+  newest messages, those around one, and those next to the loaded ones.
+  A page's event is queued while the store is held, so what changes
+  after it always comes after it.
+- `history_list.cpp` holds messages without gaps between them: one that
+  comes after an end that isn't loaded waits for its page. However they
+  are laid out again, `updateSize` keeps what was in view where it was,
+  or the chat at its newest message.
+- It opens at the first unread message, under "Unread messages"; a
+  message request at its start, any other at its newest message
+  (Desktop's `loadNewestMessages`). The bar also goes over the first
+  message that comes while nobody looks, until we write.
+- What was in view to its end, with what's before it, is read, if the
+  window is active (`History::Widget::checkSeen`, Desktop's
+  `Timeline.dom.tsx`). Opening a chat only takes back its being marked
+  unread.
+
 ## Groups
 
 Group state comes from the storage service host via `groups::fetch`,

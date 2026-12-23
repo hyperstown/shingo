@@ -44,6 +44,9 @@ namespace {
 
 constexpr auto kPageSize = 50;
 
+// Scrolls as far as it goes.
+constexpr auto kToEnd = std::numeric_limits<int>::max();
+
 // Consecutive messages from one author closer than this share a group:
 // one tail, smaller inner corners, less space between them.
 constexpr auto kAttachTimeout = uint64(15 * 60 * 1000);
@@ -83,6 +86,12 @@ constexpr auto kReadMoreStep = 3000;
 constexpr auto kReadMoreBuffer = 100;
 
 const auto kReadMoreUrl = u"internal:read_more"_q;
+
+// Whether the page takes the place of the messages shown.
+[[nodiscard]] bool Replaces(Data::MessagesPage page) {
+	using Type = Data::MessagesPage::Type;
+	return (page.type != Type::Before) && (page.type != Type::After);
+}
 
 // The text up to about `limit` with "Read more" after it, ending on a
 // whole grapheme and never inside a link, like Signal-Desktop's
@@ -441,11 +450,7 @@ ListWidget::ListWidget(
 		this,
 		[=] { refreshGifs(); });
 
-	_loading = true;
-	service->loadMessages(
-		_conversationId,
-		{ .type = Data::MessagesPage::Type::Newest },
-		kPageSize);
+	request({ .type = Data::MessagesPage::Type::Opening });
 }
 
 bool ListWidget::isGroup() const {
@@ -453,8 +458,12 @@ bool ListWidget::isGroup() const {
 	return conversation && conversation->group;
 }
 
-rpl::producer<int> ListWidget::heightAddedAbove() const {
-	return _heightAddedAbove.events();
+rpl::producer<int> ListWidget::scrollRequests() const {
+	return _scrollRequests.events();
+}
+
+rpl::producer<> ListWidget::viewChanges() const {
+	return _viewChanges.events();
 }
 
 rpl::producer<Data::MediaGallery> ListWidget::mediaOpenRequests() const {
@@ -517,44 +526,73 @@ rpl::producer<Data::Message> ListWidget::editHistoryRequests() const {
 	return _editHistoryRequests.events();
 }
 
-rpl::producer<int> ListWidget::scrollToRequests() const {
-	return _scrollToRequests.events();
-}
-
-rpl::producer<int> ListWidget::keepScrollRequests() const {
-	return _keepScrollRequests.events();
-}
-
 void ListWidget::jumpTo(int64 messageId) {
 	if (!messageId) {
 		return;
 	}
-	_jumpTarget = messageId;
-	showJumpTarget();
+	const auto index = indexOf(messageId);
+	if (index < 0) {
+		request({
+			.type = Data::MessagesPage::Type::Around,
+			.id = messageId,
+		});
+		_jumpTarget = messageId;
+		return;
+	} else if (_loading && Replaces(*_loading)) {
+		// Not to where we were going before.
+		_loading = std::nullopt;
+		_jumpTarget = 0;
+	}
+	_scrollRequests.fire(showJumpTarget(index));
 }
 
-// Shows the message we want to jump to if it's loaded, and loads older
-// messages until it is.
-void ListWidget::showJumpTarget() {
-	if (!_jumpTarget) {
-		return;
-	}
-	const auto i = ranges::find(_elements, _jumpTarget, [](const Element &e) {
-		return e.data.id;
-	});
-	if (i == end(_elements)) {
-		if (_loadedAll) {
-			_jumpTarget = 0;
-		} else {
-			loadOlder();
-		}
-		return;
-	}
-	_jumpTarget = 0;
-	_highlighted = i->data.id;
+int ListWidget::showJumpTarget(int index) {
+	_highlighted = _elements[index].data.id;
 	_highlight.stop();
 	_highlight.start([=] { update(); }, 1., 0., kHighlightDuration);
-	_scrollToRequests.fire_copy(i->top);
+	// Some of the messages before it stay in view, like in Telegram.
+	return _elements[index].top - (_visibleBottom - _visibleTop) / 3;
+}
+
+bool ListWidget::canJumpDown() const {
+	if (_elements.empty()) {
+		return false;
+	} else if (!_haveNewest
+		|| (height() - _visibleBottom > st::historyToDownShownAfter)) {
+		return true;
+	}
+	const auto conversation = _session->conversation(_conversationId);
+	return conversation
+		&& (conversation->unread > 0)
+		&& (_newestSeen < _elements.back().data.id);
+}
+
+// Like Signal-Desktop's scroll down button.
+void ListWidget::jumpDown() {
+	using Type = Data::MessagesPage::Type;
+	if (_unreadFrom > _newestSeen) {
+		const auto index = indexFrom(_unreadFrom);
+		if (index < int(_elements.size())) {
+			const auto top = _elements[index].top;
+			if (top > (_visibleTop + _visibleBottom) / 2) {
+				_scrollRequests.fire(top - _topSkip);
+				return;
+			}
+		} else if (!_haveNewest) {
+			request({ .type = Type::Around, .id = _unreadFrom });
+			return;
+		}
+	}
+	if (_haveNewest) {
+		_scrollRequests.fire_copy(kToEnd);
+	} else {
+		request({ .type = Type::Newest });
+	}
+}
+
+int64 ListWidget::readSeen() {
+	_readTill = std::max(_readTill, _newestSeen);
+	return _newestSeen;
 }
 
 bool ListWidget::canEdit(const Data::Message &message) const {
@@ -582,6 +620,9 @@ bool ListWidget::canEdit(const Data::Message &message) const {
 }
 
 std::optional<Data::Message> ListWidget::lastEditable() const {
+	if (!_haveNewest) {
+		return std::nullopt;
+	}
 	for (auto i = _elements.rbegin(); i != _elements.rend(); ++i) {
 		if (i->data.outgoing && !i->data.service) {
 			return canEdit(i->data)
@@ -711,87 +752,193 @@ auto ListWidget::makeElement(const Data::Message &message) const -> Element {
 	return result;
 }
 
-void ListWidget::applySlice(Data::MessagesSlice &&slice) {
-	_loading = false;
-	_loadedAll = !slice.older;
-	auto added = std::vector<Element>();
-	for (const auto &message : slice.messages) {
-		const auto known = ranges::any_of(_elements, [&](const Element &e) {
-			return (e.data.id == message.id);
-		});
-		if (!known) {
-			added.push_back(makeElement(message));
-			_newestId = std::max(_newestId, message.id);
-		}
-	}
-	if (added.empty()) {
-		return;
-	}
-	const auto wasHeight = height();
-	const auto prepend = (slice.page.type
-		== Data::MessagesPage::Type::Before);
-	_elements.insert(
-		prepend ? begin(_elements) : end(_elements),
-		std::make_move_iterator(begin(added)),
-		std::make_move_iterator(end(added)));
-	refreshGrouping();
-	relayout();
-	if (prepend) {
-		_heightAddedAbove.fire(height() - wasHeight);
-	}
-	showJumpTarget();
-}
-
-void ListWidget::addMessage(const Data::Message &message) {
-	const auto known = (message.id <= _newestId)
-		&& ranges::any_of(_elements, [&](const Element &e) {
-			return (e.data.id == message.id);
-		});
-	if (known) {
-		updateMessage(message);
-		return;
-	}
-	_newestId = std::max(_newestId, message.id);
-	const auto position = ranges::upper_bound(
+int ListWidget::indexFrom(int64 id) const {
+	const auto i = ranges::lower_bound(
 		_elements,
-		message.id,
+		id,
 		ranges::less(),
 		[](const Element &e) { return e.data.id; });
-	const auto index = int(position - begin(_elements));
-	_elements.insert(position, makeElement(message));
+	return int(i - begin(_elements));
+}
+
+int ListWidget::indexOf(int64 id) const {
+	const auto index = indexFrom(id);
+	return (index < int(_elements.size()) && _elements[index].data.id == id)
+		? index
+		: -1;
+}
+
+void ListWidget::request(Data::MessagesPage page) {
+	_loading = page;
+	if (Replaces(page)) {
+		_jumpTarget = 0;
+	}
+	_session->service()->loadMessages(_conversationId, page, kPageSize);
+}
+
+void ListWidget::loadMore() {
+	using Type = Data::MessagesPage::Type;
+	if (_loading) {
+		return;
+	} else if (_elements.empty()) {
+		if (!_haveOldest || !_haveNewest) {
+			request({ .type = Type::Newest });
+		}
+	} else if (!_haveOldest && _visibleTop < st::historyLoadMoreThreshold) {
+		request({ .type = Type::Before, .id = _elements.front().data.id });
+	} else if (!_haveNewest
+		&& height() - _visibleBottom < st::historyLoadMoreThreshold) {
+		request({ .type = Type::After, .id = _elements.back().data.id });
+	}
+}
+
+void ListWidget::applySlice(Data::MessagesSlice &&slice) {
+	using Type = Data::MessagesPage::Type;
+	if (_loading != slice.page) {
+		return;
+	}
+	_loading = std::nullopt;
+	auto added = std::vector<Element>();
+	added.reserve(slice.messages.size());
+	for (const auto &message : slice.messages) {
+		added.push_back(makeElement(message));
+	}
+	if (Replaces(slice.page)) {
+		_haveOldest = !slice.older;
+		_haveNewest = !slice.newer;
+		_unreadFrom = slice.unread;
+		_elements = std::move(added);
+		_over = _pressed = Hit();
+		refreshGrouping();
+		const auto newHeight = layout(width());
+		updateSize({ width(), newHeight }, openingTop(slice));
+		return;
+	}
+	const auto before = (slice.page.type == Type::Before);
+	const auto index = before ? 0 : int(_elements.size());
+	if (before) {
+		_haveOldest = !slice.older;
+		_over = _pressed = Hit();
+	} else {
+		_haveNewest = !slice.newer;
+	}
+	_elements.insert(
+		begin(_elements) + index,
+		std::make_move_iterator(begin(added)),
+		std::make_move_iterator(end(added)));
 	relayoutFrom(index, true);
 }
 
-void ListWidget::updateMessage(const Data::Message &message) {
-	for (auto i = 0, count = int(_elements.size()); i != count; ++i) {
-		auto &element = _elements[i];
-		if (element.data.id == message.id) {
-			const auto attachedTop = element.attachedTop;
-			const auto attachedBottom = element.attachedBottom;
-			const auto dayTitle = element.dayTitle;
-			const auto showName = element.showName;
-			const auto showUserpic = element.showUserpic;
-			element = makeElement(message);
-			element.attachedTop = attachedTop;
-			element.attachedBottom = attachedBottom;
-			element.dayTitle = dayTitle;
-			element.showName = showName;
-			element.showUserpic = showUserpic;
-			relayoutFrom(i, false);
+int ListWidget::openingTop(const Data::MessagesSlice &slice) {
+	using Type = Data::MessagesPage::Type;
+	const auto count = int(_elements.size());
+	if (!count || slice.page.type == Type::Newest) {
+		return kToEnd;
+	} else if (const auto target = base::take(_jumpTarget)) {
+		// It may be gone since: then where it was.
+		return showJumpTarget(std::min(indexFrom(target), count - 1));
+	}
+	const auto from = _unreadFrom ? _unreadFrom : slice.page.id;
+	if (const auto index = indexFrom(from); from && index < count) {
+		return _elements[index].top - _topSkip;
+	}
+	// A message request shows from its start, like in Signal-Desktop.
+	const auto conversation = _session->conversation(_conversationId);
+	return (conversation && !conversation->accepted && !conversation->blocked)
+		? 0
+		: kToEnd;
+}
+
+void ListWidget::addMessage(const Data::Message &message) {
+	const auto count = int(_elements.size());
+	const auto index = indexFrom(message.id);
+	if (index < count && _elements[index].data.id == message.id) {
+		updateMessage(message);
+		return;
+	}
+	const auto written = message.outgoing
+		&& !message.service
+		&& (message.status == Data::MessageStatus::Sending);
+	if (written) {
+		// Like Signal-Desktop's isJustSent, it's what to see now, and
+		// what was new isn't anymore.
+		setUnreadFrom(0);
+		if (!_haveNewest) {
+			request({ .type = Data::MessagesPage::Type::Newest });
 			return;
 		}
+		_view.newest = true;
+	} else if ((index == count) ? !_haveNewest : (!index && !_haveOldest)) {
+		// It comes with what's between once that's loaded.
+		return;
+	} else if (message.unread) {
+		refreshUnreadBar(message.id, index);
+	}
+	if (index < count) {
+		_over = _pressed = Hit();
+	}
+	_elements.insert(begin(_elements) + index, makeElement(message));
+	relayoutFrom(index, true);
+}
+
+// Over the first message that came while nobody saw the end of the chat,
+// like Signal-Desktop's oldestUnseen, and once that was read with all
+// after it, over the next such message.
+void ListWidget::refreshUnreadBar(int64 id, int index) {
+	if (index < int(_elements.size())) {
+		if (id > _readTill && id < _unreadFrom) {
+			setUnreadFrom(id);
+		}
+		return;
+	}
+	const auto waiting = _unreadFrom
+		&& (index > 0)
+		&& (_elements[index - 1].data.id > _readTill);
+	const auto seen = _view.newest && active();
+	if (!waiting && !seen) {
+		setUnreadFrom(id);
 	}
 }
 
-void ListWidget::removeMessage(int64 id) {
-	const auto i = ranges::find(_elements, id, [](const Element &e) {
-		return e.data.id;
-	});
-	if (i == end(_elements)) {
+void ListWidget::setUnreadFrom(int64 id) {
+	const auto was = std::exchange(_unreadFrom, id);
+	if (was && was != id) {
+		relayoutFrom(indexFrom(was), true);
+	}
+}
+
+bool ListWidget::active() const {
+	return isVisible() && window()->isActiveWindow();
+}
+
+void ListWidget::updateMessage(const Data::Message &message) {
+	const auto index = indexOf(message.id);
+	if (index < 0) {
 		return;
 	}
-	const auto index = int(i - begin(_elements));
-	_elements.erase(i);
+	auto &element = _elements[index];
+	const auto unreadBar = element.unreadBar;
+	const auto attachedTop = element.attachedTop;
+	const auto attachedBottom = element.attachedBottom;
+	const auto dayTitle = element.dayTitle;
+	const auto showName = element.showName;
+	const auto showUserpic = element.showUserpic;
+	element = makeElement(message);
+	element.unreadBar = unreadBar;
+	element.attachedTop = attachedTop;
+	element.attachedBottom = attachedBottom;
+	element.dayTitle = dayTitle;
+	element.showName = showName;
+	element.showUserpic = showUserpic;
+	relayoutFrom(index, false);
+}
+
+void ListWidget::removeMessage(int64 id) {
+	const auto index = indexOf(id);
+	if (index < 0) {
+		return;
+	}
+	_elements.erase(begin(_elements) + index);
 	_over = _pressed = Hit();
 	relayoutFrom(index, true);
 }
@@ -799,13 +946,24 @@ void ListWidget::removeMessage(int64 id) {
 void ListWidget::refreshGrouping(int from) {
 	const auto group = isGroup();
 	const auto count = int(_elements.size());
+	const auto newFrom = [&](const Element *previous, const Element &element) {
+		return _unreadFrom
+			&& (element.data.id >= _unreadFrom)
+			&& (previous
+				? (previous->data.id < _unreadFrom)
+				: (_haveOldest || element.data.id == _unreadFrom));
+	};
 	for (auto i = from; i < count; ++i) {
 		auto &element = _elements[i];
 		const auto previous = (i > 0) ? &_elements[i - 1] : nullptr;
 		const auto next = (i + 1 < count) ? &_elements[i + 1] : nullptr;
+		element.unreadBar = newFrom(previous, element);
 		element.attachedTop = previous
+			&& !element.unreadBar
 			&& Attached(previous->data, element.data);
-		element.attachedBottom = next && Attached(element.data, next->data);
+		element.attachedBottom = next
+			&& !newFrom(&element, *next)
+			&& Attached(element.data, next->data);
 		const auto newDay = !previous
 			|| (Ui::TimestampDate(previous->data.sentAt)
 				!= Ui::TimestampDate(element.data.sentAt));
@@ -843,29 +1001,83 @@ void ListWidget::applyPendingLayout() {
 	if (from < 0) {
 		return;
 	}
-	resize(width(), layout(width(), std::clamp(from - 1, 0, count)));
-	crl::on_main(base::make_weak(this), [=] { refreshGifs(); });
+	updateSize({ width(), layout(width(), std::clamp(from - 1, 0, count)) });
+}
+
+void ListWidget::updateSize(QSize size, std::optional<int> top) {
+	_resizing = true;
+	resize(size);
+	_scrollRequests.fire(top ? *top : viewTop());
+	_resizing = false;
+	viewUpdated();
 	updateLoadingAnimation();
 	update();
 }
 
-void ListWidget::relayout() {
-	crl::on_main(base::make_weak(this), [=] { refreshGifs(); });
-	resizeToWidth(width());
-	updateLoadingAnimation();
-	update();
+int ListWidget::viewTop() const {
+	const auto count = int(_elements.size());
+	if (_view.newest) {
+		// While nobody looks, only until the first new message is at the
+		// top, like in Telegram.
+		const auto unread = (_unreadFrom > _readTill && !active())
+			? indexFrom(_unreadFrom)
+			: count;
+		return (unread < count)
+			? std::max(_elements[unread].top - _topSkip, _view.top)
+			: kToEnd;
+	} else if (!_view.id) {
+		return _view.top;
+	}
+	const auto index = indexFrom(_view.id);
+	return (index < count)
+		? (_elements[index].bubble.y() - _view.shift - _topSkip)
+		: kToEnd;
 }
 
-int ListWidget::resizeGetHeight(int newWidth) {
-	return layout(newWidth);
+void ListWidget::viewUpdated() {
+	const auto top = _visibleTop + _topSkip;
+	const auto first = ranges::upper_bound(
+		_elements,
+		top,
+		ranges::less(),
+		&Element::bottom);
+	_view = {
+		.newest = _haveNewest
+			&& (height() - _visibleBottom <= st::historyAtBottomThreshold),
+		.top = _visibleTop,
+	};
+	if (first != end(_elements)) {
+		_view.id = first->data.id;
+		_view.shift = first->bubble.y() - top;
+	}
+	const auto unseen = ranges::upper_bound(
+		_elements,
+		_visibleBottom - _bottomSkip,
+		ranges::less(),
+		[](const Element &e) { return e.bubble.y() + e.bubble.height(); });
+	_newestSeen = (unseen != begin(_elements))
+		? (unseen - 1)->data.id
+		: 0;
+	loadMore();
+	refreshGifs();
+	_viewChanges.fire({});
 }
 
-bool ListWidget::setTopSkip(int skip) {
-	return (std::exchange(_topSkip, skip) != skip);
-}
-
-bool ListWidget::setBottomSkip(int skip) {
-	return (std::exchange(_bottomSkip, skip) != skip);
+void ListWidget::setViewport(const Viewport &viewport) {
+	const auto relayout = (width() != viewport.width)
+		|| (_topSkip != viewport.topSkip)
+		|| (_bottomSkip != viewport.bottomSkip);
+	if (!relayout && _visibleBottom == _visibleTop + viewport.height) {
+		return;
+	}
+	applyPendingLayout();
+	_topSkip = viewport.topSkip;
+	_bottomSkip = viewport.bottomSkip;
+	_visibleBottom = _visibleTop + viewport.height;
+	updateSize({
+		viewport.width,
+		relayout ? layout(viewport.width) : height(),
+	});
 }
 
 int ListWidget::layout(int width, int from) {
@@ -881,6 +1093,9 @@ int ListWidget::layout(int width, int from) {
 
 void ListWidget::layoutElement(Element &element, int width, int top) const {
 	element.top = top;
+	if (element.unreadBar) {
+		top += DayHeight();
+	}
 	if (!element.dayTitle.isEmpty()) {
 		top += DayHeight();
 	}
@@ -1269,11 +1484,8 @@ void ListWidget::setVisibleTopBottom(int top, int bottom) {
 	if (moved && _bubbleColors) {
 		update();
 	}
-	if (top < st::historyLoadMoreThreshold) {
-		loadOlder();
-	}
-	if (moved) {
-		refreshGifs();
+	if (moved && !_resizing && _relayoutFrom < 0) {
+		viewUpdated();
 	}
 }
 
@@ -1424,20 +1636,6 @@ QColor ListWidget::themedBubbleColorAt(int y) const {
 		0.,
 		1.);
 	return anim::color(_bubbleColors->top, _bubbleColors->bottom, progress);
-}
-
-void ListWidget::loadOlder() {
-	if (_loading || _loadedAll || _elements.empty()) {
-		return;
-	}
-	_loading = true;
-	_session->service()->loadMessages(
-		_conversationId,
-		{
-			.type = Data::MessagesPage::Type::Before,
-			.id = _elements.front().data.id,
-		},
-		kPageSize);
 }
 
 void ListWidget::requestImage(const Data::Attachment &attachment) {
@@ -1667,9 +1865,9 @@ void ListWidget::readMore(int index) {
 	_textLimits[message.id] = ((i != end(_textLimits))
 		? i->second
 		: kReadMoreInitial) + kReadMoreStep;
-	const auto top = _visibleTop;
+	// It grows downwards, also when its end was in view.
+	_view.newest = false;
 	updateMessage(message);
-	_keepScrollRequests.fire_copy(top);
 }
 
 auto ListWidget::media(Hit hit) const -> const Media * {
@@ -1984,8 +2182,13 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 		if (i->top > clip.bottom()) {
 			break;
 		}
+		auto top = i->top;
+		if (i->unreadBar) {
+			paintDay(p, u"Unread messages"_q, top, st::windowActiveTextFg);
+			top += DayHeight();
+		}
 		if (!i->dayTitle.isEmpty()) {
-			paintDay(p, i->dayTitle, i->top);
+			paintDay(p, i->dayTitle, top, st::msgServiceFg);
 		}
 		if (i->data.service) {
 			paintService(p, *i);
@@ -2016,7 +2219,11 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
+void ListWidget::paintDay(
+		QPainter &p,
+		const QString &title,
+		int top,
+		const style::color &fg) const {
 	const auto &margin = st::msgServiceMargin;
 	const auto &padding = st::msgServicePadding;
 	const auto &font = st::msgServiceFont;
@@ -2039,7 +2246,7 @@ void ListWidget::paintDay(QPainter &p, const QString &title, int top) const {
 		p.drawPath(shape);
 	}
 	p.setFont(font);
-	p.setPen(st::msgServiceFg);
+	p.setPen(fg);
 	// Not in a rectangle: a width rounded down would wrap the title.
 	p.drawText(
 		pill.x() + padding.left(),

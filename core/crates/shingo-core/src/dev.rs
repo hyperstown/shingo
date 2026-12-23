@@ -275,7 +275,8 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_contacts(&store, us, now)?;
     seed_view_once(&store, us, now)?;
     seed_pins(&store, now)?;
-    put_in_order(&store)
+    put_in_order(&store)?;
+    read_answered(&store)
 }
 
 /// The chats are filled topic by topic: this gives their messages the
@@ -308,6 +309,19 @@ fn put_in_order(store: &Store) -> Result<(), StoreError> {
     }
     transaction.execute_batch("DROP TABLE places")?;
     transaction.commit()?;
+    Ok(())
+}
+
+/// What came before our newest message in a chat was read when we wrote it.
+fn read_answered(store: &Store) -> Result<(), StoreError> {
+    store.connection().execute(
+        "UPDATE messages SET read = 1
+         WHERE read = 0 AND id < (
+            SELECT MAX(ours.id) FROM messages ours
+            WHERE ours.conversation_id = messages.conversation_id
+                AND ours.outgoing = 1 AND ours.kind = 0)",
+        [],
+    )?;
     Ok(())
 }
 

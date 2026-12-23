@@ -1255,6 +1255,7 @@ mod tests {
             status: MessageStatus::Read,
             service: false,
             alert: false,
+            unread: false,
             edited: false,
             edited_at: None,
             deleted: false,

@@ -220,7 +220,10 @@ impl Store {
             {
                 self.connection()
                     .execute("UPDATE messages SET read = 0 WHERE id = ?1", [notice.id])?;
-                return Ok(Some(notice));
+                return Ok(Some(Message {
+                    unread: true,
+                    ..notice
+                }));
             }
         }
         Ok(None)
@@ -520,8 +523,10 @@ mod tests {
 
         // Trouble that doesn't: an empty message starts a new session.
         us.server.refuse(&alice, 400, &[]);
+        let tries = us.server.tries(&alice);
         let error = lost(&us, &alice, 2000, ContentHint::Resendable, 10 * SECOND);
         until(|| notices(&us, &alice).0 == ["Chat session refreshed."]).await;
+        until(|| us.server.tries(&alice) == tries + 2).await;
         us.server.accept(&alice);
         let anew = || {
             let inbox = us.server.inbox(&alice);

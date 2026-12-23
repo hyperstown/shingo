@@ -161,6 +161,8 @@ pub struct Message {
     pub service: bool,
     /// A notice to hear about like about a message: one that got lost.
     pub alert: bool,
+    /// We hadn't read it yet.
+    pub unread: bool,
     pub edited: bool,
     /// When the newest edit was sent.
     pub edited_at: Option<u64>,
@@ -1388,6 +1390,7 @@ impl Store {
             status: MessageStatus::Delivered,
             service: true,
             alert: is_alert(change),
+            unread: false,
             edited: false,
             edited_at: None,
             deleted: false,
@@ -2845,7 +2848,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
 const MESSAGE_QUERY: &str = "SELECT id, conversation_id, author, outgoing, sent_at, body, status,
         kind, data, edited_at, deleted, quote_sent_at, quote_author, quote_text,
         quote_content_type, quote_file_name, expire_timer, expires_at, body_ranges,
-        unsupported, viewed, view_once, deleted_by
+        unsupported, viewed, view_once, deleted_by, NOT read
     FROM messages";
 
 /// A message row before service messages are rendered and quotes found.
@@ -2878,6 +2881,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             status: MessageStatus::from_column(row.get(6)?),
             service,
             alert: false,
+            unread: row.get(23)?,
             edited: row.get::<_, Option<i64>>(9)?.is_some(),
             edited_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
             deleted: row.get(10)?,
@@ -3518,6 +3522,8 @@ mod tests {
         assert_eq!(opening(), (ids[..4].to_vec(), false, true, Some(ids[0])));
         store.mark_read("them", Some(ids[9])).unwrap();
         assert_eq!(opening(), (ids[7..14].to_vec(), true, true, Some(ids[10])));
+        let page = store.load_messages("them", Page::Opening, 3, |loaded| loaded).unwrap();
+        assert!(page.messages.iter().all(|message| message.unread == (message.id > ids[9])));
         // Jumping elsewhere tells where it was left, too.
         let around = || store.load_messages("them", Page::Around(ids[1]), 3, |loaded| loaded).unwrap();
         assert_eq!(around().messages.iter().map(|m| m.id).collect::<Vec<_>>(), ids[..5]);

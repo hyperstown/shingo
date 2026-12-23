@@ -39,6 +39,7 @@ struct VoiceRecording;
 namespace History {
 
 class ChooseTheme;
+class JumpDownButton;
 class ListWidget;
 class PinnedBar;
 class SendButton;
@@ -156,8 +157,13 @@ private:
 		std::vector<Data::OutgoingFile> files,
 		bool viewOnce);
 	[[nodiscard]] bool sendMimeData(not_null<const QMimeData*> data);
-	void markRead();
-	void markReadIfActive();
+	// Tells what was read when that changes, but not at every step of
+	// scrolling through it.
+	void checkSeen();
+	void readSeen();
+	void setupJumpDown();
+	void updateJumpDown();
+	void moveJumpDown();
 	void refreshBackground();
 	// The wallpaper blurred for frosted bubbles, when that's on.
 	void refreshBlur();
@@ -211,6 +217,10 @@ private:
 	// over the composer's card.
 	not_null<Ui::RpWidget*> _scrollFade;
 	ListWidget *_list = nullptr;
+	base::Timer _readTimer;
+	not_null<JumpDownButton*> _jumpDown;
+	bool _jumpDownShown = false;
+	Ui::Animations::Simple _jumpDownAnimation;
 	// The card the composer and the bars over it float on, with its
 	// shadow, over the messages.
 	not_null<Ui::RpWidget*> _dock;

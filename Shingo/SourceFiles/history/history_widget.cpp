@@ -16,6 +16,7 @@
 #include "history/history_contact_box.h"
 #include "history/history_send_files_box.h"
 #include "history/history_forward_box.h"
+#include "history/history_jump_down.h"
 #include "history/history_list.h"
 #include "history/history_edit_history_box.h"
 #include "history/history_mentions.h"
@@ -72,6 +73,13 @@ namespace {
 
 // A resized chat redraws its wallpaper once the resizing stops.
 constexpr auto kBackgroundRefreshDelay = crl::time(150);
+
+// Signal-Desktop's Timeline tells what was read this often, and this long
+// after the window becomes active.
+constexpr auto kReadInterval = crl::time(500);
+constexpr auto kReadAfterActive = crl::time(1000);
+
+constexpr auto kJumpDownDuration = crl::time(150);
 
 // Signal-Desktop looks for a link this long after typing stops.
 constexpr auto kLinkPreviewDelay = crl::time(200);
@@ -239,6 +247,8 @@ Widget::Widget(
 	st::historyTopBarMenu))
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this))
 , _scrollFade(Ui::CreateChild<Ui::RpWidget>(this))
+, _readTimer([=] { readSeen(); })
+, _jumpDown(Ui::CreateChild<JumpDownButton>(_scroll.get()))
 , _dock(Ui::CreateChild<Ui::RpWidget>(this))
 , _topDock(Ui::CreateChild<Ui::RpWidget>(this))
 , _dockShadow(st::historyComposeShadow)
@@ -311,6 +321,7 @@ Widget::Widget(
 	setupTopBar();
 	setupTopDock();
 	setupScrollFade();
+	setupJumpDown();
 	setupDock();
 	setupComposer();
 	setupEditBar();
@@ -336,7 +347,6 @@ Widget::Widget(
 		}
 		askAboutHeldUp();
 		updateTitle();
-		markReadIfActive();
 		_pinnedBar->setCanUnpin(canPin());
 	}, lifetime());
 	setupPinnedBar();
@@ -344,10 +354,14 @@ Widget::Widget(
 	base::install_event_filter(this, window(), [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::WindowActivate) {
 			askAboutHeldUp();
-			markReadIfActive();
+			_readTimer.callOnce(kReadAfterActive);
 		}
 		return base::EventFilterResult::Continue;
 	});
+	shownValue(
+	) | rpl::filter(rpl::mappers::_1) | rpl::on_next([=] {
+		checkSeen();
+	}, lifetime());
 
 	_scroll->scrollTopValue(
 	) | rpl::on_next([=](int top) {
@@ -1411,7 +1425,6 @@ void Widget::sendVoice(Media::VoiceRecording recording) {
 	const auto id = _id;
 	const auto quote = replyQuote();
 	cancelReplying();
-	_scroll->scrollToY(_scroll->scrollTopMax());
 
 	const auto service = _session->service();
 	const auto rate = recording.sampleRate;
@@ -1555,7 +1568,6 @@ void Widget::sendPreparedFiles(
 	if (!viewOnce) {
 		_field->clear();
 	}
-	_scroll->scrollToY(_scroll->scrollTopMax());
 	_session->service()->sendFiles(id, caption, files, quote, viewOnce);
 }
 
@@ -1700,12 +1712,13 @@ void Widget::showConversation(const QString &id) {
 	createList();
 	updateTitle();
 	updateGeometry();
-	// Opening a chat reads it even when it was only marked unread, like
-	// Signal-Desktop's onConversationOpened.
+	// What we read here counts right away.
+	_readTimer.cancel();
+	// A chat that was marked unread is read as it opens, like in
+	// Signal-Desktop's onConversationOpened; its messages when they show.
 	const auto conversation = _session->conversation(_id);
-	if (conversation
-		&& (HasUnread(*conversation) || conversation->markedUnread)) {
-		_session->service()->markRead(_id);
+	if (conversation && conversation->markedUnread) {
+		_session->service()->markRead(_id, 0);
 	}
 	askAboutHeldUp();
 	_field->clear();
@@ -1727,13 +1740,20 @@ void Widget::createList() {
 	) | rpl::on_next([=](const Data::Message &message) {
 		_session->service()->unpinMessage(message.id);
 	}, _list->lifetime());
-	_list->heightValue(
-	) | rpl::combine_previous(
-	) | rpl::on_next([=](int previous, int now) {
-		// Stay at the newest message when it was in view.
-		if (_scroll->scrollTop() + _scroll->height() >= previous) {
-			_scroll->scrollToY(now - _scroll->height());
-		}
+	_list->scrollRequests(
+	) | rpl::on_next([=](int top) {
+		_scroll->scrollToY(top);
+	}, _list->lifetime());
+	_list->viewChanges(
+	) | rpl::on_next([=] {
+		checkSeen();
+		updateJumpDown();
+	}, _list->lifetime());
+	// After the list laid out what the events brought.
+	_session->service()->eventsHandled(
+	) | rpl::on_next([=] {
+		checkSeen();
+		updateJumpDown();
 	}, _list->lifetime());
 	_list->mediaOpenRequests(
 	) | rpl::on_next([=](Data::MediaGallery gallery) {
@@ -1789,28 +1809,13 @@ void Widget::createList() {
 	) | rpl::on_next([=](const ListWidget::ReactionPickerRequest &request) {
 		showReactionPicker(request.messageId, request.globalPosition);
 	}, _list->lifetime());
-	_list->scrollToRequests(
-	) | rpl::on_next([=](int top) {
-		// Some of the messages before it stay in view, like in Telegram.
-		_scroll->scrollToY(top - _scroll->height() / 3);
-	}, _list->lifetime());
-	_list->keepScrollRequests(
-	) | rpl::on_next([=](int top) {
-		_scroll->scrollToY(top);
-	}, _list->lifetime());
 	_list->deleteRequests(
 	) | rpl::on_next([=](const Data::Message &message) {
 		confirmDelete(message);
 	}, _list->lifetime());
-	_list->heightAddedAbove(
-	) | rpl::on_next([=](int added) {
-		_scroll->scrollToY(_scroll->scrollTop() + added);
-	}, _list->lifetime());
-	_list->heightValue(
-	) | rpl::on_next([=] {
-		const auto top = _scroll->scrollTop();
-		_list->setVisibleTopBottom(top, top + _scroll->height());
-	}, _list->lifetime());
+	_jumpDownAnimation.stop();
+	_jumpDownShown = false;
+	moveJumpDown();
 	refreshTheme();
 	applyBlur();
 }
@@ -1974,17 +1979,72 @@ void Widget::layoutRequest(int width) {
 	_request->resize(width, buttonsTop + st::historyUnblock.height);
 }
 
-void Widget::markRead() {
-	const auto conversation = _session->conversation(_id);
-	if (conversation && HasUnread(*conversation)) {
-		_session->service()->markRead(_id);
+void Widget::checkSeen() {
+	if (!_readTimer.isActive()) {
+		readSeen();
+		_readTimer.callOnce(kReadInterval);
 	}
 }
 
-void Widget::markReadIfActive() {
-	if (!_id.isEmpty() && isVisible() && window()->isActiveWindow()) {
-		markRead();
+void Widget::readSeen() {
+	if (!_list || !isVisible() || !window()->isActiveWindow()) {
+		return;
 	}
+	const auto till = _list->readSeen();
+	const auto conversation = _session->conversation(_id);
+	if (till && conversation && HasUnread(*conversation)) {
+		_session->service()->markRead(_id, till);
+	}
+}
+
+void Widget::setupJumpDown() {
+	_jumpDown->setClickedCallback([=] {
+		if (_list) {
+			_list->jumpDown();
+		}
+	});
+	base::install_event_filter(_jumpDown, [=](not_null<QEvent*> e) {
+		return (e->type() == QEvent::Wheel && _scroll->viewportEvent(e))
+			? base::EventFilterResult::Cancel
+			: base::EventFilterResult::Continue;
+	});
+}
+
+void Widget::updateJumpDown() {
+	const auto shown = _list && _list->canJumpDown();
+	const auto conversation = _session->conversation(_id);
+	if (shown && conversation) {
+		_jumpDown->setUnreadCount(conversation->unread);
+	}
+	if (_jumpDownShown != shown) {
+		_jumpDownShown = shown;
+		_jumpDownAnimation.start(
+			[=] { moveJumpDown(); },
+			shown ? 0. : 1.,
+			shown ? 1. : 0.,
+			kJumpDownDuration);
+		moveJumpDown();
+	}
+}
+
+// Comes up from behind the composer's card, on its right side.
+void Widget::moveJumpDown() {
+	const auto shown = _jumpDownAnimation.value(_jumpDownShown ? 1. : 0.);
+	_jumpDown->setVisible(shown > 0.);
+	const auto card = _jumpDown->card();
+	const auto bottom = _scroll->height();
+	_jumpDown->move(
+		(_scroll->width()
+			- st::historyComposeDockMargins.right()
+			- card.width()
+			- card.x()),
+		anim::interpolate(
+			bottom,
+			(bottom
+				- st::historyToDownSkip
+				- card.height()
+				- card.y()),
+			shown));
 }
 
 Data::FormattedText Widget::composedText() const {
@@ -2030,7 +2090,6 @@ void Widget::send() {
 	_session->service()->sendText(_id, text, quote, preview);
 	_session->typing().sent(_id);
 	_field->clear();
-	_scroll->scrollToY(_scroll->scrollTopMax());
 }
 
 int Widget::composerHeight() const {
@@ -2238,25 +2297,19 @@ void Widget::updateGeometry() {
 	_groupCallStatus->moveToLeft(
 		groupPadding.left(),
 		st::historyGroupCallBarStatusTop);
-	const auto wasAtBottom = (_scroll->scrollTop() >= _scroll->scrollTopMax());
 	_scroll->setGeometry(_leftInset, 0, contentWidth, height() - bottom);
 	if (_list) {
-		const auto topSkipChanged = _list->setTopSkip((cards.empty()
-			? barHeight
-			: (topCard.y() + topCard.height()))
-			+ st::historyTopDockSkip);
-		const auto bottomSkipChanged = _list->setBottomSkip(skip);
-		// Laid out again only when it changes: this comes with every
-		// update of the chat, and catching up brings thousands.
-		if (topSkipChanged
-			|| bottomSkipChanged
-			|| _list->width() != contentWidth) {
-			_list->resizeToWidth(contentWidth);
-		}
-		if (wasAtBottom) {
-			_scroll->scrollToY(_scroll->scrollTopMax());
-		}
+		_list->setViewport({
+			.width = contentWidth,
+			.height = _scroll->height(),
+			.topSkip = ((cards.empty()
+				? barHeight
+				: (topCard.y() + topCard.height()))
+				+ st::historyTopDockSkip),
+			.bottomSkip = skip,
+		});
 	}
+	moveJumpDown();
 }
 
 void Widget::refreshBackground() {
