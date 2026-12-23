@@ -4,10 +4,12 @@
 #include "core/integrations.h"
 #include "core/sandbox.h"
 #include "core/settings.h"
+#include "core/single_instance.h"
 #include "media/media_prepare.h"
 #include "window/main_window.h"
 #include "window/window_launcher.h"
 #include "window/window_theme.h"
+#include "window/window_tray.h"
 #include "base/call_delayed.h"
 #include "base/concurrent_timer.h"
 #include "base/invoke_queued.h"
@@ -368,6 +370,13 @@ int main(int argc, char *argv[]) {
 		Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
 
 	auto sandbox = Core::Sandbox(argc, argv);
+	// Gone after the core and the instance check, so a restart starts the
+	// next Shingo then.
+	const auto restart = gsl::finally([&] { sandbox.startRestarted(); });
+	auto instance = Core::SingleInstance(Core::WorkingDir());
+	if (!instance.first()) {
+		return 0;
+	}
 	QApplication::setWindowIcon(Ui::LogoIcon());
 	Window::InstallLauncher();
 	auto processor = Ui::MainQueueProcessor();
@@ -388,8 +397,6 @@ int main(int argc, char *argv[]) {
 	Ui::Integration::Set(&ui);
 
 	Media::ClearTemporaryDir();
-	// Gone after the core, so a restart starts the next Shingo then.
-	const auto restart = gsl::finally([&] { sandbox.startRestarted(); });
 	auto service = Core::Service(Core::WorkingDir());
 	if (!service.valid()) {
 		qCritical() << "Could not start the Signal core in" << Core::WorkingDir();
@@ -408,6 +415,11 @@ int main(int argc, char *argv[]) {
 	}
 
 	auto window = std::unique_ptr<Window::MainWindow>();
+	instance.setShowCallback([&] {
+		if (window) {
+			Window::Activate(window.get());
+		}
+	});
 	InvokeQueued(&sandbox, [&] {
 		new Ui::Animations::Manager();
 		// Icons size themselves by this, the rest by the manager's.

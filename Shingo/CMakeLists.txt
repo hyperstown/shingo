@@ -96,6 +96,8 @@ PRIVATE
     core/sandbox.h
     core/settings.cpp
     core/settings.h
+    core/single_instance.cpp
+    core/single_instance.h
     data/data_session.cpp
     data/data_session.h
     data/data_text.cpp
