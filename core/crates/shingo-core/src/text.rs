@@ -116,18 +116,35 @@ pub fn fitting(body: &str, ranges: Vec<BodyRange>) -> Vec<BodyRange> {
 /// The body as plain text: mentions as "@Name" (from `name`), spoilers
 /// hidden, for chat list previews and quotes.
 pub fn plain(body: &str, ranges: &[BodyRange], name: impl Fn(&str) -> String) -> String {
-    let units: Vec<u16> = body.encode_utf16().collect();
+    replaced(body, ranges, |mention| match mention {
+        Some(aci) => format!("@{}", name(aci)),
+        None => SPOILER_PLACEHOLDER.to_owned(),
+    })
+}
+
+/// The body without mentions and spoilers.
+pub fn searchable(body: &str, ranges: &[BodyRange]) -> String {
+    replaced(body, ranges, |_| " ".to_owned())
+}
+
+/// The body with other text for mentions, given who, and spoilers.
+fn replaced(
+    body: &str,
+    ranges: &[BodyRange],
+    text: impl Fn(Option<&str>) -> String,
+) -> String {
     let mut replacements: Vec<(usize, usize, String)> = ranges
         .iter()
-        .filter_map(|range| {
-            let text = match (&range.mention, range.style) {
-                (Some(aci), _) => format!("@{}", name(aci)),
-                (None, Some(TextStyle::Spoiler)) => SPOILER_PLACEHOLDER.to_owned(),
-                _ => return None,
-            };
-            Some((range.start as usize, range.length as usize, text))
+        .filter(|range| range.mention.is_some() || range.style == Some(TextStyle::Spoiler))
+        .map(|range| {
+            let text = text(range.mention.as_deref());
+            (range.start as usize, range.length as usize, text)
         })
         .collect();
+    if replacements.is_empty() {
+        return body.to_owned();
+    }
+    let units: Vec<u16> = body.encode_utf16().collect();
     replacements.sort_by_key(|(start, _, _)| *start);
     let mut result = String::new();
     let mut position = 0;
@@ -150,16 +167,19 @@ pub fn is_emoji(text: &str) -> bool {
     let mut characters = text.graphemes(true);
     characters.next().is_some()
         && characters.next().is_none()
-        && text.chars().any(|character| {
-            matches!(
-                character,
-                '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{20e3}' | '\u{2122}'
-                    | '\u{2139}' | '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}'
-                    | '\u{24c2}' | '\u{25a0}'..='\u{27bf}' | '\u{2900}'..='\u{297f}'
-                    | '\u{2b00}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}'
-                    | '\u{3299}' | '\u{1f000}'..='\u{1faff}'
-            )
-        })
+        && text.chars().any(is_emoji_character)
+}
+
+/// Whether it's from where Unicode has its emoji.
+pub fn is_emoji_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{20e3}' | '\u{2122}'
+            | '\u{2139}' | '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}'
+            | '\u{24c2}' | '\u{25a0}'..='\u{27bf}' | '\u{2900}'..='\u{297f}'
+            | '\u{2b00}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}'
+            | '\u{3299}' | '\u{1f000}'..='\u{1faff}'
+    )
 }
 
 #[cfg(test)]

@@ -211,6 +211,17 @@ everything is lost.
   `Timeline.dom.tsx`). Opening a chat only takes back its being marked
   unread.
 
+## Search
+
+`search.rs` finds messages like Desktop's `searchMessages`, in a full-text
+index (`messages_search`, FTS5): each word of the query has to begin one of
+the message's, or of the name of someone it mentions. What's a word is
+decided in Rust, like in Signal's tokenizer. Triggers on `messages` note
+what's new in `messages_to_index`, and it's indexed many at once, in the
+background and before a search, as one by one takes longer than storing the
+messages. What's edited or deleted leaves the index right away and for good,
+as disappearing messages have to (`secure-delete`).
+
 ## What the phone keeps
 
 `storage.rs` reads contacts, groups, call links and the account's settings

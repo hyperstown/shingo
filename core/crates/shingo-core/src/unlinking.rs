@@ -215,7 +215,7 @@ mod tests {
     /// A new table has to be in one of the lists.
     #[test]
     fn every_table_is_a_devices_or_stays() {
-        const KEPT_TABLES: [&str; 19] = [
+        const KEPT_TABLES: [&str; 20] = [
             "attachments",
             "call_links",
             "calls",
@@ -228,6 +228,7 @@ mod tests {
             "link_previews",
             "message_revisions",
             "messages",
+            "messages_to_index",
             "outbox",
             "pinned_messages",
             "poll_votes",

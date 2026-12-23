@@ -18,6 +18,7 @@ use crate::proto::sync_message::delete_for_me::AttachmentDelete;
 use crate::receipts::{self, ReceiptKind};
 use crate::safety::VerifiedState;
 use crate::sealed_sender::SealedSender;
+use crate::search;
 use crate::call_history::CallItem;
 use crate::text::BodyRange;
 use crate::store::{Result, Store};
@@ -280,18 +281,6 @@ pub struct Messages {
     pub unread: Option<i64>,
 }
 
-/// A message the chat list's search found.
-#[derive(Clone, Debug, Serialize)]
-pub struct SearchResult {
-    pub message_id: i64,
-    pub conversation_id: String,
-    pub author: String,
-    pub outgoing: bool,
-    pub sent_at: u64,
-    /// The text as shown, mentions spelled out and spoilers hidden.
-    pub text: String,
-}
-
 /// A message our other devices can find, for syncing deletes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddressableMessage {
@@ -299,10 +288,6 @@ pub struct AddressableMessage {
     pub sent_at: u64,
     pub disappearing: bool,
 }
-
-/// The most messages a search finds, in all chats and in one.
-const SEARCH_LIMIT: usize = 50;
-const CHAT_SEARCH_LIMIT: usize = 500;
 
 /// One recipient's receipts for one of our messages.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -593,7 +578,7 @@ macro_rules! title_sql {
             c.e164, c.username)"
     };
 }
-const TITLE: &str = title_sql!();
+pub(crate) const TITLE: &str = title_sql!();
 
 /// Whether the conversation `c` is no message request, as SQL: we share
 /// our profile there, have them in our contacts, wrote there, a contact
@@ -655,7 +640,7 @@ macro_rules! notify_sql {
     };
 }
 
-fn display_name(connection: &rusqlite::Connection, id: &str) -> String {
+pub(crate) fn display_name(connection: &rusqlite::Connection, id: &str) -> String {
     connection
         .query_row(
             &format!("SELECT {TITLE}, c.kind FROM conversations c WHERE c.id = ?1"),
@@ -732,7 +717,7 @@ pub(crate) fn insert_message_row(
     read: bool,
     place: Option<i64>,
 ) -> Result<Option<i64>> {
-    let inserted = connection.execute(
+    let mut insert = connection.prepare_cached(
         "INSERT OR IGNORE INTO messages
             (conversation_id, author, author_device, sent_at, received_at,
              outgoing, body, status, read, quote_sent_at, quote_author,
@@ -740,29 +725,29 @@ pub(crate) fn insert_message_row(
              body_ranges, id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
              ?18)",
-        params![
-            message.conversation_id,
-            message.author,
-            message.author_device,
-            message.sent_at as i64,
-            message.received_at as i64,
-            message.outgoing,
-            message.body,
-            message.status.column(),
-            read,
-            message.quote.map(|quote| quote.sent_at as i64),
-            message.quote.map(|quote| quote.author.as_str()),
-            message.quote.map(|quote| {
-                crate::text::plain(&quote.text, &quote.ranges, |id| display_name(connection, id))
-            }),
-            message.quote.and_then(|quote| quote.content_type.as_deref()),
-            message.quote.and_then(|quote| quote.file_name.as_deref()),
-            message.expire_timer,
-            message.expires_at.map(|at| at as i64),
-            ranges_column(message.body_ranges)?,
-            place,
-        ],
     )?;
+    let inserted = insert.execute(params![
+        message.conversation_id,
+        message.author,
+        message.author_device,
+        message.sent_at as i64,
+        message.received_at as i64,
+        message.outgoing,
+        message.body,
+        message.status.column(),
+        read,
+        message.quote.map(|quote| quote.sent_at as i64),
+        message.quote.map(|quote| quote.author.as_str()),
+        message.quote.map(|quote| {
+            crate::text::plain(&quote.text, &quote.ranges, |id| display_name(connection, id))
+        }),
+        message.quote.and_then(|quote| quote.content_type.as_deref()),
+        message.quote.and_then(|quote| quote.file_name.as_deref()),
+        message.expire_timer,
+        message.expires_at.map(|at| at as i64),
+        ranges_column(message.body_ranges)?,
+        place,
+    ])?;
     if inserted == 0 {
         return Ok(None);
     }
@@ -1238,55 +1223,6 @@ impl Store {
             params![id, now_millis() as i64, keep_muted],
         )?;
         Ok(())
-    }
-
-    /// The newest messages whose text has `query` in it, ignoring case,
-    /// in every chat or in one. SQLite only folds ASCII case, so the
-    /// matching happens here.
-    pub fn search_messages(
-        &self,
-        query: &str,
-        conversation_id: Option<&str>,
-    ) -> Result<Vec<SearchResult>> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
-            return Ok(Vec::new());
-        }
-        let connection = self.connection();
-        let mut statement = connection.prepare(
-            "SELECT id, conversation_id, author, outgoing, sent_at, body, body_ranges
-             FROM messages
-             WHERE kind = 0 AND deleted = 0 AND body IS NOT NULL AND body != ''
-                AND (?1 IS NULL OR conversation_id = ?1)
-             ORDER BY id DESC",
-        )?;
-        let limit = if conversation_id.is_some() {
-            CHAT_SEARCH_LIMIT
-        } else {
-            SEARCH_LIMIT
-        };
-        let mut rows = statement.query([conversation_id])?;
-        let mut results = Vec::new();
-        while let Some(row) = rows.next()? {
-            let body: String = row.get(5)?;
-            let ranges = ranges_from_column(row.get(6)?);
-            let text = crate::text::plain(&body, &ranges, |id| display_name(&connection, id));
-            if !text.to_lowercase().contains(&query) {
-                continue;
-            }
-            results.push(SearchResult {
-                message_id: row.get(0)?,
-                conversation_id: row.get(1)?,
-                author: row.get(2)?,
-                outgoing: row.get(3)?,
-                sent_at: row.get::<_, i64>(4)? as u64,
-                text,
-            });
-            if results.len() == limit {
-                break;
-            }
-        }
-        Ok(results)
     }
 
     /// What the app calls someone or a chat.
@@ -2353,14 +2289,16 @@ impl Store {
                 .collect::<std::result::Result<_, _>>()?
         };
         {
-            let connection = self.connection();
-            crate::send_log::forget_sent_in(&connection, conversation_id, until)?;
-            connection.execute(
+            let mut connection = self.connection();
+            let transaction = connection.savepoint()?;
+            crate::send_log::forget_sent_in(&transaction, conversation_id, until)?;
+            search::forget_chat(&transaction, conversation_id, until)?;
+            transaction.execute(
                 "DELETE FROM messages WHERE conversation_id = ?1 AND id <= ?2",
                 params![conversation_id, until],
             )?;
             if !keep_in_list {
-                connection.execute(
+                transaction.execute(
                     "UPDATE conversations SET
                         last_activity = COALESCE(
                             (SELECT sent_at FROM messages WHERE conversation_id = ?1
@@ -2371,6 +2309,7 @@ impl Store {
                     [conversation_id],
                 )?;
             }
+            transaction.commit()?;
         }
         for file in files {
             self.remove_file(&file);
@@ -3085,7 +3024,7 @@ fn ranges_column(ranges: &[BodyRange]) -> Result<Option<String>> {
     })
 }
 
-fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
+pub(crate) fn ranges_from_column(column: Option<String>) -> Vec<BodyRange> {
     column
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default()
@@ -4250,28 +4189,6 @@ mod tests {
     }
 
     #[test]
-    fn search_ignores_case_and_spoilers() {
-        let store = Store::open_in_memory().unwrap();
-        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
-        let spoiler = [BodyRange {
-            start: 5,
-            length: 6,
-            mention: None,
-            style: Some(crate::text::TextStyle::Spoiler),
-        }];
-        let mut hidden = message("them", 100, "Żółw secret");
-        hidden.body_ranges = &spoiler;
-        store.insert_message(&hidden).unwrap();
-        store.insert_message(&message("them", 200, "ŻÓŁW again")).unwrap();
-
-        let found = store.search_messages("żółw", None).unwrap();
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[0].text, "ŻÓŁW again", "newest first");
-        assert!(store.search_messages("secret", None).unwrap().is_empty());
-        assert!(store.search_messages("  ", None).unwrap().is_empty());
-    }
-
-    #[test]
     fn chats_are_cleared_and_deleted() {
         let store = Store::open_in_memory().unwrap();
         store.ensure_conversation("them", ConversationKind::Direct).unwrap();
@@ -4372,20 +4289,6 @@ mod tests {
         assert!(!contact("blocked"));
         assert!(!contact("stranger"));
         assert!(!contact("group"));
-    }
-
-    #[test]
-    fn search_in_one_chat() {
-        let store = Store::open_in_memory().unwrap();
-        store.ensure_conversation("them", ConversationKind::Direct).unwrap();
-        store.ensure_conversation("other", ConversationKind::Direct).unwrap();
-        store.insert_message(&message("them", 100, "hello there")).unwrap();
-        store.insert_message(&message("other", 200, "hello again")).unwrap();
-
-        assert_eq!(store.search_messages("hello", None).unwrap().len(), 2);
-        let found = store.search_messages("hello", Some("them")).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].conversation_id, "them");
     }
 
     #[test]

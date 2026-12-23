@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::local_files::{FileError, FileReader, FilesKey};
+use crate::search;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -545,6 +546,34 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE signed_prekeys ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE kyber_prekeys ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1;
     DELETE FROM items WHERE key IN ('keys_next_check', 'contact_sync_requested');",
+    // 53: the index messages are searched in (`search.rs`). What's new is
+    // noted here and indexed later, many at once; what's deleted leaves
+    // the index right away and for good, like Signal-Desktop's.
+    "CREATE VIRTUAL TABLE messages_search USING fts5(
+        words,
+        mentions,
+        tokenize = \"unicode61 remove_diacritics 0 categories 'L* M* N* S* Co Cn'\"
+    );
+    INSERT INTO messages_search (messages_search, rank) VALUES ('secure-delete', 1);
+    CREATE TABLE messages_to_index (message_id INTEGER PRIMARY KEY);
+    CREATE TRIGGER message_added AFTER INSERT ON messages
+    WHEN new.kind = 0 AND new.body != ''
+    BEGIN
+        INSERT OR IGNORE INTO messages_to_index VALUES (new.id);
+    END;
+    CREATE TRIGGER message_text_changed AFTER UPDATE OF body, body_ranges ON messages
+    WHEN new.kind = 0
+    BEGIN
+        DELETE FROM messages_search WHERE rowid = new.id;
+        INSERT OR IGNORE INTO messages_to_index VALUES (new.id);
+    END;
+    CREATE TRIGGER message_removed AFTER DELETE ON messages
+    WHEN old.kind = 0
+    BEGIN
+        DELETE FROM messages_to_index WHERE message_id = old.id;
+        DELETE FROM messages_search WHERE rowid = old.id;
+    END;
+    INSERT INTO messages_to_index SELECT id FROM messages WHERE kind = 0 AND body != '';",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -631,6 +660,7 @@ impl Store {
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        search::add_functions(&connection)?;
         let store = Self {
             connection: Mutex::new(connection),
             protocol: Mutex::new(()),
@@ -645,9 +675,15 @@ impl Store {
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
+        Self::over(Connection::open_in_memory()?)
+    }
+
+    #[cfg(test)]
+    fn over(connection: Connection) -> Result<Self> {
         let dir = std::env::temp_dir().join(format!("shingo-test-{}", hex::encode(rand::random::<[u8; 8]>())));
+        search::add_functions(&connection)?;
         let store = Self {
-            connection: Mutex::new(Connection::open_in_memory()?),
+            connection: Mutex::new(connection),
             protocol: Mutex::new(()),
             dir,
             files: FilesKey::derive(&rand::random()),
@@ -971,6 +1007,7 @@ impl Store {
             let transaction = connection.savepoint()?;
             // In any order: rows that others refer to go as well.
             transaction.pragma_update(None, "defer_foreign_keys", true)?;
+            search::forget(&transaction, "SELECT id FROM messages", [])?;
             for table in tables(&transaction)? {
                 transaction.execute(&format!("DELETE FROM {table}"), [])?;
             }
@@ -1055,6 +1092,27 @@ mod tests {
         Store::open(&path, &key).unwrap();
         assert!(matches!(Store::open(&path, &[6; 32]), Err(StoreError::WrongKey)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn messages_from_before_the_index_are_found() {
+        const BEFORE: usize = 52;
+        let connection = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..BEFORE] {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO conversations (id, kind) VALUES ('them', 0);
+                 INSERT INTO messages (conversation_id, author, author_device, sent_at,
+                    received_at, outgoing, body, status, read)
+                 VALUES ('them', 'them', 1, 5, 5, 0, 'Hello there', 0, 0);
+                 PRAGMA user_version = {BEFORE};"
+            ))
+            .unwrap();
+        let store = Store::over(connection).unwrap();
+        assert_eq!(store.search_messages("hell", None).unwrap().len(), 1);
+        assert!(!store.index_messages().unwrap());
     }
 
     #[test]

@@ -46,6 +46,7 @@ mod receipts;
 mod receiver;
 mod safety;
 mod sealed_sender;
+mod search;
 mod send_log;
 mod shared_contacts;
 mod sqlcipher;
@@ -820,7 +821,7 @@ pub enum Event {
     SearchResults {
         query: String,
         conversation_id: Option<String>,
-        results: Vec<messages::SearchResult>,
+        results: Vec<search::SearchResult>,
     },
     /// `None` until we have the contact's key.
     SafetyNumber {
@@ -4102,9 +4103,11 @@ impl Shared {
 
     /// What's kept only so long goes while Shingo runs too, not just when
     /// it starts: sent messages kept for retry requests, changes to
-    /// messages that didn't come, and view-once media left unopened.
+    /// messages that didn't come, and view-once media left unopened. What
+    /// came since is indexed, so that searching doesn't have to.
     async fn sweep(self: Arc<Self>) {
         loop {
+            self.index_messages().await;
             tokio::time::sleep(SWEEP_INTERVAL).await;
             let now = now_millis();
             for pruned in [
