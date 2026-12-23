@@ -119,6 +119,7 @@ namespace {
 		.expireTimer = int(map[u"expire_timer"_q].toInteger()),
 		.verified = ParseVerified(map[u"verified"_q].toString()),
 		.untrusted = std::move(untrusted),
+		.heldUp = map[u"held_up"_q].toBool(),
 		.archived = map[u"archived"_q].toBool(),
 		.pinned = int(map[u"pinned"_q].toInteger()),
 		.markedUnread = map[u"marked_unread"_q].toBool(),
@@ -447,6 +448,7 @@ void AddQuote(QCborMap &map, const Data::OutgoingQuote &quote) {
 		.sentAt = uint64(map[u"sent_at"_q].toInteger()),
 		.body = map[u"body"_q].toString(),
 		.status = ParseMessageStatus(map[u"status"_q].toString()),
+		.sendAgain = map[u"send_again"_q].toBool(),
 		.service = map[u"service"_q].toBool(),
 		.edited = map[u"edited"_q].toBool(),
 		.editedAt = uint64(map[u"edited_at"_q].toInteger()),
@@ -1628,6 +1630,20 @@ void Service::approveSafetyNumbers(const QString &conversationId) {
 	send(QCborMap{
 		{ u"type"_q, u"approve_safety_numbers"_q },
 		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::declineSafetyNumbers(const QString &conversationId) {
+	send(QCborMap{
+		{ u"type"_q, u"decline_safety_numbers"_q },
+		{ u"conversation_id"_q, conversationId },
+	});
+}
+
+void Service::sendAgain(int64 messageId) {
+	send(QCborMap{
+		{ u"type"_q, u"send_again"_q },
+		{ u"message_id"_q, messageId },
 	});
 }
 

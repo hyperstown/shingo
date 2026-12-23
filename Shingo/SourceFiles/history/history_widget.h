@@ -138,6 +138,7 @@ private:
 	// Asks first when safety numbers in the chat changed after the user
 	// verified them; returns whether it asked.
 	[[nodiscard]] bool confirmSafety(Fn<void()> send);
+	void askAboutHeldUp();
 	void send();
 	void showAttachMenu();
 	void showReactionPicker(int64 messageId, QPoint globalPosition);
@@ -258,6 +259,7 @@ private:
 	base::flat_set<QString> _linkPreviewExcluded;
 	base::Timer _linkPreviewTimer;
 	std::vector<QString> _approvedSafety;
+	QPointer<Ui::BoxContent> _safetyBox;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	base::unique_qptr<ChatHelpers::EmojiPanel> _emojiPanel;

@@ -159,8 +159,9 @@ impl Store {
         if current == state {
             return Ok(None);
         }
+        // Having looked at the key, the user agrees to it.
         self.connection().execute(
-            "UPDATE identities SET verified = ?2 WHERE address = ?1",
+            "UPDATE identities SET verified = ?2, approval = 0 WHERE address = ?1",
             params![id, state.column()],
         )?;
         // Approving a changed key isn't a change of verification, and a
@@ -275,11 +276,35 @@ impl Store {
         Ok(notices)
     }
 
+    /// Whether sending to someone waits for the user's OK: their key
+    /// changed after we verified it, or as we were sending to them.
+    pub fn needs_approval(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT verified = 2 OR approval = 1 FROM identities WHERE address = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Someone's key turned out to be another one as we were sending to
+    /// them: that waits for the user, like Signal-Desktop's
+    /// conversationStoppedByMissingVerification.
+    pub fn require_approval(&self, id: &str) -> Result<()> {
+        self.connection()
+            .execute("UPDATE identities SET approval = 1 WHERE address = ?1", [id])?;
+        Ok(())
+    }
+
     /// The user saw that these keys changed and sends anyway.
     pub fn approve_identities(&self, conversation_id: &str) -> Result<()> {
         self.connection().execute(
-            "UPDATE identities SET verified = 0
-             WHERE verified = 2 AND (address = ?1
+            "UPDATE identities SET approval = 0,
+                verified = CASE verified WHEN 2 THEN 0 ELSE verified END
+             WHERE (verified = 2 OR approval = 1) AND (address = ?1
                 OR address IN (SELECT member FROM group_members WHERE group_id = ?1))",
             [conversation_id],
         )?;

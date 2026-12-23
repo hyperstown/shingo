@@ -34,6 +34,9 @@ C++ paths below are under `Shingo/SourceFiles/`.
   `podman run --rm -v $PWD:$PWD -v shingo-cargo-registry:/opt/cargo/registry -v shingo-cargo-git:/opt/cargo/git -w $PWD/core localhost/shingo-build:latest cargo test --target-dir $PWD/build/Debug/cargo -p shingo-core`;
   the calls library likewise from `calls/`, with `--target-dir
   $PWD/build/Debug/calls-cargo`.
+- `fake_server.rs` is a Signal server for tests, over libsignal's fake
+  connection: people with devices who decrypt what we send. Tests of
+  sending use it, as in `outbox.rs`.
 - Sample data: `cargo run --example seed --features dev --
   <dir>/shingo-nightly` (same container), then run the app with
   `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`. `--transfer` seeds a fresh link

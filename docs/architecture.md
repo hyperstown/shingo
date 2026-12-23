@@ -13,6 +13,22 @@ closes the socket once its data is closed, and the new one goes on.
 
 ## Sending
 
+- What the user writes waits in `outbox` (`outbox.rs`, Signal-Desktop's
+  `conversationJobQueue` and `sendNormalMessage`): stored with what to
+  send, shown as sending, and sent once we're connected, after the ones
+  before it in its chat. A try that fails is repeated for a day, also
+  after a restart, waiting longer each time or as long as the server
+  says (`Retry-After`); only 400 and 508 end it. A message that was given
+  up keeps its row, so "Send again" can queue it anew. It's sent, and its
+  countdown starts, when it reached someone; members it didn't reach and
+  our other devices are in `undelivered` and get it the same way.
+- We send only to the identity key we know (`is_trusted_identity`,
+  Desktop's `isTrustedForSending`). One that turns out changed as we send
+  is kept as unapproved (`identities.approval`) and what waits for it is
+  held (`held`) until the user answers `Info::SafetyChangedBox`: sending
+  anyway or verifying releases it, closing the box gives it up.
+- Reactions, edits, deletes, votes and the like are tried once and fail
+  when they reach nobody; Desktop queues those too.
 - Messages to others go sealed (`sealed_sender.rs`): over an
   unauthenticated connection `Outgoing` keeps, with our sender
   certificate and the recipient's access key from their profile key.

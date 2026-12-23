@@ -328,6 +328,7 @@ Widget::Widget(
 		if (conversation.untrusted.empty()) {
 			_approvedSafety.clear();
 		}
+		askAboutHeldUp();
 		updateTitle();
 		markReadIfActive();
 		_pinnedBar->setCanUnpin(canPin());
@@ -336,6 +337,7 @@ Widget::Widget(
 
 	base::install_event_filter(this, window(), [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::WindowActivate) {
+			askAboutHeldUp();
 			markReadIfActive();
 		}
 		return base::EventFilterResult::Continue;
@@ -1699,6 +1701,7 @@ void Widget::showConversation(const QString &id) {
 		&& (conversation->unread > 0 || conversation->markedUnread)) {
 		_session->service()->markRead(_id);
 	}
+	askAboutHeldUp();
 	_field->clear();
 	_field->setFocus();
 	update();
@@ -1867,14 +1870,29 @@ bool Widget::confirmSafety(Fn<void()> send) {
 	if (approved) {
 		return false;
 	}
-	_showBox(Box(Info::SafetyChangedBox, _session, _id, [=] {
+	auto box = Box(Info::SafetyChangedBox, _session, _id, [=] {
 		_approvedSafety.insert(
 			end(_approvedSafety),
 			begin(untrusted),
 			end(untrusted));
 		send();
-	}, _showBox));
+	}, _showBox);
+	_safetyBox = box.data();
+	_showBox(std::move(box));
 	return true;
+}
+
+// Something we wrote here waits because a safety number changed, which
+// may have shown only as it was sent.
+void Widget::askAboutHeldUp() {
+	const auto conversation = _session->conversation(_id);
+	if (conversation
+		&& conversation->heldUp
+		&& !_safetyBox
+		&& isVisible()
+		&& window()->isActiveWindow()) {
+		[[maybe_unused]] const auto asked = confirmSafety([] {});
+	}
 }
 
 bool Widget::canSend() const {

@@ -20,6 +20,9 @@ pub const MAX_SIZE: usize = 100 * 1024 * 1024;
 /// How long an attachment may still be on Signal's servers: twice the
 /// message queue time, Signal-Desktop's generous bound in `addJob`.
 pub const TRANSIT_MAX_AGE: u64 = 2 * 30 * 24 * 60 * 60 * 1000;
+/// How long after it went up a file is passed on without uploading it
+/// again, Signal-Desktop's `MAX_DURATION_TO_REUSE_ATTACHMENT_CDN_POINTER`.
+const REUSE_MAX_AGE: u64 = 3 * 24 * 60 * 60 * 1000;
 const IV_LEN: usize = 16;
 const MAC_LEN: usize = 32;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -314,6 +317,19 @@ fn header(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
         HeaderName::try_from(name).map_err(|_| AttachmentError::Upload("bad header".into()))?,
         HeaderValue::try_from(value).map_err(|_| AttachmentError::Upload("bad header".into()))?,
     ))
+}
+
+/// Whether a file can go to someone else as it was uploaded: it's sure to
+/// still be there. Signal-Desktop's `isValidCdnDataForReuse`.
+pub fn is_reusable(pointer: &proto::AttachmentPointer, now: u64) -> bool {
+    /// In case the clock that uploaded it was ahead.
+    const FUTURE: u64 = 12 * 60 * 60 * 1000;
+    let uploaded = pointer.upload_timestamp.unwrap_or_default();
+    pointer.attachment_identifier.is_some()
+        && pointer.key.as_ref().is_some_and(|key| key.len() == 2 * MAC_LEN)
+        && pointer.digest.as_ref().is_some_and(|digest| digest.len() == MAC_LEN)
+        && uploaded > now.saturating_sub(REUSE_MAX_AGE)
+        && uploaded < now + FUTURE
 }
 
 /// Uploads encrypted attachment data to the CDN the server picks.

@@ -21,7 +21,8 @@ pub struct Sent {
 }
 
 impl Store {
-    /// Keeps what was sent at `timestamp` to `recipients` in a chat.
+    /// Keeps what was sent at `timestamp` to `recipients` in a chat, if
+    /// there are any. Returns its id.
     pub fn log_sent(
         &self,
         timestamp: u64,
@@ -30,9 +31,9 @@ impl Store {
         urgent: bool,
         recipients: &[String],
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         if recipients.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut connection = self.connection();
         let transaction = connection.savepoint()?;
@@ -49,7 +50,7 @@ impl Store {
             )?;
         }
         transaction.commit()?;
-        Ok(())
+        Ok(Some(id))
     }
 
     /// What we sent `recipient` at `timestamp`, if we kept it.
@@ -78,6 +79,12 @@ impl Store {
     pub fn forget_sent(&self, timestamp: u64) -> Result<()> {
         self.connection()
             .execute("DELETE FROM send_log WHERE timestamp = ?1", [timestamp as i64])?;
+        Ok(())
+    }
+
+    /// Forgets a message we kept, as it reached nobody.
+    pub(crate) fn forget_logged(&self, id: i64) -> Result<()> {
+        self.connection().execute("DELETE FROM send_log WHERE id = ?1", [id])?;
         Ok(())
     }
 

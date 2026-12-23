@@ -1271,6 +1271,7 @@ mod tests {
             contact: None,
             view_once: false,
             deleted_by: None,
+            send_again: false,
             notice_target: None,
         }
     }

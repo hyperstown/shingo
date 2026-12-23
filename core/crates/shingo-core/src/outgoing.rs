@@ -23,9 +23,10 @@ use libsignal_net_chat::api::messages::{
     UserBasedSendAuthorization,
 };
 use libsignal_protocol::{
-    CiphertextMessage, CiphertextMessageType, ContentHint, IdentityKey, KyberPreKeyId,
-    PreKeyBundle, PreKeyId, ProtocolAddress, PublicKey, SenderCertificate, SessionRecord,
-    SessionStore as _, SignedPreKeyId, Timestamp, UnidentifiedSenderMessageContent,
+    CiphertextMessage, CiphertextMessageType, ContentHint, IdentityChange, IdentityKey,
+    IdentityKeyStore as _, KyberPreKeyId, PreKeyBundle, PreKeyId, ProtocolAddress, PublicKey,
+    SenderCertificate, SessionRecord, SessionStore as _, SessionUsabilityRequirements,
+    SignalProtocolError, SignedPreKeyId, Timestamp, UnidentifiedSenderMessageContent,
     create_sender_key_distribution_message, group_encrypt, kem, message_encrypt,
     process_prekey_bundle, sealed_sender_encrypt_from_usmc, sealed_sender_multi_recipient_encrypt,
 };
@@ -53,6 +54,9 @@ const SENDER_KEY_ATTEMPTS: usize = 10;
 /// Group members sent to at the same time.
 const GROUP_SEND_CONCURRENCY: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Seconds to wait when the server says to but not how long,
+/// Signal-Desktop's `DEFAULT_RETRY_AFTER`.
+const DEFAULT_RETRY_AFTER: u64 = 60;
 const PADDING_BLOCK: usize = 160;
 
 #[derive(Debug, thiserror::Error)]
@@ -67,23 +71,122 @@ pub enum SendError {
     BadRecipient,
     #[error("you are not a member of this group")]
     NotGroupMember,
+    /// Their key changed, and the user hasn't agreed to it yet.
+    #[error("their safety number changed")]
+    Untrusted,
+    /// The server wants us to wait this many seconds.
+    #[error("too much at once, the server says to wait {0} s")]
+    RateLimited(u64),
+    /// The server wants a captcha solved first.
+    #[error("the server asks for a captcha")]
+    Challenge,
+    #[error("connection: {0}")]
+    Connection(String),
     #[error("group: {0}")]
     Group(String),
     #[error("attachment: {0}")]
     Attachment(String),
     #[error("server: {0}")]
     Server(String),
+    #[error("it couldn't be sent for a day")]
+    Expired,
+    /// The server understood the request and won't have it.
+    #[error("refused: {0}")]
+    Refused(String),
     #[error(transparent)]
-    Protocol(#[from] libsignal_protocol::SignalProtocolError),
+    Protocol(libsignal_protocol::SignalProtocolError),
     #[error(transparent)]
     Curve(#[from] libsignal_core::curve::CurveError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
 
-type Result<T> = std::result::Result<T, SendError>;
+impl SendError {
+    /// Whether the same may go through later, as Signal-Desktop's
+    /// handleMultipleSendErrors tells what to try again; to a changed key,
+    /// once the user agrees to it.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::Offline
+            | Self::Untrusted
+            | Self::TooManyRetries
+            | Self::RateLimited(_)
+            | Self::Challenge
+            | Self::Connection(_)
+            | Self::Group(_)
+            | Self::Attachment(_)
+            | Self::Server(_)
+            | Self::Store(_) => true,
+            Self::Unregistered
+            | Self::BadRecipient
+            | Self::NotGroupMember
+            | Self::Expired
+            | Self::Refused(_)
+            | Self::Protocol(_)
+            | Self::Curve(_) => false,
+        }
+    }
 
-/// Content is padded to a multiple of 160 bytes, ending in 0x80 0x00...
+    /// The same for someone else, when it's about the server and not them.
+    fn for_everyone(&self) -> Option<Self> {
+        match self {
+            Self::RateLimited(seconds) => Some(Self::RateLimited(*seconds)),
+            Self::Challenge => Some(Self::Challenge),
+            Self::Connection(error) => Some(Self::Connection(error.clone())),
+            Self::Server(error) => Some(Self::Server(error.clone())),
+            _ => None,
+        }
+    }
+
+    /// What a status the server answered a request with means, with how
+    /// long it says to wait. Only two tell to stop trying.
+    fn from_status(status: u16, retry_after: Option<u64>, what: &str) -> Self {
+        match status {
+            413 | 429 => Self::RateLimited(retry_after.unwrap_or(DEFAULT_RETRY_AFTER)),
+            428 => Self::Challenge,
+            400 | 508 => Self::Refused(format!("{what}: {status}")),
+            _ => Self::Server(format!("{what}: {status}")),
+        }
+    }
+}
+
+impl From<libsignal_protocol::SignalProtocolError> for SendError {
+    fn from(error: libsignal_protocol::SignalProtocolError) -> Self {
+        match error {
+            libsignal_protocol::SignalProtocolError::UntrustedIdentity(_) => Self::Untrusted,
+            other => Self::Protocol(other),
+        }
+    }
+}
+
+impl<E: std::fmt::Debug, D: std::fmt::Display> From<RequestError<E, D>> for SendError {
+    fn from(error: RequestError<E, D>) -> Self {
+        match error {
+            RequestError::Timeout => Self::Connection("timed out".into()),
+            RequestError::Disconnected(error) => Self::Connection(error.to_string()),
+            RequestError::RetryLater(later) => {
+                Self::RateLimited(later.retry_after_seconds.into())
+            }
+            RequestError::Challenge(_) => Self::Challenge,
+            RequestError::ServerSideError => Self::Server("it has trouble".into()),
+            // Statuses libsignal has no name for, or a 429 that doesn't say
+            // how long to wait.
+            RequestError::Unexpected { log_safe } => {
+                let status = log_safe
+                    .strip_prefix("unexpected response status ")
+                    .and_then(|status| status.get(..3))
+                    .and_then(|status| status.parse().ok());
+                match status {
+                    Some(status) => Self::from_status(status, None, "sending"),
+                    None => Self::Server(log_safe),
+                }
+            }
+            RequestError::Other(error) => Self::Refused(format!("{error:?}")),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, SendError>;
 
 /// What a sealed message tells its recipients besides the content.
 struct SealedHeader {
@@ -143,6 +246,7 @@ async fn seal_for_sender_key(
     .await?)
 }
 
+/// Content is padded to a multiple of 160 bytes, ending in 0x80 0x00...
 pub(crate) fn pad(content: &proto::Content) -> Vec<u8> {
     let mut bytes = content.encode_to_vec();
     bytes.push(0x80);
@@ -238,10 +342,12 @@ pub struct Outgoing {
 
 pub enum Outbound {
     Data(proto::DataMessage),
-    /// A new version of our message sent at `target`.
+    /// A new version of our message sent at `target`, whose countdown
+    /// started then.
     Edit {
         target: u64,
         data: proto::DataMessage,
+        started: Option<u64>,
     },
 }
 
@@ -347,52 +453,26 @@ impl Outgoing {
         ProtocolAddress::new(self.aci.service_id_string(), self.device_id)
     }
 
-    /// Stores the message as sending; `send` then delivers it.
-    /// Its countdown starts right away when it disappears.
-    pub fn prepare(
-        &self,
-        conversation_id: &str,
-        body: &str,
-        body_ranges: &[BodyRange],
-        attachments: &[NewAttachment],
-        quote: Option<&NewQuote>,
-        timer: Timer,
-        link_preview: Option<&NewLinkPreview>,
-    ) -> Result<Message> {
-        let sent_at = now_millis();
-        self.store
-            .insert_message(&NewMessage {
-                conversation_id,
-                author: &self.aci.service_id_string(),
-                author_device: self.device_id.into(),
-                sent_at,
-                received_at: sent_at,
-                outgoing: true,
-                body,
-                status: MessageStatus::Sending,
-                attachments,
-                quote,
-                expire_timer: timer.seconds,
-                expires_at: timer.expires_at(sent_at),
-                body_ranges,
-                link_preview,
-            })?
-            .ok_or(SendError::Server("duplicate message timestamp".into()))
-    }
-
     /// Sends a data message, or an edit of one, to everyone in the
     /// destination and a transcript of it to our other devices.
-    /// `timestamp` is the new message's own timestamp.
+    /// `timestamp` is the new message's own timestamp. It's sent once it
+    /// reached someone, and the rest get it later (`send_undelivered`),
+    /// like Signal-Desktop's send jobs go on until everyone has it.
+    /// Returns when it was sent, which its countdown starts from.
     pub async fn send(
         &self,
         chat: &AuthenticatedChatConnection,
         destination: &Destination,
         timestamp: u64,
         outbound: Outbound,
-    ) -> Result<()> {
-        let (mut data, edit_target) = match outbound {
-            Outbound::Data(data) => (data, None),
-            Outbound::Edit { target, data } => (data, Some(target)),
+    ) -> Result<u64> {
+        let (mut data, edit_target, started) = match outbound {
+            Outbound::Data(data) => (data, None, None),
+            Outbound::Edit {
+                target,
+                data,
+                started,
+            } => (data, Some(target), started),
         };
         data.timestamp = Some(timestamp);
         data.profile_key = Some(self.profile_key.clone());
@@ -436,27 +516,27 @@ impl Outgoing {
             Destination::Group { master_key, .. } => GroupTarget::of(master_key),
             Destination::Direct(_) => None,
         };
-        // Kept to go again to whoever can't decrypt it, like
-        // Signal-Desktop's insertSentProto.
+        // Kept to go again to whoever can't decrypt it, or didn't get it,
+        // like Signal-Desktop's insertSentProto.
         let conversation_id = match (&group, destination) {
-            (Some(group), _) => Some(group.conversation_id.clone()),
-            (None, Destination::Direct(recipient)) => Some(recipient.service_id_string()),
-            (None, Destination::Group { .. }) => None,
+            (Some(group), _) => group.conversation_id.clone(),
+            (None, Destination::Direct(recipient)) => recipient.service_id_string(),
+            (None, Destination::Group { .. }) => return Err(SendError::BadRecipient),
         };
-        if let Some(conversation_id) = conversation_id {
+        let log = |content: &proto::Content, recipients: &[ServiceId]| {
             let names: Vec<String> = recipients.iter().map(ServiceId::service_id_string).collect();
-            if let Err(error) = self.store.log_sent(
+            self.store.log_sent(
                 timestamp,
                 &conversation_id,
                 &content.encode_to_vec(),
                 true,
                 &names,
                 now_millis(),
-            ) {
-                log::error!("database error: {error}");
-            }
-        }
-        let results: Vec<(ServiceId, Result<()>)> = match &group {
+            )
+        };
+        let logged = log(&content, &recipients)?;
+        let alone = recipients.is_empty();
+        let results: Vec<(ServiceId, Result<bool>)> = match &group {
             Some(group) => {
                 let delivery = Delivery {
                     hint: ContentHint::Resendable,
@@ -470,7 +550,7 @@ impl Outgoing {
                 let mut results = Vec::new();
                 for recipient in recipients {
                     let result = self
-                        .send_to(chat, recipient, timestamp, Payload::Data(&padded), true)
+                        .deliver(chat, recipient, timestamp, Payload::Data(&padded), true)
                         .await;
                     results.push((recipient, result));
                 }
@@ -478,35 +558,53 @@ impl Outgoing {
             }
         };
         let mut delivered = Vec::new();
-        let mut first_error = None;
+        let mut missed = Vec::new();
         for (recipient, result) in results {
             match result {
-                Ok(()) => delivered.push(recipient),
+                Ok(sealed) => delivered.push((recipient, sealed)),
                 Err(error) => {
                     log::warn!("failed to send to a recipient: {error}");
-                    first_error.get_or_insert(error);
+                    missed.push((recipient, error));
                 }
             }
         }
-        // A group message counts as sent when it reached someone; members
-        // who deleted their account will never get it.
-        if let Some(error) = first_error
-            && (delivered.is_empty() || matches!(destination, Destination::Direct(_)))
-        {
-            return Err(error);
+        // It isn't sent until it reached someone. A group's members who
+        // deleted their account never get it, and don't count.
+        let direct = matches!(destination, Destination::Direct(_));
+        missed.retain(|(_, error)| direct || !matches!(error, SendError::Unregistered));
+        if delivered.is_empty() && !missed.is_empty() {
+            // The next try keeps it again.
+            if let Some(logged) = logged {
+                self.store.forget_logged(logged)?;
+            }
+            let first = missed.iter().position(|(_, error)| error.may_pass());
+            return Err(missed.swap_remove(first.unwrap_or_default()).1);
+        }
+        for (recipient, error) in missed {
+            if let Some(logged) = logged.filter(|_| error.may_pass()) {
+                self.store.add_undelivered(
+                    logged,
+                    &recipient.service_id_string(),
+                    matches!(error, SendError::Untrusted),
+                    now_millis(),
+                )?;
+            }
         }
 
+        let at = started.unwrap_or_else(now_millis);
         let mut sent = proto::sync_message::Sent {
             destination_service_id: match destination {
                 Destination::Direct(recipient) => Some(recipient.service_id_string()),
                 Destination::Group { .. } => None,
             },
             timestamp: Some(timestamp),
+            // Disappearing messages go there when they go here.
+            expiration_start_timestamp: Some(at),
             unidentified_status: delivered
                 .iter()
-                .map(|recipient| proto::sync_message::sent::UnidentifiedDeliveryStatus {
+                .map(|(recipient, sealed)| proto::sync_message::sent::UnidentifiedDeliveryStatus {
                     destination_service_id: Some(recipient.service_id_string()),
-                    unidentified: Some(false),
+                    unidentified: Some(*sealed),
                     ..Default::default()
                 })
                 .collect(),
@@ -523,20 +621,26 @@ impl Outgoing {
             })),
             ..Default::default()
         };
+        let us = ServiceId::from(self.aci);
+        let logged = log(&transcript, &[us])?;
         if let Err(error) = self
-            .send_to(
-                chat,
-                self.aci.into(),
-                timestamp,
-                Payload::SyncToOurDevices(&pad(&transcript)),
-                true,
-            )
+            .send_to(chat, us, timestamp, Payload::SyncToOurDevices(&pad(&transcript)), true)
             .await
         {
-            // The recipient has the message; only our other devices miss it.
-            log::warn!("failed to sync sent message to our devices: {error}");
+            // Note to Self has nobody else to reach.
+            if alone {
+                if let Some(logged) = logged {
+                    self.store.forget_logged(logged)?;
+                }
+                return Err(error);
+            }
+            log::warn!("failed to sync a sent message to our devices: {error}");
+            if let Some(logged) = logged.filter(|_| error.may_pass()) {
+                let us = us.service_id_string();
+                self.store.add_undelivered(logged, &us, false, now_millis())?;
+            }
         }
-        Ok(())
+        Ok(at)
     }
 
     /// Tells our other devices we deleted these messages here, as
@@ -736,7 +840,7 @@ impl Outgoing {
         self.send_to_group(chat, &group, recipients, timestamp, &padded, delivery)
             .await
             .into_iter()
-            .map(|(_, result)| result)
+            .map(|(_, result)| result.map(|_| ()))
             .collect()
     }
 
@@ -751,12 +855,20 @@ impl Outgoing {
         timestamp: u64,
         padded: &[u8],
         delivery: Delivery,
-    ) -> Vec<(ServiceId, Result<()>)> {
+    ) -> Vec<(ServiceId, Result<bool>)> {
         let mut results = match self
             .send_with_sender_key(chat, group, &recipients, timestamp, padded, delivery)
             .await
         {
             Ok(results) => results,
+            // Asking more of a server in trouble won't help, like
+            // Signal-Desktop's _shouldFailSend.
+            Err(error) if error.for_everyone().is_some() => {
+                return recipients
+                    .into_iter()
+                    .filter_map(|recipient| Some((recipient, Err(error.for_everyone()?))))
+                    .collect();
+            }
             Err(error) => {
                 log::info!("sending to the group one by one: {error}");
                 Vec::new()
@@ -779,7 +891,7 @@ impl Outgoing {
                 (recipient, token)
             })
             .collect();
-        let others: Vec<(ServiceId, Result<()>)> = futures::stream::iter(rest)
+        let others: Vec<(ServiceId, Result<bool>)> = futures::stream::iter(rest)
             .map(|(recipient, token)| {
                 let payload = Payload::Group {
                     plaintext: padded,
@@ -790,7 +902,7 @@ impl Outgoing {
                 };
                 async move {
                     let result = self
-                        .send_to(chat, recipient, timestamp, payload, delivery.urgent)
+                        .deliver(chat, recipient, timestamp, payload, delivery.urgent)
                         .await;
                     (recipient, result)
                 }
@@ -815,7 +927,7 @@ impl Outgoing {
         timestamp: u64,
         padded: &[u8],
         delivery: Delivery,
-    ) -> Result<Vec<(ServiceId, Result<()>)>> {
+    ) -> Result<Vec<(ServiceId, Result<bool>)>> {
         let id = &group.conversation_id;
         let now = now_millis();
         let endorsements = self
@@ -859,14 +971,12 @@ impl Outgoing {
                 if !members.contains(&name) || !endorsements.has(&name) {
                     continue;
                 }
-                let mut found = self.registrations(&name).await?;
-                if found.is_empty() {
-                    match self.fetch_sessions(chat, recipient, None).await {
-                        Ok(()) => found = self.registrations(&name).await?,
-                        Err(SendError::Unregistered) => continue,
-                        Err(error) => return Err(error),
-                    }
-                }
+                let found = match self.ready_devices(chat, recipient).await {
+                    Ok(found) => found,
+                    // Not with the others: gone, or waiting for the user.
+                    Err(SendError::Unregistered | SendError::Untrusted) => continue,
+                    Err(error) => return Err(error),
+                };
                 if found.is_empty() {
                     continue;
                 }
@@ -913,7 +1023,7 @@ impl Outgoing {
             let connection = self
                 .unauthenticated()
                 .await
-                .map_err(|_| SendError::Server("no unauthenticated connection".into()))?;
+                .map_err(|_| SendError::Connection("no unauthenticated connection".into()))?;
             let sent = connection
                 .as_typed(|chat| {
                     chat.send_multi_recipient_message(
@@ -936,7 +1046,7 @@ impl Outgoing {
                             let result = if response.unregistered_ids.contains(&recipient) {
                                 Err(SendError::Unregistered)
                             } else {
-                                Ok(())
+                                Ok(true)
                             };
                             (recipient, result)
                         })
@@ -959,39 +1069,80 @@ impl Outgoing {
                 Err(RequestError::Other(MultiRecipientSendFailure::Unauthorized)) => {
                     return Err(SendError::Group("group send token turned down".into()));
                 }
-                Err(RequestError::Disconnected(_) | RequestError::Timeout) => {
-                    self.unauthenticated.lock().await.take();
-                    return Err(SendError::Server("disconnected".into()));
+                Err(error) => {
+                    if matches!(error, RequestError::Disconnected(_) | RequestError::Timeout) {
+                        self.unauthenticated.lock().await.take();
+                    }
+                    return Err(error.into());
                 }
-                Err(error) => return Err(SendError::Server(error.to_string())),
             }
         }
         Err(SendError::TooManyRetries)
     }
 
-    /// The devices we have sessions with for `name`, with their
-    /// registration ids.
-    async fn registrations(&self, name: &str) -> Result<Vec<(u32, u32)>> {
-        let devices = self.store.session_devices(IdentityKind::Aci, name)?;
+    /// The devices to encrypt for, with their registration ids, after
+    /// starting sessions with those we have none to use with: new to us,
+    /// closed as their key changed, or a month without an answer. Like
+    /// Signal-Desktop's getStaleDeviceIdsForServiceId with
+    /// getKeysForServiceId. None are left when they have no device.
+    async fn ready_devices(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+    ) -> Result<Vec<(u32, u32)>> {
+        let name = destination.service_id_string();
+        let (open, closed) = self.sessions(&name).await?;
+        if open.is_empty() {
+            self.fetch_sessions(chat, destination, None).await?;
+        } else if closed.is_empty() {
+            return Ok(open);
+        } else {
+            for device in closed {
+                match self.fetch_sessions(chat, destination, Some(device)).await {
+                    Ok(()) | Err(SendError::Unregistered) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let (open, closed) = self.sessions(&name).await?;
+        // The server doesn't have these devices anymore.
+        let gone: Vec<u32> = closed.into_iter().map(u32::from).collect();
+        self.store.delete_sessions(IdentityKind::Aci, &name, &gone)?;
+        Ok(open)
+    }
+
+    /// Someone's devices we can encrypt for now, with their registration
+    /// ids, and those we have only a closed session with.
+    async fn sessions(&self, name: &str) -> Result<(Vec<(u32, u32)>, Vec<DeviceId>)> {
+        let mut devices = self.store.session_devices(IdentityKind::Aci, name)?;
+        if name == self.aci.service_id_string() {
+            devices.retain(|&device| device != u32::from(self.device_id));
+        }
         let protocol = self.protocol.clone();
         let store = self.store.clone();
         let name = name.to_owned();
         tokio::task::spawn_blocking(move || {
             let _lock = store.protocol_lock();
             futures::executor::block_on(async {
-                let mut result = Vec::with_capacity(devices.len());
+                let (mut open, mut closed) = (Vec::with_capacity(devices.len()), Vec::new());
                 for device in devices {
                     let Ok(id) = DeviceId::try_from(device) else {
                         continue;
                     };
-                    let session = protocol
-                        .load_session(&ProtocolAddress::new(name.clone(), id))
-                        .await?;
-                    if let Some(session) = session {
-                        result.push((device, session.remote_registration_id()?));
+                    let address = ProtocolAddress::new(name.clone(), id);
+                    let Some(session) = protocol.load_session(&address).await? else {
+                        continue;
+                    };
+                    if session.has_usable_sender_chain(
+                        SystemTime::now(),
+                        SessionUsabilityRequirements::NotStale,
+                    )? {
+                        open.push((device, session.remote_registration_id()?));
+                    } else {
+                        closed.push(id);
                     }
                 }
-                Ok(result)
+                Ok((open, closed))
             })
         })
         .await
@@ -1126,7 +1277,19 @@ impl Outgoing {
         master_key: Option<&[u8]>,
     ) -> Result<()> {
         let mut content = proto::Content::decode(sent.content.as_slice())
-            .map_err(|_| SendError::Server("a kept message doesn't decode".into()))?;
+            .map_err(|_| SendError::Refused("a kept message doesn't decode".into()))?;
+        // Our own devices get what they're sent as it was.
+        if recipient == ServiceId::from(self.aci) {
+            return self
+                .send_to(
+                    chat,
+                    recipient,
+                    timestamp,
+                    Payload::SyncToOurDevices(&pad(&content)),
+                    sent.urgent,
+                )
+                .await;
+        }
         let group = master_key.and_then(GroupTarget::of);
         if let Some(group) = &group
             && let Some(info) = self.store.sender_key_info(&group.conversation_id)?
@@ -1548,6 +1711,20 @@ impl Outgoing {
         payload: Payload<'_>,
         urgent: bool,
     ) -> Result<()> {
+        self.deliver(chat, destination, timestamp, payload, urgent)
+            .await
+            .map(|_| ())
+    }
+
+    /// Sends to all of someone's devices. Returns whether it went sealed.
+    async fn deliver(
+        &self,
+        chat: &AuthenticatedChatConnection,
+        destination: ServiceId,
+        timestamp: u64,
+        payload: Payload<'_>,
+        urgent: bool,
+    ) -> Result<bool> {
         // Typing doesn't matter if it fails; data messages go again from
         // the send log when asked to.
         let (plaintext, sync, online, group_id, mut token, hint) = match payload {
@@ -1579,22 +1756,11 @@ impl Outgoing {
         };
         let name = destination.service_id_string();
         for _ in 0..MAX_ATTEMPTS {
-            let mut devices = self.store.session_devices(IdentityKind::Aci, &name)?;
-            if sync {
-                devices.retain(|&device| device != u32::from(self.device_id));
-            }
-            if devices.is_empty() {
-                self.fetch_sessions(chat, destination, None).await?;
-                devices = self.store.session_devices(IdentityKind::Aci, &name)?;
-                if sync {
-                    devices.retain(|&device| device != u32::from(self.device_id));
-                    if devices.is_empty() {
-                        return Ok(());
-                    }
-                }
-                if devices.is_empty() {
-                    return Err(SendError::Unregistered);
-                }
+            let devices = self.ready_devices(chat, destination).await?;
+            if devices.is_empty() && sync {
+                return Ok(false);
+            } else if devices.is_empty() {
+                return Err(SendError::Unregistered);
             }
 
             let encrypted = self.encrypt(&name, &devices, plaintext).await?;
@@ -1633,7 +1799,7 @@ impl Outgoing {
                     )
                     .await;
                 match sent {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(true),
                     Err(SealedFailure::Unauthorized) if by_token => {
                         log::info!("group send token turned down, sending it unsealed");
                         token = None;
@@ -1660,9 +1826,9 @@ impl Outgoing {
                     .as_typed(|chat| chat.send_sync_message(timestamp, &messages, urgent))
                     .await
                 {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(false),
                     Err(RequestError::Other(mismatch)) => mismatch,
-                    Err(error) => return Err(SendError::Server(format!("{error:?}"))),
+                    Err(error) => return Err(error.into()),
                 }
             } else {
                 match chat
@@ -1671,14 +1837,14 @@ impl Outgoing {
                     })
                     .await
                 {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(false),
                     Err(RequestError::Other(UnsealedSendFailure::ServiceIdNotFound)) => {
                         return Err(SendError::Unregistered);
                     }
                     Err(RequestError::Other(UnsealedSendFailure::MismatchedDevices(mismatch))) => {
                         mismatch
                     }
-                    Err(error) => return Err(SendError::Server(error.to_string())),
+                    Err(error) => return Err(error.into()),
                 }
             };
             self.handle_mismatch(chat, destination, mismatch).await?;
@@ -1759,7 +1925,7 @@ impl Outgoing {
             Err(RequestError::Disconnected(_) | RequestError::Timeout) => {
                 Err(SealedFailure::Disconnected)
             }
-            Err(error) => Err(SendError::Server(error.to_string()).into()),
+            Err(error) => Err(SendError::from(error).into()),
         }
     }
 
@@ -1826,7 +1992,6 @@ impl Outgoing {
         tokio::task::spawn_blocking(move || {
             let _lock = store.protocol_lock();
             futures::executor::block_on(async {
-                use libsignal_protocol::{IdentityChange, IdentityKeyStore as _};
                 let address =
                     ProtocolAddress::new(aci.service_id_string(), DeviceId::try_from(1u32).expect("valid"));
                 let change = protocol.save_identity(&address, &identity).await?;
@@ -1855,7 +2020,7 @@ impl Outgoing {
             .network
             .unauthenticated()
             .await
-            .map_err(|error| SendError::Server(error.to_string()))?;
+            .map_err(|error| SendError::Connection(error.to_string()))?;
         Ok(connection.insert(Arc::new(made)).clone())
     }
 
@@ -1900,12 +2065,17 @@ impl Outgoing {
         let response = chat
             .send(request, REQUEST_TIMEOUT)
             .await
-            .map_err(|error| SendError::Server(error.to_string()))?;
+            .map_err(|error| SendError::Connection(error.to_string()))?;
         if response.status == http::StatusCode::NOT_FOUND {
             return Err(SendError::Unregistered);
         }
         if !response.status.is_success() {
-            return Err(SendError::Server(format!("keys: {}", response.status)));
+            let retry_after = response
+                .headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok());
+            return Err(SendError::from_status(response.status.as_u16(), retry_after, "keys"));
         }
         let keys: ServerKeys = serde_json::from_slice(response.body.as_deref().unwrap_or_default())
             .map_err(|error| SendError::Server(error.to_string()))?;
@@ -1926,7 +2096,7 @@ impl Outgoing {
                         continue;
                     }
                     let address = ProtocolAddress::new(name.clone(), device);
-                    process_prekey_bundle(
+                    let started = process_prekey_bundle(
                         &address,
                         &local,
                         &mut protocol.clone(),
@@ -1935,7 +2105,18 @@ impl Outgoing {
                         SystemTime::now(),
                         &mut rand::rng(),
                     )
-                    .await?;
+                    .await;
+                    // Their key is another one now. Signal-Desktop fetches
+                    // their profile to have it, and asks before sending to
+                    // it; we have it right here.
+                    if matches!(started, Err(SignalProtocolError::UntrustedIdentity(_))) && !is_us {
+                        let identity = *bundle.identity_key()?;
+                        let change = protocol.save_identity(&address, &identity).await?;
+                        if change == IdentityChange::ReplacedExisting {
+                            store.require_approval(&name)?;
+                        }
+                    }
+                    started?;
                 }
                 Ok(())
             })
@@ -1947,7 +2128,7 @@ impl Outgoing {
     async fn encrypt(
         &self,
         name: &str,
-        devices: &[u32],
+        devices: &[(u32, u32)],
         plaintext: &[u8],
     ) -> Result<Vec<(DeviceId, u32, CiphertextMessage)>> {
         let mut protocol = self.protocol.clone();
@@ -1960,14 +2141,9 @@ impl Outgoing {
             let _lock = store.protocol_lock();
             futures::executor::block_on(async {
                 let mut result = Vec::with_capacity(devices.len());
-                for device in devices {
+                for (device, registration_id) in devices {
                     let device = DeviceId::try_from(device).map_err(|_| SendError::BadRecipient)?;
                     let address = ProtocolAddress::new(name.clone(), device);
-                    let registration_id = protocol
-                        .load_session(&address)
-                        .await?
-                        .ok_or(SendError::BadRecipient)?
-                        .remote_registration_id()?;
                     let message = message_encrypt(
                         &plaintext,
                         &address,
@@ -1987,13 +2163,46 @@ impl Outgoing {
         .expect("encryption does not panic")
     }
 
-    pub fn finish(&self, message: &Message, status: MessageStatus) -> Result<Message> {
-        self.store.set_message_status(message.id, status)?;
-        Ok(Message {
-            status,
-            ..message.clone()
-        })
+}
+
+/// Stores a message as sending; the outbox delivers it, which starts its
+/// countdown when it disappears. Messages are told apart by when they were
+/// sent, so one stored right after another gets the next millisecond.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare(
+    store: &Store,
+    account: &Account,
+    conversation_id: &str,
+    body: &str,
+    body_ranges: &[BodyRange],
+    attachments: &[NewAttachment],
+    quote: Option<&NewQuote>,
+    timer: Timer,
+    link_preview: Option<&NewLinkPreview>,
+) -> Result<Message> {
+    let now = now_millis();
+    for sent_at in now..now + 1000 {
+        let stored = store.insert_message(&NewMessage {
+            conversation_id,
+            author: &account.aci,
+            author_device: account.device_id,
+            sent_at,
+            received_at: now,
+            outgoing: true,
+            body,
+            status: MessageStatus::Sending,
+            attachments,
+            quote,
+            expire_timer: timer.seconds,
+            expires_at: None,
+            body_ranges,
+            link_preview,
+        })?;
+        if let Some(message) = stored {
+            return Ok(message);
+        }
     }
+    Err(SendError::Refused("no time left to send it at".into()))
 }
 
 /// A message as sync messages name it: by author and sent time.
@@ -2097,7 +2306,7 @@ mod tests {
         let padded = pad(&content);
         assert_eq!(padded.len() % PADDING_BLOCK, 0);
         let encrypted = runtime
-            .block_on(outgoing.encrypt(&bob_aci.service_id_string(), &[3], &padded))
+            .block_on(outgoing.encrypt(&bob_aci.service_id_string(), &[(3, 77)], &padded))
             .unwrap();
         let (device, registration_id, message) = &encrypted[0];
         assert_eq!((u32::from(*device), *registration_id), (3, 77));
@@ -2142,7 +2351,7 @@ mod tests {
         )
         .unwrap();
         let bob_name = bob_aci.service_id_string();
-        let encrypted = runtime.block_on(outgoing.encrypt(&bob_name, &[3], &padded)).unwrap();
+        let encrypted = runtime.block_on(outgoing.encrypt(&bob_name, &[(3, 77)], &padded)).unwrap();
         let sealed = runtime
             .block_on(outgoing.seal(
                 &bob_name,

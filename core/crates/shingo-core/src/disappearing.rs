@@ -31,6 +31,14 @@ impl Timer {
     }
 }
 
+/// Ours count down once they're sent, not while they wait or when they
+/// failed.
+macro_rules! sent_sql {
+    () => {
+        "status NOT IN (0, 1)"
+    };
+}
+
 /// Starts the countdown of read messages in a conversation that have a
 /// timer but no end yet.
 pub(crate) fn start_expiry(
@@ -39,8 +47,12 @@ pub(crate) fn start_expiry(
     now: u64,
 ) -> rusqlite::Result<usize> {
     connection.execute(
-        "UPDATE messages SET expires_at = ?2 + expire_timer * 1000
-         WHERE conversation_id = ?1 AND read = 1 AND expire_timer > 0 AND expires_at IS NULL",
+        concat!(
+            "UPDATE messages SET expires_at = ?2 + expire_timer * 1000
+             WHERE conversation_id = ?1 AND read = 1 AND expire_timer > 0 AND expires_at IS NULL
+                AND ",
+            sent_sql!()
+        ),
         params![conversation_id, now as i64],
     )
 }
@@ -176,8 +188,11 @@ impl Store {
     /// arrived while the countdown wasn't started on reading yet.
     pub fn start_pending_expiries(&self, now: u64) -> Result<()> {
         self.connection().execute(
-            "UPDATE messages SET expires_at = ?1 + expire_timer * 1000
-             WHERE read = 1 AND expire_timer > 0 AND expires_at IS NULL",
+            concat!(
+                "UPDATE messages SET expires_at = ?1 + expire_timer * 1000
+                 WHERE read = 1 AND expire_timer > 0 AND expires_at IS NULL AND ",
+                sent_sql!()
+            ),
             [now as i64],
         )?;
         Ok(())

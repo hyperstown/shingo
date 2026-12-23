@@ -205,6 +205,8 @@ private:
 		bool viewOnce = false;
 		// A notice that a message was pinned.
 		bool notice = false;
+		// The mark of a message that wasn't sent.
+		bool sendAgain = false;
 
 		friend inline bool operator==(const Hit &, const Hit &) = default;
 	};
@@ -246,6 +248,7 @@ private:
 	void activate(const Data::Attachment &attachment);
 	[[nodiscard]] Data::MediaGallery albumOf(
 		const Data::Attachment &attachment) const;
+	[[nodiscard]] QRect failedMarkRect(const Element &element) const;
 	void activate(const Hit &hit);
 	// Shows more of a long text.
 	void readMore(int index);
@@ -330,6 +333,7 @@ private:
 	void paintProgress(
 		QPainter &p,
 		QRect circle,
+		const Element &element,
 		const Data::Attachment &attachment,
 		QColor fg) const;
 	void paintDate(Painter &p, const Element &element) const;

@@ -95,8 +95,11 @@ pub struct Conversation {
     /// Whether we verified the contact's safety number.
     pub verified: VerifiedState,
     /// The contact, or the group's members, whose safety number changed
-    /// after we verified it: sending waits for the user's OK.
+    /// after we verified it or as we were sending: that waits for the
+    /// user's OK.
     pub untrusted: Vec<String>,
+    /// Something we wrote here waits for that OK.
+    pub held_up: bool,
     /// Archived here or on the phone, until a new message brings it back.
     pub archived: bool,
     /// Its place among the pinned chats, from 1; 0 when not pinned.
@@ -148,6 +151,8 @@ pub struct Message {
     pub sent_at: u64,
     pub body: String,
     pub status: MessageStatus,
+    /// It wasn't sent and can be tried again.
+    pub send_again: bool,
     /// A centered notice, like a group change, instead of a bubble.
     pub service: bool,
     pub edited: bool,
@@ -317,6 +322,27 @@ pub enum AttachmentKind {
     File,
 }
 
+impl NewAttachment {
+    /// A file of ours to send, `size` bytes long.
+    pub fn file(kind: AttachmentKind, content_type: &str, size: usize) -> Self {
+        Self {
+            kind,
+            content_type: content_type.to_owned(),
+            file_name: None,
+            size: size as u64,
+            width: 0,
+            height: 0,
+            blur_hash: None,
+            pointer: None,
+            plaintext_hash: None,
+            file: None,
+            state: AttachmentState::Uploading,
+            waveform: None,
+            duration: None,
+        }
+    }
+}
+
 impl AttachmentKind {
     const ALL: [Self; 7] = [
         Self::Image,
@@ -410,7 +436,7 @@ impl AttachmentState {
         Self::ALL.iter().position(|state| *state == self).unwrap_or_default() as i64
     }
 
-    fn from_column(value: i64) -> Self {
+    pub(crate) fn from_column(value: i64) -> Self {
         usize::try_from(value)
             .ok()
             .and_then(|index| Self::ALL.get(index).copied())
@@ -1274,6 +1300,7 @@ impl Store {
             contact: None,
             view_once: false,
             deleted_by: None,
+            send_again: false,
             notice_target: pin_target(&connection, &data)?,
         }))
     }
@@ -1425,6 +1452,9 @@ impl Store {
         message.link_preview = self.link_preview_of(connection, message.id)?;
         message.poll = self.poll_of(connection, message.id)?;
         message.contact = self.shared_contact_of(connection, message.id)?;
+        message.send_again = message.outgoing
+            && message.status == MessageStatus::Failed
+            && crate::outbox::can_send_again(connection, message.id)?;
         Ok(message)
     }
 
@@ -2279,8 +2309,8 @@ impl Store {
         Ok(id)
     }
 
-    /// Work doesn't survive a restart: downloads start over, uploads and
-    /// sends show as failed.
+    /// Downloads cut off by a restart start over. Messages go on from the
+    /// outbox; one that isn't there, as from before we had it, failed.
     pub fn reset_interrupted_work(&self) -> Result<()> {
         let connection = self.connection();
         connection.execute(
@@ -2291,23 +2321,17 @@ impl Store {
             ],
         )?;
         connection.execute(
-            "UPDATE attachments SET state = ?2 WHERE state = ?1",
+            "UPDATE attachments SET state = ?2
+             WHERE state = ?1 AND message_id NOT IN (SELECT message_id FROM outbox)",
             params![
                 AttachmentState::Uploading.column(),
                 AttachmentState::Failed.column(),
             ],
         )?;
         connection.execute(
-            "UPDATE messages SET status = ?2 WHERE status = ?1",
+            "UPDATE messages SET status = ?2
+             WHERE status = ?1 AND id NOT IN (SELECT message_id FROM outbox)",
             params![MessageStatus::Sending.column(), MessageStatus::Failed.column()],
-        )?;
-        Ok(())
-    }
-
-    pub fn set_message_status(&self, id: i64, status: MessageStatus) -> Result<()> {
-        self.connection().execute(
-            "UPDATE messages SET status = ?2 WHERE id = ?1",
-            params![id, status.column()],
         )?;
         Ok(())
     }
@@ -2390,9 +2414,13 @@ const CONVERSATION_QUERY: &str = concat!(
         c.muted_until,
         COALESCE(g.timer, c.expire_timer),
         (SELECT i.verified FROM identities i WHERE i.address = c.id),
-        (SELECT group_concat(gm.member) FROM group_members gm
-            JOIN identities i ON i.address = gm.member
-            WHERE gm.group_id = c.id AND i.verified = 2),
+        CASE WHEN c.kind = 0
+            THEN (SELECT i.address FROM identities i
+                WHERE i.address = c.id AND (i.verified = 2 OR i.approval = 1))
+            ELSE (SELECT group_concat(gm.member) FROM group_members gm
+                JOIN identities i ON i.address = gm.member
+                WHERE gm.group_id = c.id AND (i.verified = 2 OR i.approval = 1))
+        END,
         c.archived,
         c.kind = 0 AND (c.profile_sharing OR c.contact_name IS NOT NULL)
             AND NOT c.blocked AND NOT c.hidden,
@@ -2415,7 +2443,11 @@ const CONVERSATION_QUERY: &str = concat!(
         END,
         (SELECT COUNT(*) FROM reactions r INDEXED BY unread_reactions
             JOIN messages rm ON rm.id = r.message_id
-            WHERE r.unread = 1 AND rm.conversation_id = c.id)
+            WHERE r.unread = 1 AND rm.conversation_id = c.id),
+        EXISTS (SELECT 1 FROM outbox o JOIN messages om ON om.id = o.message_id
+                WHERE o.held = 1 AND om.conversation_id = c.id)
+            OR EXISTS (SELECT 1 FROM undelivered u JOIN send_log l ON l.id = u.log_id
+                WHERE u.held = 1 AND l.conversation_id = c.id)
     FROM conversations c
     LEFT JOIN messages m ON m.id = (
         SELECT l.id FROM messages l WHERE l.conversation_id = c.id
@@ -2588,6 +2620,7 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             last_activity: row.get::<_, i64>(4)? as u64,
             unread: row.get(6)?,
             unread_reactions: row.get(28)?,
+            held_up: row.get(29)?,
             preview: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
             preview_media: match row.get::<_, Option<String>>(27)? {
                 Some(media) => Some(media),
@@ -2603,15 +2636,10 @@ fn conversation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Conversati
             muted_until: row.get::<_, i64>(17)? as u64,
             expire_timer: row.get(18)?,
             verified,
-            untrusted: if kind == ConversationKind::Group {
-                row.get::<_, Option<String>>(20)?
-                    .map(|members| members.split(',').map(str::to_owned).collect())
-                    .unwrap_or_default()
-            } else if verified == VerifiedState::Unverified {
-                vec![id.clone()]
-            } else {
-                Vec::new()
-            },
+            untrusted: row
+                .get::<_, Option<String>>(20)?
+                .map(|people| people.split(',').map(str::to_owned).collect())
+                .unwrap_or_default(),
             archived: row.get(21)?,
             contact: row.get(22)?,
             pinned: row.get(23)?,
@@ -2682,6 +2710,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
             viewed: row.get(20)?,
             view_once: row.get(21)?,
             deleted_by: row.get(22)?,
+            send_again: false,
             notice_target: None,
             poll: None,
             contact: None,

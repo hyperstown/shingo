@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use libsignal_core::DeviceId;
 use libsignal_protocol::{
     Direction, GenericSignedPreKey as _, IdentityChange, IdentityKey, IdentityKeyPair,
     IdentityKeyStore, KyberPreKeyId, KyberPreKeyRecord, KyberPreKeyStore, PreKeyId, PreKeyRecord,
@@ -18,7 +19,6 @@ use libsignal_protocol::{
 };
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::safety::VerifiedState;
 use crate::store::{IdentityKind, Store};
 
 type Result<T> = std::result::Result<T, SignalProtocolError>;
@@ -75,6 +75,29 @@ impl ProtocolStore {
             .map_err(store_error)
     }
 
+    /// Closes the sessions with someone's other devices, as those have
+    /// another key now too: Signal-Desktop's `archiveSiblingSessions`.
+    async fn archive_sibling_sessions(&mut self, address: &ProtocolAddress) -> Result<()> {
+        let devices = self
+            .store
+            .session_devices(self.kind, address.name())
+            .map_err(store_error)?;
+        for device in devices {
+            let Ok(device) = DeviceId::try_from(device) else {
+                continue;
+            };
+            if device == address.device_id() {
+                continue;
+            }
+            let sibling = ProtocolAddress::new(address.name().to_owned(), device);
+            if let Some(mut session) = self.load_session(&sibling).await? {
+                session.archive_current_state()?;
+                self.store_session(&sibling, &session).await?;
+            }
+        }
+        Ok(())
+    }
+
     fn execute(&self, sql: &str, params: impl rusqlite::Params) -> Result<()> {
         self.store
             .connection()
@@ -128,6 +151,7 @@ impl IdentityKeyStore for ProtocolStore {
         )?;
         if existing.is_some() {
             log::warn!("identity key changed for {}", address.name());
+            self.archive_sibling_sessions(address).await?;
             if let Some(changes) = &self.identity_changes {
                 changes(address.name());
             }
@@ -141,9 +165,9 @@ impl IdentityKeyStore for ProtocolStore {
         identity: &IdentityKey,
         direction: Direction,
     ) -> Result<bool> {
-        // Trust on first use, and accept changes like the official apps do
-        // for contacts nobody verified; a verified contact's changed key
-        // blocks sending until the user looks at it.
+        // Trust on first use, and send to no other key than the one we have
+        // for them, nor to one that waits for the user's OK, like
+        // Signal-Desktop's isTrustedForSending.
         if direction == Direction::Receiving {
             return Ok(true);
         }
@@ -153,9 +177,10 @@ impl IdentityKeyStore for ProtocolStore {
             .map_err(store_error)?;
         Ok(match stored {
             None => true,
-            Some((_, VerifiedState::Unverified)) => false,
-            Some((key, VerifiedState::Verified)) => key == *identity,
-            Some((_, VerifiedState::Default)) => true,
+            Some((key, _)) => {
+                key == *identity
+                    && !self.store.needs_approval(address.name()).map_err(store_error)?
+            }
         })
     }
 
@@ -367,8 +392,10 @@ impl SenderKeyStore for ProtocolStore {
 
 #[cfg(test)]
 mod tests {
+    use libsignal_protocol::KeyPair;
+
     use super::*;
-    use libsignal_protocol::{DeviceId, KeyPair};
+    use crate::safety::VerifiedState;
 
     fn store() -> ProtocolStore {
         let identity = IdentityKeyPair::generate(&mut rand::rng());

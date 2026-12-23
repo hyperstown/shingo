@@ -130,6 +130,7 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         backoff = MIN_BACKOFF;
         shared.set_connection_state(ConnectionState::Updating);
         *shared.chat.write().await = Some(connection.clone());
+        shared.wanted.outbox.notify_one();
         receive(&shared, &receiver, incoming).await;
         *shared.chat.write().await = None;
         connection.disconnect().await;

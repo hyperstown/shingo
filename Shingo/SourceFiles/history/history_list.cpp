@@ -1441,8 +1441,7 @@ void ListWidget::requestImage(const Data::Attachment &attachment) {
 	const auto path = attachment.video()
 		? attachment.thumbnail
 		: attachment.path;
-	if (attachment.state != Data::AttachmentState::Ready
-		|| path.isEmpty()
+	if (path.isEmpty()
 		|| _images.contains(id)
 		|| _decoding.contains(id)) {
 		return;
@@ -1567,6 +1566,9 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 		return { .element = index, .notice = true };
 	}
 	const auto local = point - i->bubble.topLeft();
+	if (i->data.sendAgain && failedMarkRect(*i).contains(point)) {
+		return { .element = index, .sendAgain = true };
+	}
 	if (i->quoteRect.contains(local)) {
 		return { index, -1, true };
 	}
@@ -1614,6 +1616,22 @@ auto ListWidget::hitTest(QPoint point) const -> Hit {
 		}
 	}
 	return { index, -1 };
+}
+
+// The corner with the time and the mark, wherever it's painted.
+QRect ListWidget::failedMarkRect(const Element &element) const {
+	const auto &padding = st::msgPadding;
+	const auto width = padding.right()
+		+ st::msgSendingSize
+		+ st::msgDateFont->width(element.time)
+		+ padding.right();
+	const auto height = st::msgDateFont->height + 2 * padding.bottom();
+	const auto &bubble = element.bubble;
+	return QRect(
+		bubble.x() + bubble.width() - width,
+		bubble.y() + bubble.height() - height,
+		width,
+		height);
 }
 
 void ListWidget::activate(const Hit &hit) {
@@ -1736,7 +1754,8 @@ void ListWidget::mouseMoveEvent(QMouseEvent *e) {
 				|| over.contact
 				|| over.contactMessage
 				|| over.viewOnce
-				|| over.notice)
+				|| over.notice
+				|| over.sendAgain)
 			? style::cur_pointer
 			: style::cur_default);
 	}
@@ -1770,6 +1789,8 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		clickViewOnce(_elements[pressed.element].data);
 	} else if (pressed.notice) {
 		jumpTo(_elements[pressed.element].data.noticeTarget);
+	} else if (pressed.sendAgain) {
+		_session->service()->sendAgain(_elements[pressed.element].data.id);
 	} else if (pressed.link) {
 		activate(pressed);
 	} else if (pressed.reaction >= 0) {
@@ -1782,7 +1803,10 @@ void ListWidget::mouseReleaseEvent(QMouseEvent *e) {
 		}
 	} else if (const auto found = media(pressed)) {
 		const auto &element = _elements[pressed.element];
-		if (found->data.audio()
+		if (element.data.sendAgain
+			&& found->data.state == Data::AttachmentState::Failed) {
+			_session->service()->sendAgain(element.data.id);
+		} else if (found->data.audio()
 			&& found->data.state == Data::AttachmentState::Ready
 			&& !found->data.path.isEmpty()) {
 			clickAudio(element, *found, e->pos());
@@ -1810,6 +1834,11 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 	const auto failed = message.outgoing
 		&& (message.status == Status::Failed
 			|| message.status == Status::Sending);
+	if (message.sendAgain) {
+		_menu->addAction(u"Send again"_q, [=] {
+			_session->service()->sendAgain(message.id);
+		}, &st::historyMenuIconSendAgain);
+	}
 	if (!message.deleted && !failed) {
 		const auto chosen = ranges::find(
 			message.reactions,
@@ -2834,7 +2863,7 @@ void ListWidget::paintViewOnce(Painter &p, const Element &element) const {
 		: st::historyFileInIconFg->c;
 	using State = Data::AttachmentState;
 	if (available && attachment->state != State::Ready) {
-		paintProgress(p, circle, *attachment, iconFg);
+		paintProgress(p, circle, element, *attachment, iconFg);
 	} else {
 		st::historyViewOnceIcon.paintInCenter(p, circle, iconFg);
 	}
@@ -3061,7 +3090,12 @@ void ListWidget::paintVisual(
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::msgDateImgBg);
 		p.drawEllipse(circle);
-		paintProgress(p, circle, media.data, st::historyFileThumbIconFg->c);
+		paintProgress(
+			p,
+			circle,
+			element,
+			media.data,
+			st::historyFileThumbIconFg->c);
 	}
 	if (media.data.video()) {
 		paintVideoInfo(p, element, media);
@@ -3171,7 +3205,7 @@ void ListWidget::paintFile(
 			: st::historyFileDocument;
 		icon.paintInCenter(p, circle, iconFg);
 	} else {
-		paintProgress(p, circle, media.data, iconFg);
+		paintProgress(p, circle, element, media.data, iconFg);
 	}
 
 	const auto left = circle.x() + layout.thumbSize + layout.thumbSkip;
@@ -3483,10 +3517,14 @@ void ListWidget::playNextVoice(int64 messageId) {
 void ListWidget::paintProgress(
 		QPainter &p,
 		QRect circle,
+		const Element &element,
 		const Data::Attachment &attachment,
 		QColor fg) const {
 	if (!attachment.loading()) {
-		st::historyFileDownload.paintInCenter(p, circle, fg);
+		const auto &icon = element.data.sendAgain
+			? st::historyMenuIconSendAgain
+			: st::historyFileDownload;
+		icon.paintInCenter(p, circle, fg);
 		return;
 	}
 	st::historyFileCancel.paintInCenter(p, circle, fg);

@@ -18,6 +18,8 @@ mod disappearing;
 mod encoding;
 mod export;
 mod fake_backlog;
+#[cfg(test)]
+mod fake_server;
 mod group_send;
 mod groups;
 mod https;
@@ -28,6 +30,7 @@ pub mod local_files;
 mod long_text;
 mod messages;
 mod net;
+mod outbox;
 mod outgoing;
 mod profiles;
 mod pins;
@@ -70,6 +73,7 @@ use crate::connection::ConnectionState;
 use crate::link_previews::{NewLinkPreview, SignalLink};
 use crate::messages::{AttachmentKind, AttachmentState, Conversation, Message, NewAttachment};
 use crate::net::Network;
+use crate::outbox::Extras;
 use crate::outgoing::{Destination, Outbound, Outgoing, SendError, Thread};
 use crate::proto::receipt_message::Type as ReceiptType;
 use crate::protocol_store::ProtocolStore;
@@ -489,6 +493,14 @@ pub enum Command {
     ApproveSafetyNumbers {
         conversation_id: String,
     },
+    /// They won't send to those: what waits in the chat isn't sent.
+    DeclineSafetyNumbers {
+        conversation_id: String,
+    },
+    /// Sends a message that couldn't be sent again.
+    SendAgain {
+        message_id: i64,
+    },
     /// Deletes every message of a chat, here and on our other devices.
     /// The chat stays in the list with `keep_in_list` (Telegram's "Clear
     /// history"), otherwise it leaves it (Signal's "Delete chat").
@@ -541,9 +553,6 @@ struct QuoteRef {
     thumbnail: Option<String>,
 }
 
-const QUOTE_THUMBNAIL_TYPE: &str = "image/png";
-const QUOTE_THUMBNAIL_SIZE: u32 = 150;
-
 impl QuoteRef {
     fn new(id: Option<i64>, thumbnail: Option<String>) -> Option<Self> {
         match id {
@@ -566,13 +575,6 @@ impl QuoteRef {
         let _ = std::fs::remove_file(path);
         data
     }
-}
-
-/// An attachment of a message we're about to send: what we keep of it,
-/// and the data to upload unless it's on the CDN already.
-struct Upload {
-    attachment: NewAttachment,
-    data: Option<Vec<u8>>,
 }
 
 /// A file the user picked, described by the UI, which can look inside
@@ -604,12 +606,6 @@ pub struct OutgoingPreview {
     /// In an edit: the message's own preview, sent again as it is.
     #[serde(default)]
     pub existing: bool,
-}
-
-/// A link preview on its way, with its picture.
-struct PreviewUpload {
-    preview: NewLinkPreview,
-    image: Option<Upload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -898,6 +894,8 @@ pub(crate) struct Wanted {
     pub own_profile: std::sync::atomic::AtomicBool,
     /// Our device's name, which the phone can change.
     pub device_name: tokio::sync::Notify,
+    /// There's something to send, or we're connected to.
+    pub outbox: tokio::sync::Notify,
     /// Messages of ours someone's device couldn't decrypt, as (who, when
     /// sent), to send again.
     pub resends: Mutex<Vec<(String, u64)>>,
@@ -914,8 +912,10 @@ struct Shared {
     connection_state: Mutex<ConnectionState>,
     session: Mutex<Option<JoinHandle<()>>>,
     outgoing: Mutex<Option<Arc<Outgoing>>>,
-    /// Sends go out one at a time, in the order the user wrote them.
+    /// Sends go out one at a time.
     send_queue: tokio::sync::Mutex<()>,
+    /// What the user writes is stored in the order they sent it.
+    writing: Mutex<()>,
     /// When each group was last fetched for its send endorsements, so a
     /// server that sends none isn't asked on every message.
     endorsements_fetched: Mutex<HashMap<String, u64>>,
@@ -988,6 +988,35 @@ struct SelfProfile {
 }
 
 impl Shared {
+    fn new(runtime: tokio::runtime::Handle, store: Arc<Store>, waker: Arc<dyn Waker>) -> Arc<Self> {
+        let network = {
+            let _entered = runtime.enter();
+            Arc::new(Network::new())
+        };
+        Arc::new(Self {
+            runtime,
+            queue: EventQueue {
+                events: Mutex::new(VecDeque::new()),
+                waker,
+            },
+            network,
+            store,
+            account: Mutex::new(None),
+            chat: tokio::sync::RwLock::new(None),
+            connection_state: Mutex::new(ConnectionState::Offline),
+            session: Mutex::new(None),
+            outgoing: Mutex::new(None),
+            send_queue: tokio::sync::Mutex::new(()),
+            writing: Mutex::new(()),
+            endorsements_fetched: Mutex::default(),
+            quitting: Default::default(),
+            export: Mutex::new(None),
+            transfer: Mutex::new(None),
+            wanted: Arc::default(),
+            relays: calls::RelayCache::default(),
+        })
+    }
+
     fn self_profile_event(&self, account: &Account) -> Event {
         let profile: SelfProfile = self
             .store
@@ -1868,21 +1897,20 @@ impl Shared {
         true
     }
 
-    /// Copies a file the user picked into our attachments folder.
     /// The preview the UI staged, if its link is still in the text; a
     /// picture that can't be read is left out.
-    fn outgoing_preview(&self, body: &str, preview: OutgoingPreview) -> Option<PreviewUpload> {
+    fn outgoing_preview(&self, body: &str, preview: OutgoingPreview) -> Option<NewLinkPreview> {
         if !body.contains(&preview.url) || !link_previews::should_preview(&preview.url) {
             return None;
         }
         let image = preview.image.and_then(|image| {
-            let upload = self.store_outgoing_file(&image);
+            let stored = self.store_outgoing_file(&image);
             let _ = std::fs::remove_file(&image.path);
-            match upload {
-                Ok(mut upload) => {
-                    upload.attachment.kind = AttachmentKind::Image;
-                    Some(upload)
-                }
+            match stored {
+                Ok(image) => Some(NewAttachment {
+                    kind: AttachmentKind::Image,
+                    ..image
+                }),
                 Err(error) => {
                     log::warn!("can't send a link preview's picture: {error}");
                     None
@@ -1890,14 +1918,11 @@ impl Shared {
             }
         });
         let clean = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
-        Some(PreviewUpload {
-            preview: NewLinkPreview {
-                url: preview.url,
-                title: clean(preview.title),
-                description: clean(preview.description),
-                date: preview.date.filter(|date| *date > 0),
-                image: None,
-            },
+        Some(NewLinkPreview {
+            url: preview.url,
+            title: clean(preview.title),
+            description: clean(preview.description),
+            date: preview.date.filter(|date| *date > 0),
             image,
         })
     }
@@ -1976,7 +2001,7 @@ impl Shared {
         self.queue.push(Event::LinkPreview { url, preview });
     }
 
-    fn store_outgoing_file(&self, file: &OutgoingFile) -> Result<Upload, String> {
+    fn store_outgoing_file(&self, file: &OutgoingFile) -> Result<NewAttachment, String> {
         let data = std::fs::read(&file.path).map_err(|error| format!("{}: {error}", file.path))?;
         if data.len() > attachments::MAX_SIZE {
             return Err(format!("{} is larger than 100 MB", file.path));
@@ -1997,38 +2022,22 @@ impl Shared {
             AttachmentKind::Image | AttachmentKind::Gif | AttachmentKind::Video => None,
             _ => file.file_name.clone().filter(|name| !name.is_empty()),
         };
-        let attachment = NewAttachment {
-            kind,
-            content_type: file.content_type.clone(),
+        Ok(NewAttachment {
             file_name,
-            size: data.len() as u64,
             width: file.width,
             height: file.height,
-            blur_hash: None,
-            pointer: None,
-            plaintext_hash: None,
             file: Some(stored),
-            state: AttachmentState::Uploading,
-            waveform: None,
-            duration: None,
-        };
-        Ok(Upload {
-            attachment,
-            data: Some(data),
+            ..NewAttachment::file(kind, &file.content_type, data.len())
         })
     }
 
-    /// An attachment of a message we forward. Our copy of the file is
-    /// copied and uploaded again; one we never downloaded is sent as the
-    /// CDN pointer we got.
-    fn forwarded_attachment(&self, source: NewAttachment) -> Result<Upload, String> {
+    /// An attachment of a message we forward, with a copy of our file. One
+    /// we never downloaded goes by where it was.
+    fn forwarded_attachment(&self, source: NewAttachment) -> Result<NewAttachment, String> {
         let Some(file) = &source.file else {
-            return Ok(Upload {
-                attachment: NewAttachment {
-                    state: AttachmentState::Pending,
-                    ..source
-                },
-                data: None,
+            return Ok(NewAttachment {
+                state: AttachmentState::Pending,
+                ..source
             });
         };
         let data = self.store.read_file(file).map_err(|error| error.to_string())?;
@@ -2041,52 +2050,22 @@ impl Shared {
             .store
             .write_file(store::ATTACHMENTS_DIR, &name, &data)
             .map_err(|error| error.to_string())?;
-        Ok(Upload {
-            attachment: NewAttachment {
-                pointer: None,
-                plaintext_hash: None,
-                file: Some(stored),
-                state: AttachmentState::Uploading,
-                ..source
-            },
-            data: Some(data),
+        Ok(NewAttachment {
+            pointer: None,
+            plaintext_hash: None,
+            file: Some(stored),
+            state: AttachmentState::Uploading,
+            ..source
         })
     }
 
-    async fn upload_attachments(
-        &self,
-        chat: &AuthenticatedChatConnection,
-        stored: &[messages::Attachment],
-        uploads: Vec<Upload>,
-    ) -> Result<Vec<proto::AttachmentPointer>, SendError> {
-        let mut pointers = Vec::with_capacity(uploads.len());
-        for (upload, stored) in uploads.into_iter().zip(stored) {
-            let forwarded = upload.data.is_none();
-            let pointer = self.upload(chat, upload).await?;
-            if !forwarded {
-                self.store
-                    .set_attachment_uploaded(stored.id, &pointer.encode_to_vec())?;
-            }
-            pointers.push(pointer);
-        }
-        Ok(pointers)
-    }
-
-    /// Puts a file on the CDN; one we forward without having it goes as
-    /// the pointer it came with.
+    /// Puts a file on the CDN.
     async fn upload(
         &self,
         chat: &AuthenticatedChatConnection,
-        upload: Upload,
+        attachment: &NewAttachment,
+        data: Vec<u8>,
     ) -> Result<proto::AttachmentPointer, SendError> {
-        let attachment = &upload.attachment;
-        let Some(data) = upload.data else {
-            return attachment
-                .pointer
-                .as_deref()
-                .and_then(|pointer| proto::AttachmentPointer::decode(pointer).ok())
-                .ok_or(SendError::Attachment("no file to forward".into()));
-        };
         let size = data.len() as u32;
         let encrypted = attachments::encrypt(&data);
         drop(data);
@@ -2123,9 +2102,9 @@ impl Shared {
         Ok(pointer)
     }
 
-    async fn send_files(
-        self: Arc<Self>,
-        conversation_id: String,
+    fn send_files(
+        &self,
+        conversation_id: &str,
         body: String,
         ranges: Vec<BodyRange>,
         files: Vec<OutgoingFile>,
@@ -2144,102 +2123,83 @@ impl Shared {
         } else {
             (body, ranges)
         };
-        let mut uploads = Vec::with_capacity(files.len());
-        for file in &files {
-            match self.store_outgoing_file(file) {
-                Ok(upload) => uploads.push(upload),
-                Err(error) => {
-                    log::error!("can't send a file: {error}");
-                    self.push_error("Couldn't read the file to send.");
-                    return;
-                }
+        let stored: Result<Vec<_>, _> =
+            files.iter().map(|file| self.store_outgoing_file(file)).collect();
+        match stored {
+            Ok(files) => self.send_message(
+                conversation_id,
+                &body,
+                &files,
+                Extras {
+                    ranges,
+                    quote,
+                    view_once,
+                    ..Default::default()
+                },
+            ),
+            Err(error) => {
+                log::error!("can't send a file: {error}");
+                self.push_error("Couldn't read the file to send.");
             }
         }
-        self.send_message(conversation_id, body, ranges, uploads, quote, None, None, view_once)
-            .await;
     }
 
     /// Encodes and sends a voice message like Signal-Desktop's
     /// completeRecording: MP3 with the waveform, flagged as a voice message.
-    async fn send_voice(
-        self: Arc<Self>,
-        conversation_id: String,
-        path: String,
+    fn send_voice(
+        &self,
+        conversation_id: &str,
+        path: &str,
         sample_rate: u32,
         quote: Option<QuoteRef>,
     ) {
-        let encoded = tokio::task::spawn_blocking(move || {
-            let data = std::fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
-            let _ = std::fs::remove_file(&path);
-            let samples: Vec<i16> = data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|bytes| i16::from_le_bytes(*bytes))
-                .collect();
-            voice::encode(&samples, sample_rate).map_err(|error| error.to_string())
-        })
-        .await;
-        let note = match encoded {
-            Ok(Ok(note)) => note,
-            Ok(Err(error)) => {
-                log::error!("can't encode a voice message: {error}");
-                self.push_error("Couldn't send the voice message.");
-                return;
-            }
+        let stored = std::fs::read(path)
+            .map_err(|error| format!("{path}: {error}"))
+            .and_then(|data| {
+                let _ = std::fs::remove_file(path);
+                let samples: Vec<i16> = data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|bytes| i16::from_le_bytes(*bytes))
+                    .collect();
+                voice::encode(&samples, sample_rate).map_err(|error| error.to_string())
+            })
+            .and_then(|note| {
+                let name = format!("{}.mp3", hex::encode(rand::random::<[u8; 16]>()));
+                let file = self
+                    .store
+                    .write_file(store::ATTACHMENTS_DIR, &name, &note.mp3)
+                    .map_err(|error| error.to_string())?;
+                Ok(NewAttachment {
+                    file: Some(file),
+                    waveform: Some(note.waveform),
+                    duration: Some(note.duration),
+                    ..NewAttachment::file(AttachmentKind::Voice, "audio/mpeg", note.mp3.len())
+                })
+            });
+        match stored {
+            Ok(note) => self.send_message(
+                conversation_id,
+                "",
+                &[note],
+                Extras {
+                    quote,
+                    ..Default::default()
+                },
+            ),
             Err(error) => {
-                log::error!("voice message encoding panicked: {error}");
-                return;
-            }
-        };
-        let name = format!("{}.mp3", hex::encode(rand::random::<[u8; 16]>()));
-        let stored = match self
-            .store
-            .write_file(store::ATTACHMENTS_DIR, &name, &note.mp3)
-        {
-            Ok(stored) => stored,
-            Err(error) => {
-                log::error!("can't store a voice message: {error}");
+                log::error!("can't send a voice message: {error}");
                 self.push_error("Couldn't send the voice message.");
-                return;
             }
-        };
-        let upload = Upload {
-            attachment: NewAttachment {
-                kind: AttachmentKind::Voice,
-                content_type: "audio/mpeg".to_owned(),
-                file_name: None,
-                size: note.mp3.len() as u64,
-                width: 0,
-                height: 0,
-                blur_hash: None,
-                pointer: None,
-                plaintext_hash: None,
-                file: Some(stored),
-                state: AttachmentState::Uploading,
-                waveform: Some(note.waveform),
-                duration: Some(note.duration),
-            },
-            data: Some(note.mp3),
-        };
-        self.send_message(
-            conversation_id,
-            String::new(),
-            Vec::new(),
-            vec![upload],
-            quote,
-            None,
-            None,
-            false,
-        )
-        .await;
+        }
     }
 
     /// Sends messages again to other conversations, like Signal does:
     /// as new messages with the same text and attachments.
-    async fn forward(self: Arc<Self>, message_ids: Vec<i64>, conversation_ids: Vec<String>) {
+    fn forward(&self, message_ids: &[i64], conversation_ids: &[String]) {
         for conversation_id in conversation_ids {
-            for &id in &message_ids {
+            for &id in message_ids {
                 let source = match self.store.forward_source(id) {
                     Ok(Some(source)) => source,
                     Ok(None) => continue,
@@ -2249,7 +2209,7 @@ impl Shared {
                     }
                 };
                 let (body, ranges, attachments) = source;
-                let uploads = attachments
+                let files = attachments
                     .into_iter()
                     .map(|attachment| self.forwarded_attachment(attachment))
                     .collect::<Result<Vec<_>, _>>();
@@ -2263,29 +2223,24 @@ impl Shared {
                 };
                 let preview = preview
                     .map(|mut preview| -> Result<_, String> {
-                        let image = preview
+                        preview.image = preview
                             .image
-                            .take()
                             .map(|image| self.forwarded_attachment(image))
                             .transpose()?;
-                        Ok(PreviewUpload { preview, image })
+                        Ok(preview)
                     })
                     .transpose();
-                match uploads.and_then(|uploads| Ok((uploads, preview?))) {
-                    Ok((uploads, preview)) => {
-                        self.clone()
-                            .send_message(
-                                conversation_id.clone(),
-                                body,
-                                ranges,
-                                uploads,
-                                None,
-                                preview,
-                                None,
-                                false,
-                            )
-                            .await;
-                    }
+                match files.and_then(|files| Ok((files, preview?))) {
+                    Ok((files, preview)) => self.send_message(
+                        conversation_id,
+                        &body,
+                        &files,
+                        Extras {
+                            ranges,
+                            preview,
+                            ..Default::default()
+                        },
+                    ),
                     Err(error) => {
                         log::error!("can't forward a file: {error}");
                         self.push_error("Couldn't forward the message.");
@@ -2306,253 +2261,11 @@ impl Shared {
         if !long_text::too_long(body) {
             return Ok((body.to_owned(), None));
         }
-        let upload = Upload {
-            attachment: long_text::attachment(body.len()),
-            data: Some(body.as_bytes().to_vec()),
-        };
-        let pointer = self.upload(chat, upload).await?;
+        let attachment = long_text::attachment(body.len());
+        let pointer = self
+            .upload(chat, &attachment, body.as_bytes().to_vec())
+            .await?;
         Ok((long_text::trim(body), Some(pointer)))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn send_message(
-        self: Arc<Self>,
-        conversation_id: String,
-        body: String,
-        ranges: Vec<BodyRange>,
-        uploads: Vec<Upload>,
-        quote: Option<QuoteRef>,
-        preview: Option<PreviewUpload>,
-        poll: Option<polls::NewPoll>,
-        view_once: bool,
-    ) {
-        let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
-            log::error!("can't send before linking");
-            return;
-        };
-        if body.len() > long_text::MAX_TEXT_BYTES {
-            self.push_error("Message body is too long.");
-            return;
-        }
-        // Writing somewhere shares our profile there, like Signal-Desktop's
-        // mandatory profile sharing.
-        if let Err(error) = self.store.share_profile(&conversation_id) {
-            log::error!("database error: {error}");
-        }
-        let _queue = self.send_queue.lock().await;
-        let thumbnail = quote.as_ref().and_then(QuoteRef::take_thumbnail);
-        let quote = match quote.map(|quote| self.store.quote_of(quote.id)).transpose() {
-            Ok(quote) => quote.flatten(),
-            Err(error) => {
-                log::error!("database error: {error}");
-                None
-            }
-        };
-        let attachments: Vec<NewAttachment> = uploads
-            .iter()
-            .map(|upload| upload.attachment.clone())
-            .collect();
-        let timer = match self.store.conversation_timer(&conversation_id) {
-            Ok(timer) => timer,
-            Err(error) => {
-                log::error!("database error: {error}");
-                return;
-            }
-        };
-        let (preview, preview_image) = match preview {
-            Some(PreviewUpload { mut preview, image }) => {
-                preview.image = image.as_ref().map(|image| image.attachment.clone());
-                (Some(preview), image)
-            }
-            None => (None, None),
-        };
-        let message = match outgoing.prepare(
-            &conversation_id,
-            &body,
-            &ranges,
-            &attachments,
-            quote.as_ref(),
-            timer,
-            preview.as_ref(),
-        ) {
-            Ok(message) => message,
-            Err(error) => {
-                log::error!("failed to store outgoing message: {error}");
-                return;
-            }
-        };
-        let message = match &poll {
-            Some(poll) => match self
-                .store
-                .insert_poll(message.id, poll)
-                .and_then(|()| self.store.message(message.id))
-            {
-                Ok(Some(message)) => message,
-                Ok(None) => return,
-                Err(error) => {
-                    log::error!("failed to store a poll: {error}");
-                    return;
-                }
-            },
-            None => message,
-        };
-        let message = if view_once {
-            match self
-                .store
-                .mark_view_once(message.id)
-                .and_then(|()| self.store.message(message.id))
-            {
-                Ok(Some(message)) => message,
-                Ok(None) => return,
-                Err(error) => {
-                    log::error!("failed to store a view-once message: {error}");
-                    return;
-                }
-            }
-        } else {
-            message
-        };
-        self.wanted.expiry.notify_one();
-        if let Err(error) = self.store.unarchive_for_message(&conversation_id) {
-            log::error!("database error: {error}");
-        }
-        // Writing to a chat reads it, like Signal-Desktop's composer.
-        if let Err(error) = self.store.set_marked_unread(&conversation_id, false) {
-            log::error!("database error: {error}");
-        }
-        self.queue.push(Event::MessageAdded {
-            message: message.clone(),
-        });
-        self.push_conversation(&conversation_id);
-
-        let chat = self.chat.read().await.clone();
-        let result = match chat {
-            Some(chat) => {
-                let sent = async {
-                    let destination = self.destination(&chat, &conversation_id).await?;
-                    let pointers = self
-                        .upload_attachments(&chat, &message.attachments, uploads)
-                        .await?;
-                    let stored_image = message
-                        .link_preview
-                        .as_ref()
-                        .and_then(|preview| preview.image.as_ref());
-                    let preview_pointer = match (stored_image, preview_image) {
-                        (Some(stored), Some(upload)) => self
-                            .upload_attachments(&chat, std::slice::from_ref(stored), vec![upload])
-                            .await?
-                            .pop(),
-                        _ => None,
-                    };
-                    let (body, long_text) = self.long_body(&chat, &message.body).await?;
-                    let thumbnail = match (&quote, thumbnail) {
-                        (Some(_), Some(image)) => Some(
-                            self.upload(
-                                &chat,
-                                Upload {
-                                    attachment: NewAttachment {
-                                        kind: AttachmentKind::Image,
-                                        content_type: QUOTE_THUMBNAIL_TYPE.to_owned(),
-                                        file_name: None,
-                                        size: image.len() as u64,
-                                        width: QUOTE_THUMBNAIL_SIZE,
-                                        height: QUOTE_THUMBNAIL_SIZE,
-                                        blur_hash: None,
-                                        pointer: None,
-                                        plaintext_hash: None,
-                                        file: None,
-                                        state: AttachmentState::Uploading,
-                                        waveform: None,
-                                        duration: None,
-                                    },
-                                    data: Some(image),
-                                },
-                            )
-                            .await?,
-                        ),
-                        _ => None,
-                    };
-                    // A poll's question is its body only here: like
-                    // Signal-Desktop's enqueuePollCreateForSend, it goes
-                    // without one, or the phone shows just the text.
-                    let data = proto::DataMessage {
-                        body: Some(body).filter(|body| !body.is_empty() && poll.is_none()),
-                        body_ranges: ranges.iter().map(BodyRange::to_proto).collect(),
-                        attachments: long_text.into_iter().chain(pointers).collect(),
-                        quote: quote.as_ref().map(|quote| proto::data_message::Quote {
-                            id: Some(quote.sent_at),
-                            author_aci: Some(quote.author.clone()),
-                            text: Some(quote.text.clone()),
-                            body_ranges: quote.ranges.iter().map(BodyRange::to_proto).collect(),
-                            attachments: quote
-                                .content_type
-                                .iter()
-                                .map(|content_type| {
-                                    proto::data_message::quote::QuotedAttachment {
-                                        content_type: Some(content_type.clone()),
-                                        file_name: quote.file_name.clone(),
-                                        thumbnail: thumbnail.clone(),
-                                    }
-                                })
-                                .collect(),
-                            r#type: Some(proto::data_message::quote::Type::Normal.into()),
-                            ..Default::default()
-                        }),
-                        expire_timer: (timer.seconds > 0).then_some(timer.seconds),
-                        expire_timer_version: timer.version,
-                        preview: preview
-                            .iter()
-                            .map(|preview| link_previews::to_proto(preview, preview_pointer.clone()))
-                            .collect(),
-                        is_view_once: view_once.then_some(true),
-                        poll_create: poll.as_ref().map(polls::NewPoll::to_proto),
-                        required_protocol_version: poll.as_ref().map(|_| {
-                            proto::data_message::ProtocolVersion::Polls as u32
-                        }),
-                        ..Default::default()
-                    };
-                    outgoing
-                        .send(&chat, &destination, message.sent_at, Outbound::Data(data))
-                        .await
-                };
-                sent.await
-            }
-            None => Err(SendError::Offline),
-        };
-        let status = match &result {
-            Ok(()) => messages::MessageStatus::Sent,
-            Err(_) => messages::MessageStatus::Failed,
-        };
-        if result.is_err() {
-            let preview_image = message
-                .link_preview
-                .as_ref()
-                .and_then(|preview| preview.image.as_ref());
-            for attachment in message.attachments.iter().chain(preview_image) {
-                if let Err(error) = self.store.set_attachment_state(attachment.id, AttachmentState::Failed) {
-                    log::error!("database error: {error}");
-                }
-            }
-        }
-        // Ours are erased once they're sent, like Signal-Desktop's
-        // sendNormalMessage does.
-        if view_once
-            && result.is_ok()
-            && let Err(error) = self.store.remove_attachments(message.id)
-        {
-            log::error!("failed to erase a view-once message we sent: {error}");
-        }
-        if let Err(error) = outgoing.finish(&message, status) {
-            log::error!("failed to update message status: {error}");
-        }
-        self.push_message(message.id);
-        if let Err(error) = result {
-            log::error!("failed to send message: {error}");
-            self.queue.push(Event::SendFailed {
-                message_id: message.id,
-                reason: error.to_string(),
-            });
-        }
     }
 
     /// Tells the authors (if our account sends read receipts) and our other
@@ -3543,6 +3256,7 @@ impl Shared {
         outgoing
             .send(&chat, &destination, timestamp, Outbound::Data(data))
             .await
+            .map(|_| ())
     }
 
     fn push_info(&self, conversation_id: &str) {
@@ -3660,7 +3374,7 @@ impl Shared {
                         .await
                 }
                 .await;
-                let deleted = result.map_err(|error| error.to_string()).and_then(|()| {
+                let deleted = result.map_err(|error| error.to_string()).and_then(|_| {
                     let deleted = match self.linked_account().filter(|_| admin) {
                         Some(account) => self.store.mark_deleted_by(id, &account.aci),
                         None => self.store.mark_deleted(id),
@@ -4114,17 +3828,22 @@ impl Shared {
                 None,
             ),
             Some(staged) => match self.outgoing_preview(&body, staged) {
-                Some(PreviewUpload { preview, image }) => (Some(preview), image),
+                Some(mut preview) => {
+                    let image = preview.image.take();
+                    (Some(preview), image)
+                }
                 None => (None, None),
             },
             None => (None, None),
         };
         // A new preview takes the place of the message's once it's sent.
         let new_preview = !keep && preview.is_some();
-        let uploaded_image = upload.as_ref().map(|upload| upload.attachment.clone());
-        // The edit keeps the timer the message was sent with.
-        let expire_timer = match self.store.message(id) {
-            Ok(found) => found.map(|found| found.expire_timer).unwrap_or_default(),
+        let uploaded_image = upload.clone();
+        // The edit keeps the timer the message was sent with, which goes on.
+        let (expire_timer, expires_at) = match self.store.message(id) {
+            Ok(found) => found
+                .map(|found| (found.expire_timer, found.expires_at))
+                .unwrap_or_default(),
             Err(error) => {
                 log::error!("database error: {error}");
                 return;
@@ -4134,7 +3853,14 @@ impl Shared {
         let result = async {
             let destination = self.destination(&chat, &message.conversation_id).await?;
             let image = match upload {
-                Some(upload) => Some(self.upload(&chat, upload).await?),
+                Some(image) => {
+                    let data = image
+                        .file
+                        .as_deref()
+                        .and_then(|file| self.store.read_file(file).ok())
+                        .ok_or(SendError::Refused("a file to send is gone".into()))?;
+                    Some(self.upload(&chat, &image, data).await?)
+                }
                 None => preview
                     .as_ref()
                     .and_then(|preview| preview.image.as_ref())
@@ -4161,6 +3887,7 @@ impl Shared {
                     Outbound::Edit {
                         target: message.sent_at,
                         data,
+                        started: expires_at.map(|at| at - u64::from(expire_timer) * 1000),
                     },
                 )
                 .await?;
@@ -4386,6 +4113,7 @@ impl Shared {
         }
         self.push_conversation(&conversation_id);
         self.push_safety_number(&conversation_id);
+        self.release_held();
 
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
             return;
@@ -5433,6 +5161,7 @@ impl Shared {
                 tokio::spawn(shared.clone().refresh_device_name()),
                 tokio::spawn(shared.clone().answer_retry_requests()),
                 tokio::spawn(shared.clone().sweep()),
+                tokio::spawn(shared.clone().run_outbox()),
             ];
             shared.wanted.attachments.notify_one();
             connection::run(shared, account, receiver).await;
@@ -5510,31 +5239,7 @@ impl Core {
             }
         });
 
-        let network = {
-            let _entered = runtime.enter();
-            Arc::new(Network::new())
-        };
-        let shared = Arc::new(Shared {
-            runtime: runtime.handle().clone(),
-            queue: EventQueue {
-                events: Mutex::new(VecDeque::new()),
-                waker,
-            },
-            network,
-            store,
-            account: Mutex::new(None),
-            chat: tokio::sync::RwLock::new(None),
-            connection_state: Mutex::new(ConnectionState::Offline),
-            session: Mutex::new(None),
-            outgoing: Mutex::new(None),
-            send_queue: tokio::sync::Mutex::new(()),
-            endorsements_fetched: Mutex::default(),
-            quitting: Default::default(),
-            export: Mutex::new(None),
-            transfer: Mutex::new(None),
-            wanted: Arc::default(),
-            relays: calls::RelayCache::default(),
-        });
+        let shared = Shared::new(runtime.handle().clone(), store, waker);
         let core = Self {
             runtime,
             shared,
@@ -5545,6 +5250,19 @@ impl Core {
             None => core.shared.queue.push(Event::NeedsLinking),
         }
         Ok(core)
+    }
+
+    /// Runs what the user writes in the order they sent it, away from the
+    /// async runtime as storing files takes a while.
+    fn write(&self, work: impl FnOnce(&Shared) + Send + 'static) {
+        let shared = self.shared.clone();
+        self.runtime.spawn_blocking(move || {
+            let _turn = shared
+                .writing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            work(&shared);
+        });
     }
 
     pub fn send(&self, command: Command) {
@@ -5748,12 +5466,15 @@ impl Core {
                 preview,
             } => {
                 let quote = QuoteRef::new(quote, quote_thumbnail);
-                let shared = self.shared.clone();
-                self.runtime.spawn(async move {
+                self.write(move |shared| {
                     let preview = preview.and_then(|preview| shared.outgoing_preview(&body, preview));
-                    shared
-                        .send_message(conversation_id, body, ranges, Vec::new(), quote, preview, None, false)
-                        .await;
+                    let extras = Extras {
+                        ranges,
+                        quote,
+                        preview,
+                        ..Default::default()
+                    };
+                    shared.send_message(&conversation_id, &body, &[], extras);
                 });
             }
             Command::FetchLinkPreview { url } => {
@@ -5769,14 +5490,9 @@ impl Core {
                 view_once,
             } => {
                 let quote = QuoteRef::new(quote, quote_thumbnail);
-                self.runtime.spawn(self.shared.clone().send_files(
-                    conversation_id,
-                    body,
-                    ranges,
-                    files,
-                    quote,
-                    view_once,
-                ));
+                self.write(move |shared| {
+                    shared.send_files(&conversation_id, body, ranges, files, quote, view_once);
+                });
             }
             Command::SendVoice {
                 conversation_id,
@@ -5786,19 +5502,15 @@ impl Core {
                 quote_thumbnail,
             } => {
                 let quote = QuoteRef::new(quote, quote_thumbnail);
-                self.runtime.spawn(self.shared.clone().send_voice(
-                    conversation_id,
-                    path,
-                    sample_rate,
-                    quote,
-                ));
+                self.write(move |shared| {
+                    shared.send_voice(&conversation_id, &path, sample_rate, quote);
+                });
             }
             Command::ForwardMessages {
                 message_ids,
                 conversation_ids,
             } => {
-                self.runtime
-                    .spawn(self.shared.clone().forward(message_ids, conversation_ids));
+                self.write(move |shared| shared.forward(&message_ids, &conversation_ids));
             }
             Command::DeleteMessages {
                 message_ids,
@@ -6071,21 +5783,18 @@ impl Core {
                 options,
                 allow_multiple,
             } => {
-                let shared = self.shared.clone();
                 match polls::NewPoll::to_send(&question, &options, allow_multiple) {
-                    Some(poll) => {
-                        self.runtime.spawn(shared.send_message(
-                            conversation_id,
-                            poll.question.clone(),
-                            Vec::new(),
-                            Vec::new(),
-                            None,
-                            None,
-                            Some(poll),
-                            false,
-                        ));
-                    }
-                    None => shared.push_error("A poll needs a question and 2 to 10 options."),
+                    Some(poll) => self.write(move |shared| {
+                        let question = poll.question.clone();
+                        let extras = Extras {
+                            poll: Some(poll),
+                            ..Default::default()
+                        };
+                        shared.send_message(&conversation_id, &question, &[], extras);
+                    }),
+                    None => self
+                        .shared
+                        .push_error("A poll needs a question and 2 to 10 options."),
                 }
             }
             Command::VotePoll {
@@ -6246,9 +5955,18 @@ impl Core {
             // Right away, since the send it allows comes next.
             Command::ApproveSafetyNumbers { conversation_id } => {
                 match self.shared.store.approve_identities(&conversation_id) {
-                    Ok(()) => self.shared.push_conversation(&conversation_id),
+                    Ok(()) => {
+                        self.shared.push_conversation(&conversation_id);
+                        self.shared.release_held();
+                    }
                     Err(error) => log::error!("database error: {error}"),
                 }
+            }
+            Command::DeclineSafetyNumbers { conversation_id } => {
+                self.write(move |shared| shared.give_up_chat(&conversation_id));
+            }
+            Command::SendAgain { message_id } => {
+                self.write(move |shared| shared.send_again(message_id));
             }
             Command::EditMessage {
                 message_id,

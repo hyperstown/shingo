@@ -44,9 +44,10 @@ struct Conversation {
 	uint64 mutedUntil = 0;
 	int expireTimer = 0; // Seconds after which new messages disappear.
 	VerifiedState verified = VerifiedState::Default;
-	// Whose safety number changed after we verified it: sending to them
-	// waits for the user's OK.
+	// Whose safety number changed after we verified it, or as we were
+	// sending: sending to them waits for the user's OK.
 	std::vector<QString> untrusted;
+	bool heldUp = false; // Something we wrote here waits for that OK.
 	bool archived = false; // Until a new message comes.
 	int pinned = 0; // Its place among the pinned chats, from 1.
 	bool markedUnread = false; // Until it's opened.
@@ -355,6 +356,7 @@ struct Message {
 	uint64 sentAt = 0;
 	QString body;
 	MessageStatus status = MessageStatus::Sent;
+	bool sendAgain = false; // It wasn't sent and can be tried again.
 	bool service = false;
 	bool edited = false;
 	uint64 editedAt = 0;

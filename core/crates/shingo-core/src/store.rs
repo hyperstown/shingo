@@ -440,6 +440,29 @@ const MIGRATIONS: &[&str] = &[
     // Signal-Desktop's ReactionReadStatus.
     "ALTER TABLE reactions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX unread_reactions ON reactions (message_id) WHERE unread = 1;",
+    // 43: messages waiting to be sent, and who one we sent didn't reach
+    // yet (`outbox.rs`), `held` by a changed key until the user agrees to
+    // it; keys that changed as we were sending, which need that.
+    "CREATE TABLE outbox (
+        message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+        data BLOB NOT NULL,
+        thumbnail BLOB,
+        queued_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        retry_at INTEGER NOT NULL DEFAULT 0,
+        held INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE undelivered (
+        log_id INTEGER NOT NULL REFERENCES send_log (id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL,
+        since INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        retry_at INTEGER NOT NULL DEFAULT 0,
+        held INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (log_id, recipient)
+    );
+    ALTER TABLE identities ADD COLUMN approval INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const AVATARS_DIR: &str = "avatars";

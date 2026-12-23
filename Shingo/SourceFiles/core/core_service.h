@@ -272,6 +272,10 @@ public:
 	void setVerified(const QString &conversationId, bool verified);
 	// Sends to people whose safety number changed anyway.
 	void approveSafetyNumbers(const QString &conversationId);
+	// Or not: what waits in the chat isn't sent.
+	void declineSafetyNumbers(const QString &conversationId);
+	// Sends a message that couldn't be sent again.
+	void sendAgain(int64 messageId);
 	// Deletes every message of a chat, here and on our other devices. The
 	// chat stays in the list if `keepInList`, like Telegram's "Clear
 	// history"; otherwise it leaves it, like Signal's "Delete chat".

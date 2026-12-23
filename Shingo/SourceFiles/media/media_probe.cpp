@@ -91,8 +91,7 @@ Prober::Prober(not_null<Core::Service*> service)
 Prober::~Prober() = default;
 
 bool Prober::Wanted(const Data::Attachment &attachment) {
-	if (attachment.state != Data::AttachmentState::Ready
-		|| attachment.path.isEmpty()) {
+	if (attachment.path.isEmpty()) {
 		return false;
 	} else if (attachment.kind == Data::AttachmentKind::Voice) {
 		return attachment.waveform.isEmpty() || (attachment.duration <= 0.);

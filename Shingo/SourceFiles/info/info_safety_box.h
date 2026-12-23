@@ -21,8 +21,9 @@ void SafetyNumberBox(
 	not_null<Data::Session*> session,
 	const QString &conversationId);
 
-// Asked before sending to a chat where safety numbers changed after the
-// user verified them. `send` goes ahead once the user agrees.
+// Asked before sending to a chat where safety numbers changed, or when
+// that holds up something sent there. `send` goes ahead once the user
+// agrees; otherwise what waits there isn't sent.
 void SafetyChangedBox(
 	not_null<Ui::GenericBox*> box,
 	not_null<Data::Session*> session,

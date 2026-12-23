@@ -6,10 +6,12 @@ use std::path::Path;
 
 use libsignal_core::Aci;
 use libsignal_protocol::IdentityKeyPair;
+use prost::Message as _;
 
 use crate::account::Account;
 use crate::groups::{self, GroupChange, GroupState, GroupUpdate, Member};
 use crate::link_previews::NewLinkPreview;
+use crate::proto;
 use crate::messages::{
     AttachmentKind, AttachmentState, ConversationKind, MessageStatus, NewAttachment, NewMessage,
 };
@@ -186,7 +188,17 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
             })?;
         }
     }
-    store.mark_read("00000000-0000-4000-8000-0000000000d4")?;
+    let dana = "00000000-0000-4000-8000-0000000000d4";
+    store.mark_read(dana)?;
+    // It can be sent again.
+    for message in store.messages(dana, None, 1)? {
+        let data = proto::DataMessage {
+            body: Some(message.body),
+            ..Default::default()
+        };
+        store.queue_message(message.id, &data.encode_to_vec(), None, now)?;
+        store.fail_queued(message.id)?;
+    }
     store.set_archived("00000000-0000-4000-8000-0000000000c3", true)?;
     store.set_archived("00000000-0000-4000-8000-0000000000d4", true)?;
     let alice = "00000000-0000-4000-8000-0000000000a1";

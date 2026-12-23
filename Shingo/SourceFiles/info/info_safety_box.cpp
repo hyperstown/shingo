@@ -201,22 +201,26 @@ void SafetyChangedBox(
 	}
 	box->setTitle(rpl::single(u"Safety number changed"_q));
 	const auto text = (untrusted.size() == 1)
-		? u"Your safety number with %1 changed after you verified it. "
-			"They may have reinstalled Signal or switched phones, or "
-			"someone may be listening in."_q.arg(names.front())
-		: u"The safety numbers of %1 changed after you verified them. "
-			"They may have reinstalled Signal or switched phones, or "
-			"someone may be listening in."_q.arg(names.join(u", "_q));
+		? u"Your safety number with %1 changed. They may have "
+			"reinstalled Signal or switched phones, or someone may be "
+			"listening in."_q.arg(names.front())
+		: u"Your safety numbers with %1 changed. They may have "
+			"reinstalled Signal or switched phones, or someone may be "
+			"listening in."_q.arg(names.join(u", "_q));
 	box->addRow(object_ptr<Ui::FlatLabel>(box, text, st::boxLabel));
 	const auto service = session->service();
+	const auto answered = box->lifetime().make_state<bool>(false);
 	box->addButton(rpl::single(u"Send anyway"_q), [=] {
+		*answered = true;
 		service->approveSafetyNumbers(conversationId);
 		box->closeBox();
 		send();
 	});
 	if (untrusted.size() == 1) {
+		// What waits goes once it's verified, or is asked about again.
 		const auto contact = untrusted.front();
 		box->addButton(rpl::single(u"Verify"_q), [=] {
+			*answered = true;
 			box->closeBox();
 			showBox(Box(SafetyNumberBox, session, contact));
 		});
@@ -224,6 +228,11 @@ void SafetyChangedBox(
 	box->addButton(rpl::single(u"Cancel"_q), [=] {
 		box->closeBox();
 	});
+	box->boxClosing() | rpl::on_next([=] {
+		if (!*answered) {
+			service->declineSafetyNumbers(conversationId);
+		}
+	}, box->lifetime());
 }
 
 } // namespace Info
