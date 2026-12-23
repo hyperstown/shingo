@@ -27,6 +27,8 @@ closes the socket once its data is closed, and the new one goes on.
   is kept as unapproved (`identities.approval`) and what waits for it is
   held (`held`) until the user answers `Info::SafetyChangedBox`: sending
   anyway or verifying releases it, closing the box gives it up.
+- Those we blocked get nothing from us, in groups neither
+  (`Store::without_blocked`, Desktop's `getValidRecipients`).
 - Reactions, edits, deletes for everyone, votes and the like are tried
   once and fail when they reach nobody; Desktop queues those too.
 - What our other devices should do like this one waits the same way

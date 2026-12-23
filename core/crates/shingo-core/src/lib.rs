@@ -1844,6 +1844,9 @@ impl Shared {
         conversation_id: &str,
     ) -> Result<Destination, SendError> {
         let Some(group) = self.store.group(conversation_id)? else {
+            if self.store.is_blocked(conversation_id)? {
+                return Err(SendError::Blocked);
+            }
             return ServiceId::parse_from_service_id_string(conversation_id)
                 .map(Destination::Direct)
                 .ok_or(SendError::BadRecipient);
@@ -1877,14 +1880,15 @@ impl Shared {
         if !group.is_member {
             return Err(SendError::NotGroupMember);
         }
+        let members = group
+            .members
+            .iter()
+            .filter_map(|member| ServiceId::parse_from_service_id_string(member))
+            .collect();
         Ok(Destination::Group {
             master_key: group.master_key,
             revision: u32::try_from(group.revision).unwrap_or_default(),
-            members: group
-                .members
-                .iter()
-                .filter_map(|member| ServiceId::parse_from_service_id_string(member))
-                .collect(),
+            members: self.store.without_blocked(members)?,
             change: None,
         })
     }
@@ -2400,7 +2404,9 @@ impl Shared {
         }
         recipients.sort();
         recipients.dedup();
-        if !tell_members {
+        if tell_members {
+            recipients = self.store.without_blocked(recipients)?;
+        } else {
             recipients.clear();
         }
         let Some(outgoing) = self.outgoing.lock().expect("not poisoned").clone() else {
@@ -4230,9 +4236,15 @@ impl Shared {
         }) = group
         {
             let recipients = if destinations.is_empty() {
-                members.clone()
+                members
             } else {
-                destinations
+                match self.store.without_blocked(destinations) {
+                    Ok(recipients) => recipients,
+                    Err(error) => {
+                        log::error!("database error: {error}");
+                        return;
+                    }
+                }
             };
             let destination = Destination::Group {
                 master_key,

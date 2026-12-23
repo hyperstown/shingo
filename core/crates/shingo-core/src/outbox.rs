@@ -877,6 +877,9 @@ impl Shared {
                 if !us && group.as_ref().is_some_and(|group| !group.members.contains(&recipient)) {
                     return Err(SendError::NotGroupMember);
                 }
+                if self.store.is_blocked(&recipient)? {
+                    return Err(SendError::Blocked);
+                }
                 let master_key = group.map(|group| group.master_key);
                 let _queue = self.send_queue.lock().await;
                 outgoing
@@ -1069,6 +1072,32 @@ mod tests {
         assert_eq!(us.server.texts(&alice), ["hello all"]);
         assert_eq!(us.server.transcripts().len(), 1);
         assert_eq!(us.server.inbox(&bob)[0].timestamp, us.message(id).sent_at);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_goes_to_those_we_blocked() {
+        let us = Us::new();
+        let (alice, bob) = (us.meet(1), us.meet(2));
+        let group = us.group(&[&alice, &bob]);
+        // What waited for Bob, and what he missed, too.
+        us.server.refuse(&bob, 503, &[]);
+        us.connect().await;
+        let missed = us.write(&group, "missed");
+        us.settles_as(missed, MessageStatus::Sent).await;
+        until(|| us.undelivered() == 1).await;
+        us.disconnect().await;
+        let waited = us.write(&bob, "waited");
+        us.shared.store.set_blocked(&bob, true).unwrap();
+        us.server.accept(&bob);
+        us.connect().await;
+        us.settles_as(waited, MessageStatus::Failed).await;
+        until(|| us.undelivered() == 0).await;
+
+        let id = us.write(&group, "hello");
+        us.settles_as(id, MessageStatus::Sent).await;
+        a_moment().await;
+        assert_eq!(us.server.texts(&alice), ["missed", "hello"]);
+        assert!(us.server.inbox(&bob).is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

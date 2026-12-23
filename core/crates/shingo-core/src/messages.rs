@@ -1,5 +1,8 @@
 //! Conversations and messages as stored locally, and as shown to the UI.
 
+use std::collections::HashSet;
+
+use libsignal_core::ServiceId;
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
@@ -863,6 +866,21 @@ impl Store {
             })
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// Leaves out those we blocked, who get nothing from us, in groups
+    /// neither: Signal-Desktop's `getValidRecipients`.
+    pub fn without_blocked(&self, people: Vec<ServiceId>) -> Result<Vec<ServiceId>> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare("SELECT id FROM conversations WHERE blocked = 1")?;
+        let blocked = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<HashSet<String>, _>>()?;
+        Ok(people
+            .into_iter()
+            .filter(|person| !blocked.contains(&person.service_id_string()))
+            .collect())
     }
 
     /// We share our profile with someone from now on, as when calling

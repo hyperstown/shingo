@@ -72,6 +72,8 @@ pub enum SendError {
     BadRecipient,
     #[error("you are not a member of this group")]
     NotGroupMember,
+    #[error("you blocked them")]
+    Blocked,
     /// Their key changed, and the user hasn't agreed to it yet.
     #[error("their safety number changed")]
     Untrusted,
@@ -121,6 +123,7 @@ impl SendError {
             Self::Unregistered
             | Self::BadRecipient
             | Self::NotGroupMember
+            | Self::Blocked
             | Self::Expired
             | Self::Refused(_)
             | Self::Protocol(_)
