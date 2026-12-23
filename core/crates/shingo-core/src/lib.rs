@@ -4351,9 +4351,9 @@ impl Shared {
         }
     }
 
-    /// Fans a group call's message out to each recipient, as Shingo has
-    /// no sender keys yet. One to us alone goes to our other devices, as
-    /// when a group's ring was answered here.
+    /// Sends a group call's message to the group or some of its members. One
+    /// to us alone goes to our other devices, as when a group's ring was
+    /// answered here.
     async fn send_call_opaque(
         self: Arc<Self>,
         recipients: Vec<ByteBuf>,

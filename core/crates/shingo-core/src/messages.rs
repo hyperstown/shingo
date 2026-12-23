@@ -3,14 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use libsignal_core::ServiceId;
+use prost::Message as _;
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::disappearing::{start_expiry, start_expiry_earlier};
 use crate::early_changes;
 use crate::groups::{GroupChange, GroupState, GroupUpdate, describe_change};
 use crate::link_previews::{self, LinkPreview, NewLinkPreview};
 use crate::long_text;
+use crate::proto::AttachmentPointer;
+use crate::proto::sync_message::delete_for_me::AttachmentDelete;
 use crate::receipts::{self, ReceiptKind};
 use crate::safety::VerifiedState;
 use crate::sealed_sender::SealedSender;
@@ -2387,27 +2391,93 @@ impl Store {
                 .collect::<std::result::Result<_, _>>()?
         };
         for id in ids {
-            let _ = std::fs::remove_file(self.partial_download(id));
+            self.remove_attachment(id)?;
         }
-        let files: Vec<String> = {
-            let connection = self.connection();
-            let mut statement = connection.prepare(
-                "SELECT file FROM attachments WHERE message_id = ?1 AND file IS NOT NULL
-                 UNION ALL
-                 SELECT thumbnail FROM attachments WHERE message_id = ?1 AND thumbnail IS NOT NULL",
-            )?;
-            statement
-                .query_map([message_id], |row| row.get(0))?
-                .collect::<std::result::Result<_, _>>()?
-        };
-        self.connection()
-            .execute("DELETE FROM attachments WHERE message_id = ?1", [message_id])?;
         self.connection()
             .execute("DELETE FROM link_previews WHERE message_id = ?1", [message_id])?;
-        for file in files {
-            self.remove_file(&file);
+        Ok(())
+    }
+
+    fn remove_attachment(&self, id: i64) -> Result<()> {
+        let files: [Option<String>; 2] = self.connection().query_row(
+            "SELECT file, thumbnail FROM attachments WHERE id = ?1",
+            [id],
+            |row| Ok([row.get(0)?, row.get(1)?]),
+        )?;
+        self.connection()
+            .execute("DELETE FROM attachments WHERE id = ?1", [id])?;
+        let _ = std::fs::remove_file(self.partial_download(id));
+        for file in files.iter().flatten() {
+            self.remove_file(file);
         }
         Ok(())
+    }
+
+    /// Deletes one file of a message, which another device names by its
+    /// sender's id for it, or else by the hash of what was uploaded or of
+    /// the file itself. Returns whether we had it. Mirrors
+    /// Signal-Desktop's `applyDeleteAttachmentFromMessage`.
+    pub fn delete_attachment(&self, message_id: i64, delete: &AttachmentDelete) -> Result<bool> {
+        struct Candidate {
+            id: i64,
+            position: i64,
+            pointer: AttachmentPointer,
+            hash: Option<Vec<u8>>,
+            file: Option<String>,
+        }
+        let candidates: Vec<Candidate> = {
+            let connection = self.connection();
+            let mut statement = connection.prepare(
+                "SELECT id, position, pointer, plaintext_hash, file FROM attachments
+                 WHERE message_id = ?1 AND position >= 0 ORDER BY position",
+            )?;
+            statement
+                .query_map([message_id], |row| {
+                    let pointer: Option<Vec<u8>> = row.get(2)?;
+                    Ok(Candidate {
+                        id: row.get(0)?,
+                        position: row.get(1)?,
+                        pointer: AttachmentPointer::decode(pointer.unwrap_or_default().as_slice())
+                            .unwrap_or_default(),
+                        hash: row.get(3)?,
+                        file: row.get(4)?,
+                    })
+                })?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        fn given(bytes: &Option<Vec<u8>>) -> Option<&Vec<u8>> {
+            bytes.as_ref().filter(|bytes| !bytes.is_empty())
+        }
+        let hash_of = |candidate: &Candidate| {
+            candidate.hash.clone().or_else(|| {
+                let file = self.read_file(candidate.file.as_ref()?).ok()?;
+                Some(Sha256::digest(&file).to_vec())
+            })
+        };
+        let find = |matches: &dyn Fn(&Candidate) -> bool| {
+            candidates.iter().find(|candidate| matches(candidate))
+        };
+        let found = given(&delete.client_uuid)
+            .and_then(|id| find(&|candidate| candidate.pointer.client_uuid.as_ref() == Some(id)))
+            .or_else(|| {
+                let digest = given(&delete.fallback_digest)?;
+                find(&|candidate| candidate.pointer.digest.as_ref() == Some(digest))
+            })
+            .or_else(|| {
+                let hash = given(&delete.fallback_plaintext_hash)?;
+                find(&|candidate| hash_of(candidate).as_ref() == Some(hash))
+            });
+        let Some(found) = found else {
+            log::warn!("another device deleted a file we don't have");
+            return Ok(false);
+        };
+        self.remove_attachment(found.id)?;
+        self.connection().execute(
+            "UPDATE attachments SET position = position - 1
+             WHERE message_id = ?1 AND position > ?2",
+            [message_id, found.position],
+        )?;
+        Ok(true)
     }
 
     /// The encoded `AttachmentPointer`s of a message, in order, so an edit

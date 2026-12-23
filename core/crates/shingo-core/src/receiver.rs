@@ -2260,7 +2260,15 @@ impl Receiver {
         sender: &Sender,
         delete: &proto::sync_message::DeleteForMe,
     ) -> Result<Vec<Event>> {
+        use sync_message::DeleteForMe;
         use sync_message::delete_for_me::MessageDeletes;
+        let wait = |author: &str, sent_at, alone: DeleteForMe| {
+            let change = sync(proto::SyncMessage {
+                content: Some(sync_message::Content::DeleteForMe(alone)),
+                ..Default::default()
+            });
+            self.wait_for_message(envelope, sender, author, sent_at, change)
+        };
         let mut events = Vec::new();
         for deletes in &delete.message_deletes {
             for message in &deletes.messages {
@@ -2268,18 +2276,14 @@ impl Receiver {
                     continue;
                 };
                 let Some(stored) = self.store.find_message(&author, sent_at)? else {
-                    let alone = proto::sync_message::DeleteForMe {
+                    let alone = DeleteForMe {
                         message_deletes: vec![MessageDeletes {
                             conversation: deletes.conversation.clone(),
                             messages: vec![message.clone()],
                         }],
                         ..Default::default()
                     };
-                    let change = sync(proto::SyncMessage {
-                        content: Some(sync_message::Content::DeleteForMe(alone)),
-                        ..Default::default()
-                    });
-                    self.wait_for_message(envelope, sender, &author, sent_at, change)?;
+                    wait(&author, sent_at, alone)?;
                     continue;
                 };
                 if let Some(conversation_id) = self.store.delete_message(stored.id)? {
@@ -2291,6 +2295,23 @@ impl Receiver {
                         events.push(Event::ConversationUpdated { conversation });
                     }
                 }
+            }
+        }
+        for delete in &delete.attachment_deletes {
+            let Some((author, sent_at)) = delete.target_message.as_ref().and_then(addressable)
+            else {
+                continue;
+            };
+            let Some(stored) = self.store.find_message(&author, sent_at)? else {
+                let alone = DeleteForMe {
+                    attachment_deletes: vec![delete.clone()],
+                    ..Default::default()
+                };
+                wait(&author, sent_at, alone)?;
+                continue;
+            };
+            if self.store.delete_attachment(stored.id, delete)? {
+                events.extend(self.updated_message_events(&stored.conversation_id, stored.id)?);
             }
         }
         for delete in &delete.conversation_deletes {
@@ -2747,9 +2768,11 @@ mod tests {
         sealed_sender_encrypt,
     };
 
+    use sha2::{Digest as _, Sha256};
+
     use super::*;
     use crate::fake_server::{Us, until};
-    use crate::store::IdentityKind;
+    use crate::store::{ATTACHMENTS_DIR, IdentityKind};
 
     const OUR_DEVICE: u32 = 2;
 
@@ -4872,6 +4895,80 @@ mod tests {
         from_phone(delete_until(now + 2));
         assert_eq!(count(), 0);
         assert!(!listed());
+    }
+
+    #[test]
+    fn files_deleted_on_our_other_devices() {
+        use proto::sync_message::delete_for_me::AttachmentDelete;
+        let (receiver, our_address, mut alice) = setup();
+        let alice_id = alice.aci.service_id_string();
+        let photo = |id: u8| proto::AttachmentPointer {
+            client_uuid: Some(vec![id; 16]),
+            content_type: Some("image/jpeg".into()),
+            digest: Some(vec![id; 32]),
+            size: Some(id.into()),
+            ..Default::default()
+        };
+        let album = |timestamp| {
+            data(timestamp, |message| message.attachments = [1, 2, 3].map(photo).into())
+        };
+        let delete = |sent_at, named: AttachmentDelete| {
+            let author = proto::addressable_message::Author::AuthorServiceId(alice_id.clone());
+            let delete = AttachmentDelete {
+                target_message: Some(proto::AddressableMessage {
+                    author: Some(author),
+                    sent_timestamp: Some(sent_at),
+                }),
+                ..named
+            };
+            sync(proto::SyncMessage {
+                content: Some(sync_message::Content::DeleteForMe(sync_message::DeleteForMe {
+                    attachment_deletes: vec![delete],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })
+        };
+        let last = || receiver.store.messages(&alice_id, None, 1).unwrap().remove(0);
+        // Their sizes tell them apart.
+        let left = || -> Vec<u64> {
+            last().attachments.iter().map(|attachment| attachment.size).collect()
+        };
+        deliver(&receiver, &our_address, &mut alice, &album(1000), 1000);
+        assert_eq!(left(), [1, 2, 3]);
+        let by_id = AttachmentDelete {
+            client_uuid: Some(vec![1; 16]),
+            ..Default::default()
+        };
+        let events = from_phone(&receiver, delete(1000, by_id.clone()), 1001);
+        assert!(events.iter().any(|event| matches!(event, Event::MessageUpdated { .. })));
+        assert_eq!(left(), [2, 3]);
+        // An app that knows no ids names what was uploaded.
+        let by_digest = AttachmentDelete {
+            fallback_digest: Some(vec![2; 32]),
+            ..Default::default()
+        };
+        from_phone(&receiver, delete(1000, by_digest), 1002);
+        assert_eq!(left(), [3]);
+        assert!(from_phone(&receiver, delete(1000, by_id.clone()), 1003).is_empty());
+        // Or the file itself, once we have it. The message stays.
+        let photo = b"a photo";
+        let by_hash = AttachmentDelete {
+            fallback_plaintext_hash: Some(Sha256::digest(photo).to_vec()),
+            ..Default::default()
+        };
+        from_phone(&receiver, delete(1000, by_hash.clone()), 1004);
+        assert_eq!(left(), [3]);
+        let file = receiver.store.write_file(ATTACHMENTS_DIR, "photo", photo).unwrap();
+        receiver.store.set_attachment_file(last().attachments[0].id, &file).unwrap();
+        from_phone(&receiver, delete(1000, by_hash), 1005);
+        assert!(left().is_empty());
+        assert!(receiver.store.read_file(&file).is_err());
+
+        // Before the message came.
+        from_phone(&receiver, delete(2000, by_id), 2001);
+        deliver(&receiver, &our_address, &mut alice, &album(2000), 2000);
+        assert_eq!(left(), [2, 3]);
     }
 
     #[test]

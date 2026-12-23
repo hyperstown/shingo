@@ -261,6 +261,9 @@ groups, where Desktop shows them with the story we don't have.
   is a link preview's picture, -2 a long text (`text/x-signal-plain`,
   `long_text.rs`), whose download becomes the body, -3 a shared
   contact's photo.
+- Another device can delete one file of a message, which it names by the
+  sender's id for it, the digest or the file's hash
+  (`Store::delete_attachment`); those after it move up a position.
 - Shared contacts (`shared_contacts.rs`) are messages whose body is the
   name, with the card as JSON in `shared_contacts`; "Message" follows
   Signal-Desktop's `resolveSharedContact`, and the chat with a contact's

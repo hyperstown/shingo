@@ -250,7 +250,14 @@ fn message_attachment(attachment: &backups::MessageAttachment) -> Option<NewAtta
         Flag::Borderless => BORDERLESS,
         Flag::Gif => GIF,
     };
-    Some(self::attachment(attachment.pointer.as_ref()?, flags, false))
+    let mut imported = self::attachment(attachment.pointer.as_ref()?, flags, false);
+    // What our other devices name it by.
+    if let Some(encoded) = &mut imported.pointer {
+        let mut pointer = proto::AttachmentPointer::decode(encoded.as_slice()).ok()?;
+        pointer.client_uuid.clone_from(&attachment.client_uuid);
+        *encoded = pointer.encode_to_vec();
+    }
+    Some(imported)
 }
 
 /// A group change as our notices show it. Mirrors
@@ -1389,6 +1396,7 @@ pub(crate) mod sample {
                 }),
                 ..Default::default()
             }),
+            client_uuid: Some(vec![5; 16]),
             ..Default::default()
         });
         // Its full text, which its formatting reaches into.
@@ -1701,6 +1709,7 @@ pub(crate) mod tests {
         assert_eq!(download.plaintext_hash.map(|hash| hash.len()), Some(32));
         let pointer = proto::AttachmentPointer::decode(download.pointer.as_slice()).unwrap();
         assert_eq!(pointer.cdn_number, Some(3));
+        assert_eq!(pointer.client_uuid, Some(vec![5; 16]));
         assert_eq!(store.receipts(reply.id).unwrap()[0].recipient, alice);
         // The full text waits out of the files; once it's here it's the
         // body, with the formatting that reaches into it.
