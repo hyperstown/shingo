@@ -2,6 +2,7 @@
 #pragma once
 
 #include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 #include "ui/rp_widget.h"
 
 namespace Data {
@@ -20,6 +21,7 @@ class ScrollArea;
 namespace Dialogs {
 
 class List;
+class Notice;
 
 // The left column: the menu button and the search field above the chat
 // list, or the way back from the archive; and the connection state at
@@ -31,6 +33,7 @@ public:
 		QWidget *parent,
 		not_null<Data::Session*> session,
 		Fn<void(object_ptr<Ui::BoxContent>)> showBox);
+	~Widget();
 
 	// The window's buttons in the header, before the menu button.
 	void setTitleControlsSkip(int skip);
@@ -58,6 +61,7 @@ private:
 	void setupSearchIn();
 	void setupList();
 	void setupConnectionState();
+	void setupNotice();
 	void showArchive(bool shown);
 	// The cross and Escape take the text away first, then the chat.
 	void cancelSearchStep();
@@ -78,6 +82,7 @@ private:
 	not_null<Ui::RpWidget*> _searchIn;
 	Ui::ScrollArea *_scroll = nullptr;
 	List *_list = nullptr;
+	base::unique_qptr<Notice> _notice;
 	bool _archive = false;
 	int _titleControlsSkip = 0;
 	rpl::variable<QString> _searchInChat;

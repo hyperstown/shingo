@@ -46,7 +46,7 @@ const OLD_RECORDS_ITEM: &str = "storage_records_version";
 /// 15: link previews, the default timer and what notifies us.
 const RECORDS_VERSION: u32 = 15;
 /// The chats the phone last said are pinned, as conversation ids.
-const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
+pub const PHONE_PINS_ITEM: &str = "phone_pinned_chats";
 /// Our username, from the account record.
 pub const USERNAME_ITEM: &str = "username";
 /// The reactions picked on the phone for the quick reactions, as stored.

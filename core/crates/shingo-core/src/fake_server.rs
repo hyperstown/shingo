@@ -88,6 +88,8 @@ struct State {
     tries: HashMap<String, usize>,
     /// The keys we uploaded, for our ACI ("aci") or number ("pni").
     uploads: Vec<(String, serde_json::Value)>,
+    /// Our number's id, without its prefix.
+    pni: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Default)]
@@ -107,8 +109,13 @@ impl FakeServer {
         self.state().people.insert(who.to_owned(), person);
     }
 
-    /// Answers messages to someone, or `keys` of ours, with an error until
-    /// `accept`.
+    /// Our account's number has this id.
+    pub fn set_pni(&self, pni: Option<uuid::Uuid>) {
+        self.state().pni = pni;
+    }
+
+    /// Answers messages to someone, or our `keys` or those for our number
+    /// (`pni`), with an error until `accept`.
     pub fn refuse(&self, who: &str, status: u16, headers: &[&str]) {
         let headers = headers.iter().map(|&header| header.to_owned()).collect();
         self.state().refused.insert(who.to_owned(), (status, headers));
@@ -225,6 +232,10 @@ impl FakeServer {
             ("GET", ["", "v2", "keys", who, device]) => self.keys(who, device),
             ("GET", ["", "v2", "keys"]) => self.count_keys(query),
             ("PUT", ["", "v2", "keys"]) => self.take_keys(query, request.body()),
+            ("GET", ["", "v1", "accounts", "whoami"]) => {
+                let pni = self.state().pni;
+                (200, Vec::new(), Some(json!({"uuid": OUR_ACI, "pni": pni})))
+            }
             ("PUT", ["", "v1", "messages", who]) => self.take(who, request.body()),
             other => panic!("the fake server doesn't know {other:?}"),
         };
@@ -291,10 +302,12 @@ impl FakeServer {
 
     fn take_keys(&self, query: &str, body: &[u8]) -> Answer {
         let mut state = self.state();
-        if let Some((status, headers)) = state.refused.get("keys") {
+        let whose = query.strip_prefix("identity=").unwrap().to_owned();
+        if let Some((status, headers)) =
+            state.refused.get("keys").or_else(|| state.refused.get(&whose))
+        {
             return (*status, headers.clone(), None);
         }
-        let whose = query.strip_prefix("identity=").unwrap().to_owned();
         state.uploads.push((whose, serde_json::from_slice(body).unwrap()));
         (200, Vec::new(), None)
     }

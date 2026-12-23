@@ -18,6 +18,7 @@ use crate::messages::{
 use crate::safety::VerifiedState;
 use crate::text::{BodyRange, TextStyle};
 use crate::store::{Store, StoreError};
+use crate::unlinking::Former;
 
 const HOUR: u64 = 60 * 60 * 1000;
 const US: &str = "00000000-0000-4000-8000-000000000001";
@@ -114,7 +115,8 @@ impl Picture {
     }
 }
 
-pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
+/// With `unlinked`, the phone took the device off the account since.
+pub fn seed(data_dir: &Path, unlinked: bool) -> Result<(), StoreError> {
     let store = open(data_dir)?;
     let us = seed_account(&store)?;
     store.set_local_aci(us);
@@ -276,7 +278,12 @@ pub fn seed(data_dir: &Path) -> Result<(), StoreError> {
     seed_view_once(&store, us, now)?;
     seed_pins(&store, now)?;
     put_in_order(&store)?;
-    read_answered(&store)
+    read_answered(&store)?;
+    if unlinked {
+        let account = Account::load(&store)?.expect("seeded above");
+        store.forget_device(&Former::from(&account))?;
+    }
+    Ok(())
 }
 
 /// The chats are filled topic by topic: this gives their messages the

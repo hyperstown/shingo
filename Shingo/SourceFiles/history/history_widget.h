@@ -245,6 +245,7 @@ private:
 	not_null<ChatHelpers::EmojiButton*> _emoji;
 	not_null<SendButton*> _send;
 	not_null<Ui::FlatButton*> _unblock;
+	not_null<Ui::FlatButton*> _relink;
 	// A message request asks this instead of the composer.
 	not_null<Ui::RpWidget*> _request;
 	not_null<Ui::FlatLabel*> _requestText;

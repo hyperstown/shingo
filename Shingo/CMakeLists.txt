@@ -107,6 +107,8 @@ PRIVATE
     data/data_typing.h
     dialogs/dialogs_list.cpp
     dialogs/dialogs_list.h
+    dialogs/dialogs_notice.cpp
+    dialogs/dialogs_notice.h
     dialogs/dialogs_widget.cpp
     dialogs/dialogs_widget.h
     editor/photo_editor.cpp

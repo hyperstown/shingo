@@ -11,6 +11,24 @@ One Shingo runs for a data folder, like Telegram Desktop's `Sandbox`
 named after the folder, to show its window, and quits. One that's quitting
 closes the socket once its data is closed, and the new one goes on.
 
+## Linking
+
+- `provisioning.rs` shows the code and gets the account from the phone,
+  `account.rs` registers this device with it, and then the phone's
+  messages come in (`transfer.rs`), if it sends them.
+- Connecting (`connection.rs`) tells the server's final answers from
+  trouble that passes, like Desktop's `SocketManager`: once Signal
+  doesn't take this version anymore, it stops; when something else
+  connects as this device, it waits a minute.
+- When this device isn't linked anymore, the chats stay to be read, and
+  all that made it a device goes (`unlinking.rs`, Desktop's
+  `unlinkAndDisconnect`): keys, sessions, what waits to be sent and most
+  settings. A new table goes in one of the lists there.
+- Linked again to the same account (`Former`), the chats go on, unless
+  the phone's messages are to replace them (`Intro::RelinkBox`, Desktop's
+  `MaybeTransferModal`). Nothing here changes before the phone scanned
+  the code.
+
 ## Sending
 
 - What the user writes waits in `outbox` (`outbox.rs`, Signal-Desktop's
@@ -222,6 +240,11 @@ says there's something new (`Shared::sync_storage`):
   envelope may need them; `Shared::take_new_number` then changes our
   account, forgets what was issued for the old number and has the phone's
   keys replaced with our own. Envelopes for any other number are dropped.
+- Something sent to our number that doesn't decrypt may mean we missed
+  such a change, so its identity is compared with the server's
+  (`keys::check_number`, Desktop's `checkOurPniIdentityKey`). If it's
+  another, or the server refuses our number's keys, this device has to be
+  linked again.
 
 ## Groups
 

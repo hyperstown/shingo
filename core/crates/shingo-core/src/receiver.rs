@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 use base64::Engine as _;
 use libsignal_core::{Aci, DeviceId, Pni, ServiceId};
@@ -724,9 +725,15 @@ impl Receiver {
         let address = ProtocolAddress::new(sender.service_id.clone(), sender.device);
         let plaintext = match decrypt(&ciphertext, &address, &local_address, &store).await {
             Ok(plaintext) => plaintext,
+            Err(error) if error.is_ours() => return Err(error),
             Err(error) => {
-                if matches!(local, ServiceId::Aci(_)) && !error.is_ours() {
-                    self.ask_for_resend(envelope, &sender, &ciphertext, &error)?;
+                match local {
+                    ServiceId::Aci(_) => {
+                        self.ask_for_resend(envelope, &sender, &ciphertext, &error)?;
+                    }
+                    // Like Signal-Desktop, only our number's identity is
+                    // checked then.
+                    ServiceId::Pni(_) => self.wanted.number_check.store(true, Relaxed),
                 }
                 return Err(error);
             }
@@ -1112,7 +1119,7 @@ impl Receiver {
                     {
                         self.wanted
                             .own_profile
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                            .store(true, Relaxed);
                         self.wanted.profiles.notify_one();
                     }
                     _ => {}
@@ -1189,6 +1196,7 @@ impl Receiver {
         )?;
         let store = self.aci_store.for_number(key_pair, registration_id);
         *self.pni.lock().expect("not poisoned") = Some((pni, store));
+        self.wanted.number_check.store(false, Relaxed);
         self.wanted.keys.notify_one();
         Ok(())
     }
@@ -3472,6 +3480,26 @@ mod tests {
         assert_eq!(count("signed_prekeys WHERE identity = 'pni'"), 1);
         assert_eq!(count("kyber_prekeys WHERE identity = 'pni'"), 1);
         assert_eq!(count("sessions WHERE identity = 'pni'"), 1);
+
+        // One that doesn't decrypt says that ours may be another, until we
+        // hear of it.
+        let checking = || receiver.wanted.number_check.load(Relaxed);
+        let mut broken = proto::Envelope {
+            r#type: Some(envelope::Type::PrekeyMessage.into()),
+            destination_service_id: Some(first.service_id_string()),
+            source_service_id: Some(alice.address.name().to_owned()),
+            source_device_id: Some(1),
+            content: Some(vec![0x44; 20]),
+            client_timestamp: Some(5000),
+            ..Default::default()
+        };
+        assert!(receiver.process(&broken.encode_to_vec()).unwrap().is_empty());
+        assert!(!checking());
+        broken.destination_service_id = Some(second.service_id_string());
+        receiver.process(&broken.encode_to_vec()).unwrap_err();
+        assert!(checking());
+        number_changed(&receiver, "+15550000002", second, &seconds);
+        assert!(!checking());
     }
 
     #[tokio::test(flavor = "multi_thread")]

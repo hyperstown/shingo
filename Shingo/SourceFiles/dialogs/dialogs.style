@@ -85,6 +85,21 @@ dialogsConnectingRadial: InfiniteRadialAnimation(defaultInfiniteRadialAnimation)
 	size: size(14px, 14px);
 }
 dialogsConnectingRadialSkip: 8px;
+// Messages stopped coming until the user does something about it.
+dialogsNoticeMargin: margins(8px, 2px, 8px, 8px);
+dialogsNoticePadding: margins(14px, 10px, 14px, 11px);
+dialogsNoticeIconSkip: 14px;
+dialogsNoticeTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	style: semiboldTextStyle;
+}
+dialogsNoticeText: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	minWidth: 100px;
+}
+dialogsNoticeTextSkip: 2px;
+dialogsNoticeUnlinked: icon {{ "menu/devices", windowActiveTextFg }};
+dialogsNoticeExpired: icon {{ "menu/info", windowActiveTextFg }};
 dialogsMenuToggleLeft: 8px;
 dialogsHeaderStatusSkip: 8px;
 

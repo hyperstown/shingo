@@ -10,16 +10,21 @@ use libsignal_bridge_types::net::chat::{
 };
 use libsignal_bridge_types::support::BridgedError;
 use libsignal_core::{Aci, DeviceId};
-use libsignal_net::chat::{LanguageList, SendError};
+use libsignal_net::chat::{ConnectError, LanguageList, SendError};
 use libsignal_protocol::Timestamp;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::account::Account;
+use crate::net::NetError;
 use crate::receiver::Receiver;
 use crate::{Event, Shared};
 
-const MIN_BACKOFF: Duration = Duration::from_secs(1);
+const MIN_BACKOFF: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_secs(1)
+};
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Envelopes stored in one transaction, Signal-Desktop's
 /// decryptAndCacheBatcher's maxSize.
@@ -34,13 +39,25 @@ pub enum ConnectionState {
     /// Connected, still receiving queued messages.
     Updating,
     Offline,
+    /// Not linked to an account anymore.
+    Unlinked,
+    /// Signal doesn't take this version of Shingo anymore.
+    Expired,
 }
 
 pub(crate) enum Incoming {
     /// With no ack when it doesn't come from the server.
     Envelope(Bytes, Option<ServerMessageAck>),
     QueueEmpty,
-    Closed(Option<String>),
+    Closed(Closed),
+}
+
+/// Why the connection closed.
+#[derive(Default)]
+pub(crate) struct Closed {
+    cause: Option<String>,
+    /// Something else connected as this device.
+    elsewhere: bool,
 }
 
 struct Forwarder(mpsc::UnboundedSender<Incoming>);
@@ -63,16 +80,20 @@ impl ChatListener for Forwarder {
     fn received_server_timestamp(&mut self, _: Timestamp) {}
 
     fn connection_interrupted(&mut self, cause: Option<BridgedError<SendError>>) {
-        let _ = self.0.send(Incoming::Closed(cause.map(|e| e.0.to_string())));
+        let _ = self.0.send(Incoming::Closed(Closed {
+            elsewhere: matches!(&cause, Some(BridgedError(SendError::ConnectedElsewhere))),
+            cause: cause.map(|error| error.0.to_string()),
+        }));
     }
 }
 
-async fn connect(
-    shared: &Shared,
-    account: &Account,
-) -> Result<(Arc<AuthenticatedChatConnection>, mpsc::UnboundedReceiver<Incoming>), String> {
-    let aci = Aci::parse_from_service_id_string(&account.aci).ok_or("bad stored ACI")?;
-    let device_id = DeviceId::try_from(account.device_id).map_err(|_| "bad stored device id")?;
+type Connected = (Arc<AuthenticatedChatConnection>, mpsc::UnboundedReceiver<Incoming>);
+
+async fn connect(shared: &Shared, account: &Account) -> Result<Connected, NetError> {
+    let aci = Aci::parse_from_service_id_string(&account.aci)
+        .ok_or(NetError::Account("bad stored ACI"))?;
+    let device_id = DeviceId::try_from(account.device_id)
+        .map_err(|_| NetError::Account("bad stored device id"))?;
     let connection = AuthenticatedChatConnection::connect(
         shared.network.manager(),
         aci,
@@ -81,8 +102,7 @@ async fn connect(
         false,
         LanguageList::default(),
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
     let (sender, receiver) = mpsc::unbounded_channel();
     let connection = tokio::task::spawn_blocking(move || {
         connection.init_listener(Box::new(Forwarder(sender)));
@@ -101,7 +121,8 @@ fn ack(ack: Option<ServerMessageAck>) {
     }
 }
 
-/// Runs until the task is aborted, reconnecting whenever the socket drops.
+/// Connects, and again whenever the socket drops, until the server says that
+/// this device isn't linked anymore.
 pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>) {
     // What was kept last time because it couldn't be handled goes first.
     let retrying = receiver.clone();
@@ -110,15 +131,44 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         Ok(Err(error)) => log::error!("failed to handle kept envelopes: {error}"),
         Err(panic) => log::error!("handling kept envelopes panicked: {panic}"),
     }
+    let (shared, account) = (&shared, &account);
+    stay_connected(shared, &receiver, || connect(shared, account)).await;
+}
+
+/// How long until connecting again: longer when the server says so.
+fn next_try(error: &NetError, backoff: Duration) -> Duration {
+    match error {
+        NetError::Connect(ConnectError::RetryLater(later)) => {
+            backoff.max(Duration::from_secs(later.retry_after_seconds.into()))
+        }
+        _ => backoff,
+    }
+}
+
+/// Tells the server's final answers from trouble that passes, like the end
+/// of `authenticate` in Signal-Desktop's
+/// `ts/textsecure/SocketManager.preload.ts`.
+async fn stay_connected<F: Future<Output = Result<Connected, NetError>>>(
+    shared: &Arc<Shared>,
+    receiver: &Arc<Receiver>,
+    connect: impl Fn() -> F,
+) {
     let mut backoff = MIN_BACKOFF;
     loop {
         shared.set_connection_state(ConnectionState::Connecting);
-        let (connection, incoming) = match connect(&shared, &account).await {
+        let (connection, incoming) = match connect().await {
             Ok(connected) => connected,
+            Err(NetError::Connect(ConnectError::DeviceDeregistered)) => return,
+            Err(NetError::Connect(ConnectError::AppExpired)) => {
+                log::error!("Signal doesn't take this version of Shingo anymore");
+                shared.set_connection_state(ConnectionState::Expired);
+                return std::future::pending().await;
+            }
             Err(error) => {
-                log::warn!("chat connection failed: {error}, retrying in {backoff:?}");
+                let wait = next_try(&error, backoff);
+                log::warn!("chat connection failed: {error}, retrying in {wait:?}");
                 shared.set_connection_state(ConnectionState::Offline);
-                tokio::time::sleep(backoff).await;
+                tokio::time::sleep(wait).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
             }
@@ -128,11 +178,13 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
         *shared.chat.write().await = Some(connection.clone());
         shared.wanted.outbox.notify_one();
         shared.wanted.receipts.notify_one();
-        receive(&shared, &receiver, incoming).await;
+        let closed = receive(shared, receiver, incoming).await;
         *shared.chat.write().await = None;
         connection.disconnect().await;
         shared.set_connection_state(ConnectionState::Offline);
-        tokio::time::sleep(MIN_BACKOFF).await;
+        // Two that take the connection from each other don't do it all the
+        // time.
+        tokio::time::sleep(if closed.elsewhere { MAX_BACKOFF } else { MIN_BACKOFF }).await;
     }
 }
 
@@ -143,7 +195,7 @@ pub(crate) async fn receive(
     shared: &Arc<Shared>,
     receiver: &Arc<Receiver>,
     mut incoming: mpsc::UnboundedReceiver<Incoming>,
-) {
+) -> Closed {
     let mut caught_up = false;
     // Like Signal-Desktop's "App loaded - messages: N", for how long
     // catching up takes.
@@ -227,16 +279,77 @@ pub(crate) async fn receive(
                 shared.wanted.decryption_errors.notify_one();
                 shared.wanted.receipts.notify_one();
             }
-            Incoming::Closed(cause) => {
+            Incoming::Closed(closed) => {
                 log::info!(
                     "chat connection closed: {}",
-                    cause.as_deref().unwrap_or("locally")
+                    closed.cause.as_deref().unwrap_or("locally")
                 );
-                return;
+                return closed;
             }
         }
         if next.is_none() {
             next = incoming.recv().await;
         }
+    }
+    Closed::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use libsignal_net::infra::errors::RetryLater;
+
+    use super::*;
+    use crate::fake_server::{Us, a_moment};
+
+    /// Gives these answers to connecting, one after the other.
+    async fn answered(us: &Us, answers: impl IntoIterator<Item = ConnectError>) {
+        let answers = Mutex::new(answers.into_iter());
+        let receiver = Arc::new(us.receiver());
+        stay_connected(&us.shared, &receiver, || async {
+            let answer = answers.lock().unwrap().next();
+            Err(answer.expect("it goes on after the server's last word").into())
+        })
+        .await;
+        assert!(answers.lock().unwrap().next().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connecting_goes_on_until_we_are_unlinked() {
+        let us = Us::new();
+        answered(
+            &us,
+            [
+                ConnectError::Timeout,
+                ConnectError::AllAttemptsFailed,
+                ConnectError::DeviceDeregistered,
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_version_thats_too_old_stops_connecting() {
+        let us = Us::new();
+        tokio::select! {
+            () = answered(&us, [ConnectError::Timeout, ConnectError::AppExpired]) => {
+                panic!("we are still linked")
+            }
+            () = a_moment() => {}
+        }
+        let state = *us.shared.connection_state.lock().unwrap();
+        assert_eq!(state, ConnectionState::Expired);
+    }
+
+    #[test]
+    fn the_server_can_ask_to_wait_longer() {
+        let backoff = Duration::from_secs(8);
+        let asked = |retry_after_seconds| {
+            next_try(&ConnectError::from(RetryLater { retry_after_seconds }).into(), backoff)
+        };
+        assert_eq!(asked(100), Duration::from_secs(100));
+        assert_eq!(asked(1), backoff);
+        assert_eq!(next_try(&ConnectError::Timeout.into(), backoff), backoff);
     }
 }

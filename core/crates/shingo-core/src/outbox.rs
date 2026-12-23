@@ -631,6 +631,17 @@ impl Shared {
         self.push_conversation(conversation_id);
     }
 
+    /// Nothing that waits is sent anymore.
+    pub(crate) fn give_up_all(&self, error: &SendError) -> store::Result<()> {
+        for id in self.store.queued_since(i64::MAX as u64, None)? {
+            self.give_up(id, error)?;
+            if let Some(message) = self.store.message(id)? {
+                self.push_conversation(&message.conversation_id);
+            }
+        }
+        Ok(())
+    }
+
     fn give_up(&self, message_id: i64, error: &SendError) -> store::Result<()> {
         log::error!("giving up sending a message: {error}");
         self.store.fail_queued(message_id)?;

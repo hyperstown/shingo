@@ -32,7 +32,7 @@ Still to check against Signal-Desktop's code:
   receipts and syncs.
 - When profiles are refreshed, and people without a profile key.
 - Groups: change logs, credentials.
-- Linking: capabilities, device name, contacts sync, being unlinked.
+- Linking: capabilities, device name, contacts sync.
 - Calls, link previews, stickers, the history import.
 - Disappearing messages and deletes.
 

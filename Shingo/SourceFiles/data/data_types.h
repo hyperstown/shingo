@@ -8,6 +8,10 @@ enum class ConnectionState {
 	Connecting,
 	Updating,
 	Online,
+	// The phone took this device off the account.
+	Unlinked,
+	// Signal doesn't take this version of Shingo anymore.
+	Expired,
 };
 
 enum class MessageStatus {

@@ -52,6 +52,7 @@ mod storage;
 mod store;
 mod text;
 mod transfer;
+mod unlinking;
 mod unprocessed;
 mod unsupported;
 mod uploads;
@@ -73,8 +74,9 @@ use prost::Message as _;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
-use crate::account::Account;
+use crate::account::{Account, LinkError};
 use crate::connection::ConnectionState;
+use crate::keys::KeysError;
 use crate::link_previews::{NewLinkPreview, SignalLink};
 use crate::messages::{
     AttachmentKind, AttachmentState, Conversation, Message, NewAttachment, Page,
@@ -83,6 +85,7 @@ use crate::net::Network;
 use crate::outbox::Extras;
 use crate::outgoing::{Destination, Outbound, Outgoing, SendError};
 use crate::protocol_store::ProtocolStore;
+use crate::provisioning::ProvisioningError;
 use crate::receipts::ReceiptKind;
 use crate::receiver::Receiver;
 use crate::store::{IdentityKind, Store};
@@ -121,6 +124,10 @@ pub enum MessageRequestAnswer {
 pub enum Command {
     StartLinking {
         device_name: String,
+        /// Whether what's here stays, which goes with the account it's of;
+        /// otherwise the phone can send its messages.
+        #[serde(default)]
+        keep: bool,
     },
     CancelLinking,
     /// Tries the message transfer again after it failed.
@@ -725,7 +732,12 @@ pub enum Event {
         servers: Vec<calls::IceServer>,
     },
     LinkUrl { url: String },
-    LinkFailed { expired: bool, reason: String },
+    LinkFailed {
+        expired: bool,
+        /// It isn't the account whose chats are here.
+        other_account: bool,
+        reason: String,
+    },
     /// The phone's message history is coming: waiting for the phone,
     /// downloading or processing it, with how much of how many bytes.
     TransferProgress {
@@ -929,6 +941,9 @@ pub(crate) struct Wanted {
     pub contacts: tokio::sync::Notify,
     /// We're online, so our keys on the server can be checked.
     pub keys: tokio::sync::Notify,
+    /// Something sent to our number didn't decrypt, so that `keys` checks
+    /// whether its identity is still ours.
+    pub number_check: std::sync::atomic::AtomicBool,
     /// Our profile changed on another device; `profiles` wakes for it.
     pub own_profile: std::sync::atomic::AtomicBool,
     /// Our device's name, which the phone can change.
@@ -952,6 +967,11 @@ impl Wanted {
     }
 }
 
+/// Development runs with `SHINGO_OFFLINE` stay off the network.
+fn offline() -> bool {
+    std::env::var_os("SHINGO_OFFLINE").is_some()
+}
+
 struct Shared {
     runtime: tokio::runtime::Handle,
     queue: EventQueue,
@@ -961,6 +981,8 @@ struct Shared {
     chat: tokio::sync::RwLock<Option<Arc<AuthenticatedChatConnection>>>,
     connection_state: Mutex<ConnectionState>,
     session: Mutex<Option<JoinHandle<()>>>,
+    /// Set when the session finds that we have to be linked again.
+    given_up: tokio::sync::watch::Sender<bool>,
     outgoing: Mutex<Option<Arc<Outgoing>>>,
     /// Sends go out one at a time.
     send_queue: tokio::sync::Mutex<()>,
@@ -1040,6 +1062,7 @@ impl Shared {
             chat: tokio::sync::RwLock::new(None),
             connection_state: Mutex::new(ConnectionState::Offline),
             session: Mutex::new(None),
+            given_up: tokio::sync::watch::Sender::new(false),
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
             writing: Mutex::new(()),
@@ -1052,7 +1075,7 @@ impl Shared {
         })
     }
 
-    fn self_profile_event(&self, account: &Account) -> Event {
+    fn self_profile_event(&self, account: &AccountInfo) -> Event {
         let profile: SelfProfile = self
             .store
             .item(SELF_PROFILE_ITEM)
@@ -1083,13 +1106,23 @@ impl Shared {
     }
 
     /// Note to Self is always there to open, like Signal's.
-    fn ensure_note_to_self(&self, account: &Account) {
+    fn ensure_note_to_self(&self, account: &AccountInfo) {
         if let Err(error) = self
             .store
             .ensure_conversation(&account.aci, messages::ConversationKind::Direct)
         {
             log::error!("database error: {error}");
         }
+    }
+
+    /// The UI shows the chats of an account.
+    fn show_account(&self, account: AccountInfo) {
+        self.ensure_note_to_self(&account);
+        let profile = self.self_profile_event(&account);
+        self.queue.push(Event::Linked { account });
+        self.queue.push(profile);
+        self.queue.push(self.preferred_reactions_event());
+        self.queue.push(Event::phone_settings(&self.store));
     }
 
     /// Where a linked account goes: first through the messages the phone
@@ -1110,14 +1143,9 @@ impl Shared {
     }
 
     fn enter(self: &Arc<Self>, account: Account) {
-        self.ensure_note_to_self(&account);
-        self.queue.push(Event::Linked {
-            account: (&account).into(),
-        });
-        self.queue.push(self.self_profile_event(&account));
-        self.queue.push(self.preferred_reactions_event());
-        self.queue.push(Event::phone_settings(&self.store));
-        if std::env::var_os("SHINGO_OFFLINE").is_some() {
+        self.set_connection_state(ConnectionState::Offline);
+        self.show_account((&account).into());
+        if offline() {
             log::warn!("SHINGO_OFFLINE is set, not connecting");
             // Development aid for screenshots: shown as connected.
             if std::env::var_os("SHINGO_FAKE_ONLINE").is_some() {
@@ -1271,7 +1299,7 @@ impl Shared {
         }
         let shared = self.clone();
         self.runtime.spawn(async move {
-            if std::env::var_os("SHINGO_OFFLINE").is_some() {
+            if offline() {
                 log::warn!("SHINGO_OFFLINE is set, not unlinking");
             } else if let Ok(Some(account)) = Account::load(&shared.store)
                 && let Err(error) = account::unlink(&shared.network, &account).await
@@ -1325,13 +1353,11 @@ impl Shared {
     }
 
     fn push_account(&self, account: &Account) {
-        self.queue.extend([
-            Event::AccountChanged {
-                account: account.into(),
-            },
-            self.self_profile_event(account),
-        ]);
-        self.push_conversation(&account.aci);
+        let account = AccountInfo::from(account);
+        let id = account.aci.clone();
+        let profile = self.self_profile_event(&account);
+        self.queue.extend([Event::AccountChanged { account }, profile]);
+        self.push_conversation(&id);
     }
 
     /// Our account even before the session starts, or without one.
@@ -1544,7 +1570,7 @@ impl Shared {
         if let Err(error) = saved {
             log::error!("failed to store our profile: {error}");
         }
-        self.queue.push(self.self_profile_event(account));
+        self.queue.push(self.self_profile_event(&account.into()));
         true
     }
 
@@ -1946,7 +1972,7 @@ impl Shared {
             Event::Conversations { conversations }
         });
         if synced.account {
-            self.queue.push(self.self_profile_event(account));
+            self.queue.push(self.self_profile_event(&account.into()));
             self.queue.push(self.preferred_reactions_event());
             self.queue.push(Event::phone_settings(&self.store));
         }
@@ -4734,7 +4760,12 @@ impl Shared {
             if let Err(error) = self.take_new_number() {
                 log::error!("database error: {error}");
             }
-            if keys::until_next_check(&self.store, now_millis()) > 0 {
+            let refresh = keys::until_next_check(&self.store, now_millis()) == 0;
+            // What the phone changed may still be on its way until we have
+            // all the server had for us.
+            let check = self.wanted.number_check.load(std::sync::atomic::Ordering::Relaxed)
+                && *self.connection_state.lock().expect("not poisoned") == ConnectionState::Online;
+            if !refresh && !check {
                 continue;
             }
             let (Some(chat), Some(account)) = (self.chat.read().await.clone(), self.account())
@@ -4742,8 +4773,25 @@ impl Shared {
                 self.wanted.keys.notified().await;
                 continue;
             };
-            if let Err(error) = keys::refresh(&chat, &self.store, &account, now_millis()).await {
-                log::warn!("failed to refresh our keys: {error}");
+            let result = async {
+                if check {
+                    keys::check_number(&chat, &account).await?;
+                    self.wanted
+                        .number_check
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+                if refresh {
+                    keys::refresh(&chat, &self.store, &account, now_millis()).await?;
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {}
+                Err(error @ KeysError::NotOurNumber) => {
+                    return self.give_device_up(&error.to_string());
+                }
+                Err(error) => log::warn!("failed to refresh our keys: {error}"),
             }
         }
     }
@@ -5076,24 +5124,32 @@ impl Shared {
         if let Err(error) = self.request_syncs() {
             log::error!("database error: {error}");
         }
+        self.given_up.send_replace(false);
         let shared = self.clone();
         let task = self.runtime.spawn(async move {
             // They end with the session: dropping the set aborts them.
             let mut workers = tokio::task::JoinSet::new();
+            shared.keep_house(&mut workers);
             workers.spawn(shared.clone().refresh_profiles());
             workers.spawn(shared.clone().refresh_groups());
             workers.spawn(shared.clone().sync_storage());
-            workers.spawn(shared.clone().download_attachments());
-            workers.spawn(shared.clone().expire_messages());
             workers.spawn(shared.clone().sync_contacts());
             workers.spawn(shared.clone().refresh_keys());
             workers.spawn(shared.clone().refresh_device_name());
             workers.spawn(shared.clone().run_decryption_errors());
-            workers.spawn(shared.clone().sweep());
             workers.spawn(shared.clone().run_outbox());
             workers.spawn(shared.clone().run_receipts());
-            shared.wanted.attachments.notify_one();
-            connection::run(shared, account, receiver).await;
+            let mut given_up = shared.given_up.subscribe();
+            let given_up = async {
+                let _ = given_up.wait_for(|given_up| *given_up).await;
+            };
+            tokio::select! {
+                () = connection::run(shared.clone(), account, receiver) => {}
+                () = given_up => {}
+            }
+            workers.shutdown().await;
+            shared.clone().unlinked().await;
+            shared.stay_unlinked().await;
         });
         if let Some(previous) = self.session.lock().expect("not poisoned").replace(task) {
             previous.abort();
@@ -5134,7 +5190,7 @@ impl Core {
         std::fs::create_dir_all(&data_dir).map_err(StartError::DataDir)?;
         let database = data_dir.join("shingo.db");
         // Development runs leave the keychain alone.
-        let keychain = std::env::var_os("SHINGO_OFFLINE").is_none();
+        let keychain = !offline();
         let key =
             database_key::load_or_create(&data_dir, store::is_encrypted(&database)?, keychain)?;
         let store = Arc::new(Store::open(&database, &key)?);
@@ -5155,6 +5211,7 @@ impl Core {
             log::info!("{stale} attachments too old to download wait to be asked for");
         }
         let account = Account::load(&store)?;
+        let former = unlinking::Former::load(&store)?;
         // Files kept before Shingo encrypted them; they read as they are
         // until then.
         let encrypting = store.clone();
@@ -5171,9 +5228,10 @@ impl Core {
             shared,
             linking: Mutex::new(None),
         };
-        match account {
-            Some(account) => core.shared.linked(account),
-            None => core.shared.queue.push(Event::NeedsLinking),
+        match (account, former) {
+            (Some(account), _) => core.shared.linked(account),
+            (None, Some(former)) => core.shared.show_former(&former),
+            (None, None) => core.shared.queue.push(Event::NeedsLinking),
         }
         Ok(core)
     }
@@ -5193,7 +5251,7 @@ impl Core {
 
     pub fn send(&self, command: Command) {
         match command {
-            Command::StartLinking { device_name } => self.start_linking(device_name),
+            Command::StartLinking { device_name, keep } => self.start_linking(device_name, keep),
             Command::CancelLinking => self.cancel_linking(),
             Command::RetryTransfer => self.shared.retry_transfer(),
             Command::SetBlocked {
@@ -5955,31 +6013,39 @@ impl Core {
             .collect()
     }
 
-    fn start_linking(&self, device_name: String) {
+    /// Shows codes for the phone to scan, until it did. With `keep`, it has
+    /// to be the account whose chats are here.
+    fn start_linking(&self, device_name: String, keep: bool) {
         self.cancel_linking();
         let shared = self.shared.clone();
         let task = self.runtime.spawn(async move {
             let queue = &shared.queue;
-            let message = provisioning::provision(&shared.network, |url| {
-                queue.push(Event::LinkUrl { url });
-            })
+            if offline() {
+                log::warn!("SHINGO_OFFLINE is set, showing a made up code");
+                let url = provisioning::made_up_url();
+                return queue.push(Event::LinkUrl { url });
+            }
+            let result = async {
+                let message = provisioning::provision(&shared.network, !keep, |url| {
+                    queue.push(Event::LinkUrl { url });
+                })
+                .await?;
+                account::link_device(&shared.network, &shared.store, message, &device_name, keep)
+                    .await
+            }
             .await;
-            let result = match message {
-                Ok(message) => {
-                    account::link_device(&shared.network, &shared.store, message, &device_name)
-                        .await
-                        .map_err(|error| (false, error.to_string()))
-                }
-                Err(provisioning::ProvisioningError::Expired) => {
-                    Err((true, "the QR code expired".to_owned()))
-                }
-                Err(error) => Err((false, error.to_string())),
-            };
             match result {
                 Ok(account) => shared.linked(account),
-                Err((expired, reason)) => {
-                    log::error!("linking failed: {reason}");
-                    queue.push(Event::LinkFailed { expired, reason });
+                Err(error) => {
+                    log::error!("linking failed: {error}");
+                    queue.push(Event::LinkFailed {
+                        expired: matches!(
+                            error,
+                            LinkError::Provisioning(ProvisioningError::Expired)
+                        ),
+                        other_account: matches!(error, LinkError::OtherAccount),
+                        reason: error.to_string(),
+                    });
                 }
             }
         });

@@ -44,7 +44,8 @@ constexpr auto kScreenshotDelay = crl::time(1500);
 // open menus) to images and quits. SHINGO_SCREENSHOT_CLICK lists steps to do first, one per
 // delay, separated by ';': "x,y" clicks there, "r:x,y" asks for the context
 // menu there, "menu:Text" picks that item of the open menu, "m:x,y" clicks
-// there in the open menu, "key:Up" presses a key in the focused widget.
+// there in the open menu, "w:x,y" in a chat or call window that's open
+// next to this one, "key:Up" presses a key in the focused widget.
 // "d:x,y" presses the mouse there and holds it, "v:x,y" moves it while
 // held and "u:x,y" releases it. "s:x,y,delta" turns the mouse wheel
 // there, up for a positive delta (120 is one notch). "text:..." types the

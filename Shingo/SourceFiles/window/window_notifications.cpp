@@ -301,7 +301,8 @@ void Notifications::show(
 	};
 	if (_capabilities.contains(u"inline-reply"_q)
 		&& conversation
-		&& conversation->canWrite()) {
+		&& conversation->canWrite()
+		&& !_session->service()->unlinked()) {
 		actions << u"inline-reply"_q << u"Reply"_q;
 	}
 	auto hints = QVariantMap{
@@ -457,11 +458,11 @@ void Notifications::notificationReplied(uint id, const QString &text) {
 	}
 	const auto conversationId = i->first;
 	const auto conversation = _session->conversation(conversationId);
-	if (!conversation || !conversation->canWrite()) {
+	const auto service = _session->service();
+	if (!conversation || !conversation->canWrite() || service->unlinked()) {
 		_activations.fire_copy(conversationId);
 		return;
 	}
-	const auto service = _session->service();
 	service->sendText(conversationId, { text.trimmed() });
 	service->markRead(conversationId);
 }

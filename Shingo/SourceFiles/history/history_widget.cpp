@@ -24,6 +24,7 @@
 #include "history/history_poll_box.h"
 #include "history/history_voice_record.h"
 #include "info/info_safety_box.h"
+#include "intro/intro_link.h"
 #include "media/media_files.h"
 #include "media/media_player.h"
 #include "media/media_prepare.h"
@@ -110,6 +111,17 @@ constexpr auto kMaxTextBytes = 64 * 1024;
 	return (conversation.unread > 0)
 		|| (conversation.unreadReactions > 0)
 		|| (conversation.unreadEdits > 0);
+}
+
+// Why only others write in a group we're not about to join.
+[[nodiscard]] QString ReadOnlyText(const Data::Conversation &conversation) {
+	return (conversation.invited || conversation.requesting)
+		? QString()
+		: conversation.left
+		? u"You can't send messages to this group because you're no longer a member."_q
+		: (conversation.announcementsOnly && !conversation.admin)
+		? u"Only admins can send messages."_q
+		: QString();
 }
 
 [[nodiscard]] QString Status(const Data::Conversation &conversation) {
@@ -270,6 +282,10 @@ Widget::Widget(
 	_composer.get(),
 	u"Unblock"_q,
 	st::historyUnblock))
+, _relink(Ui::CreateChild<Ui::FlatButton>(
+	_composer.get(),
+	u"Link Shingo again"_q,
+	st::historyRelink))
 , _request(Ui::CreateChild<Ui::RpWidget>(_composer.get()))
 , _requestText(Ui::CreateChild<Ui::FlatLabel>(
 	_request.get(),
@@ -648,21 +664,12 @@ void Widget::setupComposer() {
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_composer);
 		const auto conversation = _session->conversation(_id);
-		const auto readOnly = conversation
-			&& !conversation->left
-			&& conversation->announcementsOnly
-			&& !conversation->admin;
-		if (conversation
-			&& (conversation->left || readOnly)
-			&& _request->isHidden()
-			&& _unblock->isHidden()) {
+		if (conversation && _request->isHidden() && _unblock->isHidden()) {
 			p.setFont(st::normalFont);
 			p.setPen(st::historyComposeAreaFgService);
 			p.drawText(
 				_composer->rect(),
-				(readOnly
-					? u"Only admins can send messages."_q
-					: u"You can't send messages to this group because you're no longer a member."_q),
+				ReadOnlyText(*conversation),
 				QTextOption(Qt::AlignCenter));
 		}
 	}, _composer->lifetime());
@@ -723,6 +730,18 @@ void Widget::setupComposer() {
 	_unblock->setClickedCallback([=] {
 		_session->service()->setBlocked(_id, false);
 	});
+	_relink->setClickedCallback([=] {
+		_showBox(Box(Intro::RelinkBox, _session->service()));
+	});
+	_session->service()->connectionStateValue(
+	) | rpl::map([](Data::ConnectionState state) {
+		return (state == Data::ConnectionState::Unlinked);
+	}) | rpl::distinct_until_changed(
+	) | rpl::skip(1) | rpl::on_next([=] {
+		cancelEditing();
+		cancelReplying();
+		updateTitle();
+	}, _relink->lifetime());
 	_requestAccept->setClickedCallback([=] {
 		_session->service()->answerMessageRequest(
 			_id,
@@ -1175,6 +1194,10 @@ void Widget::cancelReplying() {
 
 void Widget::chooseForwardTarget(const Data::Message &message) {
 	const auto session = _session;
+	if (session->service()->unlinked()) {
+		_showBox(Box(Intro::RelinkBox, session->service()));
+		return;
+	}
 	const auto id = message.id;
 	const auto weak = QPointer<QWidget>(this);
 	_showBox(Box(ForwardBox, session, [=](const QString &conversationId) {
@@ -1851,10 +1874,15 @@ void Widget::updateTitle() {
 	_title->setText(conversation ? conversation->title : QString());
 	updateStatus();
 	const auto sending = canSend();
+	const auto unlinked = _session->service()->unlinked();
 	const auto timer = conversation ? conversation->expireTimer : 0;
-	_unblock->setVisible(conversation && conversation->blocked);
+	_unblock->setVisible(conversation && conversation->blocked && !unlinked);
+	_relink->setVisible(conversation
+		&& unlinked
+		&& ReadOnlyText(*conversation).isEmpty());
 	updateRequest();
 	_callButton->setVisible(conversation
+		&& !unlinked
 		&& !conversation->blocked
 		&& !conversation->left
 		&& conversation->accepted
@@ -1915,7 +1943,8 @@ void Widget::askAboutHeldUp() {
 
 bool Widget::canSend() const {
 	const auto conversation = _session->conversation(_id);
-	return !conversation || conversation->canWrite();
+	return !_session->service()->unlinked()
+		&& (!conversation || conversation->canWrite());
 }
 
 void Widget::updateRequest() {
@@ -1923,6 +1952,7 @@ void Widget::updateRequest() {
 	const auto requesting = conversation && conversation->requesting;
 	const auto request = conversation
 		&& !conversation->blocked
+		&& !_session->service()->unlinked()
 		&& (requesting
 			|| conversation->invited
 			|| (!conversation->accepted && !conversation->left));
@@ -2194,7 +2224,13 @@ void Widget::updateGeometry() {
 	_composer->setGeometry(cardLeft, cardBottom - composer, cardWidth, composer);
 	// Buttons filling it stay clear of the round corners and the outline.
 	const auto line = st::lineWidth;
-	_unblock->setGeometry(radius, line, cardWidth - 2 * radius, composer - 2 * line);
+	for (const auto button : { _unblock, _relink }) {
+		button->setGeometry(
+			radius,
+			line,
+			cardWidth - 2 * radius,
+			composer - 2 * line);
+	}
 	_request->moveToLeft(0, 0);
 	_attach->moveToLeft(0, composer - _attach->height());
 	_field->moveToLeft(_attach->width(), FieldVerticalSkip());

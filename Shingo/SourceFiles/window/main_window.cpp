@@ -57,9 +57,18 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 		case Core::State::Starting:
 			showContent(nullptr);
 			break;
-		case Core::State::NeedsLinking:
-			showContent(object_ptr<Intro::LinkWidget>(body(), _service));
-			break;
+		case Core::State::Relinking:
+			Activate(this);
+			[[fallthrough]];
+		case Core::State::NeedsLinking: {
+			auto link = object_ptr<Intro::LinkWidget>(body(), _service);
+			const auto raw = link.data();
+			_title->spaceValue(
+			) | rpl::on_next([=](TitleControlsSpace space) {
+				raw->setTitleControlsSkip(space.left);
+			}, raw->lifetime());
+			showContent(std::move(link));
+		} break;
 		case Core::State::Transferring:
 			showContent(object_ptr<Intro::TransferWidget>(
 				body(),
@@ -252,6 +261,8 @@ void MainWindow::destroyLayer() {
 }
 
 void MainWindow::showContent(object_ptr<Ui::RpWidget> content) {
+	// Boxes are about what was shown.
+	destroyLayer();
 	_content = std::move(content);
 	if (!_content) {
 		return;

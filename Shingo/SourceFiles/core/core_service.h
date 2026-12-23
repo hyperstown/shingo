@@ -12,6 +12,8 @@ namespace Core {
 enum class State {
 	Starting,
 	NeedsLinking,
+	// Unlinked, and the user links this device again.
+	Relinking,
 	// The phone's messages come in after linking, before anything else.
 	Transferring,
 	Linked,
@@ -48,6 +50,8 @@ struct PhoneSettings {
 
 struct LinkFailure {
 	bool expired = false;
+	// It isn't the account whose chats are here.
+	bool otherAccount = false;
 	QString reason;
 };
 
@@ -117,6 +121,10 @@ public:
 
 	void startLinking(const QString &deviceName);
 	void cancelLinking();
+	// Links this device again once it's unlinked. The chats here stay with
+	// `keep`, otherwise the phone's messages replace them.
+	void relink(bool keep);
+	void cancelRelinking();
 	[[nodiscard]] rpl::producer<QString> linkUrls() const;
 	[[nodiscard]] rpl::producer<LinkFailure> linkFailures() const;
 
@@ -127,6 +135,8 @@ public:
 	void cancelTransfer();
 
 	[[nodiscard]] rpl::producer<Data::ConnectionState> connectionStateValue() const;
+	// What's here can only be read then.
+	[[nodiscard]] bool unlinked() const;
 	// New messages so far while catching up, 0 once it's done.
 	[[nodiscard]] rpl::producer<int> catchingUpValue() const;
 
@@ -430,6 +440,7 @@ private:
 	ShingoCore *_core = nullptr;
 	QString _startError;
 	rpl::variable<State> _state = State::Starting;
+	bool _relinkKeeps = false;
 	AccountInfo _account;
 	rpl::event_stream<> _accountChanges;
 	rpl::event_stream<FetchedLinkPreview> _linkPreviewFetched;

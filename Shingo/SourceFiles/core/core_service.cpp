@@ -18,6 +18,10 @@ namespace {
 		? State::Updating
 		: (state == u"online"_q)
 		? State::Online
+		: (state == u"unlinked"_q)
+		? State::Unlinked
+		: (state == u"expired"_q)
+		? State::Expired
 		: State::Offline;
 }
 
@@ -597,6 +601,7 @@ void Service::handleEvent(const QCborMap &event) {
 	} else if (type == u"link_failed"_q) {
 		_linkFailures.fire({
 			.expired = event[u"expired"_q].toBool(),
+			.otherAccount = event[u"other_account"_q].toBool(),
 			.reason = event[u"reason"_q].toString(),
 		});
 	} else if (type == u"transfer_progress"_q) {
@@ -928,11 +933,25 @@ void Service::startLinking(const QString &deviceName) {
 	send(QCborMap{
 		{ u"type"_q, u"start_linking"_q },
 		{ u"device_name"_q, deviceName },
+		{ u"keep"_q, (state() == State::Relinking) && _relinkKeeps },
 	});
 }
 
 void Service::cancelLinking() {
 	send(QCborMap{ { u"type"_q, u"cancel_linking"_q } });
+}
+
+void Service::relink(bool keep) {
+	if (unlinked()) {
+		_relinkKeeps = keep;
+		_state = State::Relinking;
+	}
+}
+
+void Service::cancelRelinking() {
+	if (state() == State::Relinking) {
+		_state = State::Linked;
+	}
 }
 
 rpl::producer<QString> Service::linkUrls() const {
@@ -961,6 +980,10 @@ void Service::cancelTransfer() {
 
 rpl::producer<Data::ConnectionState> Service::connectionStateValue() const {
 	return _connectionState.value();
+}
+
+bool Service::unlinked() const {
+	return (_connectionState.current() == Data::ConnectionState::Unlinked);
 }
 
 rpl::producer<int> Service::catchingUpValue() const {

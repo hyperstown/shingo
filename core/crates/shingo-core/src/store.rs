@@ -988,7 +988,7 @@ impl Store {
 }
 
 /// The tables with our data.
-fn tables(connection: &Connection) -> Result<Vec<String>> {
+pub(crate) fn tables(connection: &Connection) -> Result<Vec<String>> {
     let mut statement = connection.prepare(
         "SELECT name FROM pragma_table_list
          WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'",

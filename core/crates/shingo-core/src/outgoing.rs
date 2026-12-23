@@ -93,6 +93,8 @@ pub enum SendError {
     Server(String),
     #[error("it couldn't be sent for a day")]
     Expired,
+    #[error("this device isn't linked anymore")]
+    Unlinked,
     /// The server understood the request and won't have it.
     #[error("refused: {0}")]
     Refused(String),
@@ -125,6 +127,7 @@ impl SendError {
             | Self::NotGroupMember
             | Self::Blocked
             | Self::Expired
+            | Self::Unlinked
             | Self::Refused(_)
             | Self::Protocol(_)
             | Self::Curve(_) => false,

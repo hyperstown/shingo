@@ -5,6 +5,8 @@
 #include "core/core_service.h"
 #include "data/data_session.h"
 #include "dialogs/dialogs_list.h"
+#include "dialogs/dialogs_notice.h"
+#include "intro/intro_link.h"
 #include "window/window_theme.h"
 #include "window/window_title.h"
 #include "ui/widgets/buttons.h"
@@ -12,9 +14,11 @@
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/effects/radial_animation.h"
+#include "ui/layers/generic_box.h"
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "ui/userpic.h"
+#include <QtGui/QDesktopServices>
 #include <QtWidgets/QTextEdit>
 #include "styles/palette.h"
 #include "styles/style_dialogs.h"
@@ -24,6 +28,9 @@
 
 namespace Dialogs {
 namespace {
+
+const auto kLatestRelease
+	= u"https://github.com/hyperstown/shingo/releases/latest"_q;
 
 [[nodiscard]] QString ConnectionStatusText(
 		Data::ConnectionState state,
@@ -37,7 +44,9 @@ namespace {
 		: (messages == 1)
 		? u"Updating… 1 new message"_q
 		: u"Updating… %1 new messages"_q.arg(QLocale().toString(messages));
-	case State::Online: return QString();
+	case State::Online:
+	case State::Unlinked:
+	case State::Expired: return QString();
 	}
 	Unexpected("State in ConnectionStatusText.");
 }
@@ -79,8 +88,11 @@ Widget::Widget(
 	setupSearchIn();
 	setupList();
 	setupConnectionState();
+	setupNotice();
 	showArchive(false);
 }
+
+Widget::~Widget() = default;
 
 void Widget::setupHeader() {
 	_menu->setClickedCallback([=] {
@@ -273,6 +285,11 @@ void Widget::updateListGeometry() {
 		_searchIn->setGeometry(0, top, size.width(), _searchIn->height());
 		top += _searchIn->height();
 	}
+	if (_notice) {
+		_notice->resizeToWidth(size.width());
+		_notice->moveToLeft(0, top);
+		top += _notice->height();
+	}
 	_scroll->setGeometry(0, top, size.width(), size.height() - top);
 	_list->resizeToWidth(size.width());
 	_empty->resizeToWidth(std::min(size.width(), st::dialogsEmpty.minWidth));
@@ -338,6 +355,39 @@ void Widget::setupConnectionState() {
 		state->moveToLeft(margin, size.height() - state->height() - margin);
 		state->raise();
 	}, state->lifetime());
+}
+
+void Widget::setupNotice() {
+	const auto service = _session->service();
+	service->connectionStateValue(
+	) | rpl::on_next([=](Data::ConnectionState state) {
+		using State = Data::ConnectionState;
+		_notice = nullptr;
+		if (state == State::Unlinked) {
+			_notice = base::make_unique_q<Notice>(
+				this,
+				st::dialogsNoticeUnlinked,
+				u"Unlinked"_q,
+				u"Click to link Shingo to your phone again."_q);
+			_notice->setClickedCallback([=] {
+				_showBox(Box(Intro::RelinkBox, service));
+			});
+		} else if (state == State::Expired) {
+			_notice = base::make_unique_q<Notice>(
+				this,
+				st::dialogsNoticeExpired,
+				u"This version is too old"_q,
+				u"Signal doesn't take it anymore. Click to get the latest "
+					"one."_q);
+			_notice->setClickedCallback([] {
+				QDesktopServices::openUrl(QUrl(kLatestRelease));
+			});
+		}
+		if (_notice) {
+			_notice->show();
+		}
+		updateListGeometry();
+	}, lifetime());
 }
 
 void Widget::showArchive(bool shown) {

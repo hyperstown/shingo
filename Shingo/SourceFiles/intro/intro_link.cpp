@@ -5,6 +5,8 @@
 #include "qr/qr_generate.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/radial_animation.h"
+#include "ui/layers/generic_box.h"
+#include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
@@ -12,6 +14,8 @@
 #include "ui/painter.h"
 #include "ui/qt_object_factory.h"
 #include "styles/palette.h"
+#include "styles/style_dialogs.h"
+#include "styles/style_layers.h"
 #include "styles/style_shingo.h"
 #include "styles/style_widgets.h"
 
@@ -168,11 +172,32 @@ LinkWidget::LinkWidget(QWidget *parent, not_null<Core::Service*> service)
 : RpWidget(parent)
 , _service(service) {
 	setupControls();
+	if (_service->state() == Core::State::Relinking) {
+		setupBack();
+	}
 	start();
 }
 
 LinkWidget::~LinkWidget() {
 	_service->cancelLinking();
+}
+
+void LinkWidget::setTitleControlsSkip(int skip) {
+	_titleControlsSkip = skip;
+}
+
+void LinkWidget::setupBack() {
+	const auto back = Ui::CreateChild<Ui::IconButton>(this, st::dialogsBack);
+	back->setClickedCallback([service = _service] {
+		// It takes this widget away.
+		crl::on_main(service, [=] { service->cancelRelinking(); });
+	});
+	_titleControlsSkip.value(
+	) | rpl::on_next([=](int skip) {
+		back->moveToLeft(
+			skip + st::dialogsMenuToggleLeft,
+			(st::dialogsHeaderHeight - back->height()) / 2);
+	}, back->lifetime());
 }
 
 void LinkWidget::start() {
@@ -251,6 +276,8 @@ void LinkWidget::setupControls() {
 	) | rpl::on_next([=](const Core::LinkFailure &failure) {
 		error->setText(failure.expired
 			? u"The code expired."_q
+			: failure.otherAccount
+			? u"The chats here belong to another account."_q
 			: (u"Couldn't link: "_q + failure.reason));
 		error->show();
 		retry->show();
@@ -268,6 +295,30 @@ void LinkWidget::setupControls() {
 			(size.width() - retryWidth) / 2,
 			st::linkErrorTop + error->height() + st::linkRetrySkip);
 	}, retry->lifetime());
+}
+
+void RelinkBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Core::Service*> service) {
+	box->setTitle(rpl::single(u"Link Shingo again"_q));
+	box->setWidth(st::boxWideWidth);
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(TextWithEntities{ u"You can keep the chats on this "
+			"computer as they are, or transfer your phone's message "
+			"history, which will "_q }.append(
+				Ui::Text::Bold(u"replace"_q)
+			).append(u" them. A transfer brings the media of the last 45 "
+				"days."_q)),
+		st::boxLabel));
+	const auto relink = [=](bool keep) {
+		box->closeBox();
+		// The chats' windows close then, and this box may be in one.
+		crl::on_main(service, [=] { service->relink(keep); });
+	};
+	box->addButton(rpl::single(u"Keep chats"_q), [=] { relink(true); });
+	box->addButton(rpl::single(u"Transfer"_q), [=] { relink(false); });
+	box->addLeftButton(rpl::single(u"Cancel"_q), [=] { box->closeBox(); });
 }
 
 } // namespace Intro

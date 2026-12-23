@@ -555,6 +555,9 @@ historyRequestAccept: FlatButton(historyUnblock) {
 	color: lightButtonFg;
 	overColor: lightButtonFgOver;
 }
+// In place of the composer once this device is unlinked.
+historyRelink: FlatButton(historyRequestAccept) {
+}
 
 historySend: IconButton(defaultIconButton) {
 	width: 44px;

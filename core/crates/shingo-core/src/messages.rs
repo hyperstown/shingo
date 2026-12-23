@@ -914,12 +914,9 @@ impl Store {
             )?;
             return Ok(());
         }
-        // As `notify_sql` reads them.
-        for (item, value) in [
-            ("notify_calls", calls),
-            ("notify_mentions", mentions),
-            ("notify_replies", replies),
-        ] {
+        for (item, value) in
+            NOTIFY_WHILE_MUTED_ITEMS.into_iter().zip([calls, mentions, replies])
+        {
             match value {
                 Some(value) => self.put_item(item, &value)?,
                 None => self.remove_item(item)?,
@@ -3109,6 +3106,10 @@ pub const MAX_PINNED: u32 = 4;
 
 /// The phone's "keep muted chats archived" setting.
 pub(crate) const KEEP_MUTED_ARCHIVED_ITEM: &str = "keep_muted_chats_archived";
+/// What comes through in any muted chat: calls, mentions and replies, as
+/// `notify_sql` reads them.
+pub(crate) const NOTIFY_WHILE_MUTED_ITEMS: [&str; 3] =
+    ["notify_calls", "notify_mentions", "notify_replies"];
 
 /// What a message deleted for everyone shows in the chat list.
 const DELETED_NOTICE: &str = "This message was deleted.";

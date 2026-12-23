@@ -11,6 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
+use libsignal_core::Pni;
 use libsignal_net::chat::Request;
 use libsignal_protocol::{
     GenericSignedPreKey as _, IdentityKeyPair, KeyPair, KyberPreKeyId, KyberPreKeyRecord, PreKeyId,
@@ -57,6 +58,9 @@ pub enum KeysError {
     NoAnswer(String),
     #[error("the server answered with {0}")]
     Status(StatusCode),
+    /// Our number isn't ours anymore, or has another identity.
+    #[error("the server has something else for our number")]
+    NotOurNumber,
     #[error(transparent)]
     Protocol(#[from] libsignal_protocol::SignalProtocolError),
     #[error(transparent)]
@@ -179,10 +183,44 @@ pub async fn refresh(
         let replace = store.item(REPLACE_NUMBERS_ITEM)?.unwrap_or_default();
         match refresh_identity(chat, store, IdentityKind::Pni, pni, replace, now).await {
             Ok(()) => store.remove_item(REPLACE_NUMBERS_ITEM)?,
+            Err(KeysError::Status(
+                StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY,
+            )) => return Err(KeysError::NotOurNumber),
             Err(error) => log::warn!("failed to refresh our number's keys: {error}"),
         }
     }
     NextCheck::save(store, now + CHECK_INTERVAL)
+}
+
+/// Whether our number is still ours, with the identity we have for it: if
+/// not, we missed a change of it. Mirrors Signal-Desktop's
+/// `checkOurPniIdentityKey`.
+pub async fn check_number(chat: &AuthenticatedChatConnection, account: &Account) -> Result<()> {
+    #[derive(Deserialize)]
+    struct WhoAmI {
+        pni: Option<uuid::Uuid>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Published {
+        identity_key: String,
+    }
+
+    let (Some(pni), Some(identity)) = (&account.pni, &account.pni_identity) else {
+        return Ok(());
+    };
+    let answer = request(chat, Method::GET, "/v1/accounts/whoami", None).await?;
+    let theirs = serde_json::from_slice::<WhoAmI>(&answer)?.pni.map(Pni::from);
+    if theirs.is_none_or(|theirs| theirs.service_id_string() != *pni) {
+        return Err(KeysError::NotOurNumber);
+    }
+    let answer = request(chat, Method::GET, &format!("/v2/keys/{pni}/*"), None).await?;
+    let published = serde_json::from_slice::<Published>(&answer)?.identity_key;
+    let ours = IdentityKeyPair::try_from(identity.as_slice())?;
+    if BASE64.decode(published).ok().as_deref() != Some(&*ours.identity_key().serialize()) {
+        return Err(KeysError::NotOurNumber);
+    }
+    Ok(())
 }
 
 async fn refresh_identity(
@@ -551,6 +589,44 @@ mod tests {
         server.refuse("keys", 422, &[]);
         refresh(&chat, &store, &account, now_millis()).await.unwrap_err();
         assert_eq!(kept(&store, IdentityKind::Aci), [0; 4]);
+    }
+
+    #[tokio::test]
+    async fn a_number_that_isnt_ours_is_noticed() {
+        let store = Store::open_in_memory().unwrap();
+        let server = FakeServer::default();
+        let chat = server.connect();
+        let mut account = account();
+        // Its keys are refused, unlike when the server is just busy.
+        for status in [403, 422, 503] {
+            server.refuse("pni", status, &[]);
+            let result = refresh(&chat, &store, &account, now_millis()).await;
+            assert_eq!(matches!(result, Err(KeysError::NotOurNumber)), status != 503);
+            assert_eq!(result.is_ok(), status == 503, "{result:?}");
+        }
+
+        let not_ours = async |account: &Account| match check_number(&chat, account).await {
+            Ok(()) => false,
+            Err(KeysError::NotOurNumber) => true,
+            Err(error) => panic!("{error}"),
+        };
+        // Without one there's nothing to check.
+        assert!(!not_ours(&account).await);
+        let id = uuid::Uuid::from_bytes([1; 16]);
+        let pni = Pni::from(id).service_id_string();
+        account.pni = Some(pni.clone());
+        assert!(not_ours(&account).await);
+        let identity =
+            IdentityKeyPair::try_from(account.pni_identity.as_deref().unwrap()).unwrap();
+        server.set_pni(Some(id));
+        server.register(&pni, identity, &[1, 2]);
+        assert!(!not_ours(&account).await);
+        // Another identity, and another number.
+        server.register(&pni, IdentityKeyPair::generate(&mut rand::rng()), &[1]);
+        assert!(not_ours(&account).await);
+        server.register(&pni, identity, &[1, 2]);
+        server.set_pni(Some(uuid::Uuid::from_bytes([2; 16])));
+        assert!(not_ours(&account).await);
     }
 
     #[test]

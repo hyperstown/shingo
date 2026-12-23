@@ -40,7 +40,8 @@ C++ paths below are under `Shingo/SourceFiles/`.
 - Sample data: `cargo run --example seed --features dev --
   <dir>/shingo-nightly` (same container), then run the app with
   `XDG_DATA_HOME=<dir> SHINGO_OFFLINE=1`. `--transfer` seeds a fresh link
-  with a phone history to import instead.
+  with a phone history to import instead, `--unlinked` a device that was
+  unlinked; linking offline shows a code that links nothing.
 - Screenshots: `QT_QPA_PLATFORM=offscreen SHINGO_SCREENSHOT=out.png
   SHINGO_SCREENSHOT_SIZE=1400x800`, with clicks, keys and other steps
   first in `SHINGO_SCREENSHOT_CLICK` (listed in `main.cpp`).

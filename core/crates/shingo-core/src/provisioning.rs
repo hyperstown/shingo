@@ -54,17 +54,24 @@ fn encode_query_value(value: &str) -> String {
     result
 }
 
-pub fn link_url(address: &str, key: &KeyPair) -> String {
+/// With `transfer`, the phone offers to send its message history along
+/// ("link and sync").
+fn link_url(address: &str, key: &KeyPair, transfer: bool) -> String {
     let public_key =
         base64::engine::general_purpose::STANDARD.encode(key.public_key.serialize());
+    // We link without a phone number identity, like Signal-Desktop.
+    let capabilities = if transfer { "nopni,nopni2,backup5" } else { "nopni,nopni2" };
     format!(
         "sgnl://linkdevice?uuid={}&pub_key={}&capabilities={}",
         encode_query_value(address),
         encode_query_value(&public_key),
-        // We link without a phone number identity, like Signal-Desktop,
-        // and can take the phone's message history ("link and sync").
-        encode_query_value("nopni,nopni2,backup5"),
+        encode_query_value(capabilities),
     )
+}
+
+/// One that links nothing, to look at.
+pub fn made_up_url() -> String {
+    link_url("made-up", &KeyPair::generate(&mut rand::rng()), true)
 }
 
 async fn open_socket(
@@ -92,6 +99,7 @@ async fn open_socket(
 /// returns the decrypted provisioning message.
 pub async fn provision(
     network: &Network,
+    transfer: bool,
     mut on_url: impl FnMut(String),
 ) -> Result<proto::ProvisionMessage, ProvisioningError> {
     let (sender, mut receiver) = mpsc::unbounded_channel();
@@ -109,7 +117,7 @@ pub async fn provision(
                 };
                 match event {
                     ProvisioningEvent::Address(address) => {
-                        on_url(link_url(&address, &socket.key));
+                        on_url(link_url(&address, &socket.key, transfer));
                     }
                     ProvisioningEvent::Envelope(bytes) => {
                         let envelope = proto::ProvisionEnvelope::decode(bytes)?;
@@ -154,9 +162,10 @@ mod tests {
     #[test]
     fn link_url_is_escaped() {
         let key = KeyPair::generate(&mut rand::rng());
-        let url = link_url("a/b+c=", &key);
+        let url = link_url("a/b+c=", &key, true);
         assert!(url.starts_with("sgnl://linkdevice?uuid=a%2Fb%2Bc%3D&pub_key="));
         assert!(url.ends_with("&capabilities=nopni%2Cnopni2%2Cbackup5"));
+        assert!(link_url("a", &key, false).ends_with("&capabilities=nopni%2Cnopni2"));
         let query = &url["sgnl://linkdevice?".len()..];
         for pair in query.split('&') {
             let (_, value) = pair.split_once('=').unwrap();

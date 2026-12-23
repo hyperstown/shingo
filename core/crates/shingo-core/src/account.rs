@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::crypto;
 use crate::net::{self, NetError, Network};
 use crate::proto;
+use crate::provisioning::ProvisioningError;
 use crate::store::{IdentityKind, Store, StoreError};
+use crate::unlinking::Former;
 
 const ACCOUNT_ITEM: &str = "account";
 
@@ -25,6 +27,14 @@ pub enum LinkError {
     Missing(&'static str),
     #[error("provisioning message has a bad {0}")]
     Invalid(&'static str),
+    #[error("it's another account")]
+    OtherAccount,
+    #[error("the account has too many linked devices, remove one on the phone")]
+    TooManyDevices,
+    #[error("Signal doesn't take this version of Shingo anymore")]
+    TooOld,
+    #[error(transparent)]
+    Provisioning(#[from] ProvisioningError),
     #[error(transparent)]
     Crypto(#[from] crypto::CryptoError),
     #[error(transparent)]
@@ -161,7 +171,7 @@ pub fn set_link_previews(store: &Store, enabled: bool) -> Result<(), StoreError>
     store.put_item(LINK_PREVIEWS_ITEM, &enabled)
 }
 
-const DEFAULT_TIMER_ITEM: &str = "default_timer";
+pub(crate) const DEFAULT_TIMER_ITEM: &str = "default_timer";
 
 /// The disappearing message timer of chats we start, in seconds, 0 for
 /// none, like `universalExpireTimer` in Signal-Desktop.
@@ -173,7 +183,7 @@ pub fn set_default_timer(store: &Store, seconds: u32) -> Result<(), StoreError> 
     store.put_item(DEFAULT_TIMER_ITEM, &seconds)
 }
 
-const REACTION_NOTIFICATIONS_ITEM: &str = "reaction_notifications";
+pub(crate) const REACTION_NOTIFICATIONS_ITEM: &str = "reaction_notifications";
 
 /// Whether reactions to our messages notify, on until we hear otherwise,
 /// like `reaction-notification` in Signal-Desktop.
@@ -368,13 +378,112 @@ fn non_empty(bytes: Option<Vec<u8>>) -> Option<Vec<u8>> {
 }
 
 /// Registers this device with the account that provisioned us and stores
-/// the resulting credentials and keys.
+/// the resulting credentials and keys. With `keep`, what's here stays and
+/// has to be of the same account; otherwise the phone's messages replace it.
 pub async fn link_device(
     network: &Network,
     store: &Store,
     message: proto::ProvisionMessage,
     device_name: &str,
+    keep: bool,
 ) -> Result<Account, LinkError> {
+    let (request, linking) = prepare(message, device_name)?;
+    let former = linking.former(store, keep)?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        net::basic_auth(&linking.account.aci, &linking.account.password),
+    );
+    let connection = network.unauthenticated().await?;
+    let response: Result<LinkDeviceResponse, NetError> =
+        net::send_json(&connection, Method::PUT, "/v1/devices/link", headers, &request).await;
+    use libsignal_bridge_types::net::chat::BridgeChatConnection as _;
+    connection.disconnect().await;
+    let response = response.map_err(|error| match error {
+        // Like Signal-Desktop's `InstallScreenError`.
+        NetError::Status { status: http::StatusCode::CONFLICT, .. } => LinkError::TooOld,
+        NetError::Status { status: http::StatusCode::LENGTH_REQUIRED, .. } => {
+            LinkError::TooManyDevices
+        }
+        error => error.into(),
+    })?;
+    linking.finish(store, response, former.as_ref())
+}
+
+/// A device on its way to being linked.
+struct Linking {
+    /// The server still picks the device id.
+    account: Account,
+    aci_keys: (SignedPreKeyRecord, KyberPreKeyRecord),
+    pni_keys: Option<(SignedPreKeyRecord, KyberPreKeyRecord)>,
+    /// What the phone encrypts its message history with, if it sends it.
+    transfer_key: Option<Vec<u8>>,
+}
+
+impl Linking {
+    /// The account whose chats are here, if they stay.
+    fn former(&self, store: &Store, keep: bool) -> Result<Option<Former>, LinkError> {
+        let Some(former) = Former::load(store)? else {
+            return Ok(None);
+        };
+        let same = former.aci == self.account.aci;
+        if keep && !same {
+            return Err(LinkError::OtherAccount);
+        }
+        // Nothing comes in their place when the phone doesn't send its own.
+        Ok((keep || (same && self.transfer_key.is_none())).then_some(former))
+    }
+
+    fn finish(
+        self,
+        store: &Store,
+        response: LinkDeviceResponse,
+        former: Option<&Former>,
+    ) -> Result<Account, LinkError> {
+        let mut account = self.account;
+        if Aci::parse_from_service_id_string(&response.uuid)
+            .is_none_or(|aci| aci.service_id_string() != account.aci)
+        {
+            return Err(LinkError::Invalid("aci in server response"));
+        }
+        if let (Some(ours), Some(theirs)) = (&account.pni, response.pni.as_deref())
+            && !uuid::Uuid::parse_str(theirs)
+                .is_ok_and(|theirs| Pni::from(theirs).service_id_string() == *ours)
+        {
+            return Err(LinkError::Invalid("pni in server response"));
+        }
+        account.device_id = response.device_id.unwrap_or(1);
+
+        match former {
+            Some(former) => store.forget_device(former)?,
+            None => store.clear()?,
+        }
+        // Before the account, so that we can't start without the messages
+        // the phone is about to send.
+        crate::transfer::discard(store)?;
+        if let Some(key) = self.transfer_key.filter(|_| former.is_none()) {
+            crate::transfer::Pending::new(key).save(store)?;
+        }
+        let (signed, kyber) = &self.aci_keys;
+        store.save_signed_prekey(IdentityKind::Aci, signed)?;
+        store.save_kyber_prekey(IdentityKind::Aci, kyber, true)?;
+        if let Some((signed, kyber)) = &self.pni_keys {
+            store.save_signed_prekey(IdentityKind::Pni, signed)?;
+            store.save_kyber_prekey(IdentityKind::Pni, kyber, true)?;
+        }
+        account.save(store)?;
+        Former::remove(store)?;
+        log::info!("linked as device {}", account.device_id);
+        Ok(account)
+    }
+}
+
+/// What to register with, from what the phone sent.
+fn prepare(
+    message: proto::ProvisionMessage,
+    device_name: &str,
+) -> Result<(LinkDeviceRequest, Linking), LinkError> {
     let aci = match message.aci_binary.as_deref() {
         Some(bytes) if !bytes.is_empty() => Aci::from_uuid_bytes(
             bytes.try_into().map_err(|_| LinkError::Invalid("aci"))?,
@@ -474,33 +583,11 @@ pub async fn link_device(
             .transpose()?,
     };
 
-    let aci_string = aci.service_id_string();
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        http::header::AUTHORIZATION,
-        net::basic_auth(&aci_string, &password),
-    );
-    let connection = network.unauthenticated().await?;
-    let response: Result<LinkDeviceResponse, NetError> =
-        net::send_json(&connection, Method::PUT, "/v1/devices/link", headers, &request).await;
-    use libsignal_bridge_types::net::chat::BridgeChatConnection as _;
-    connection.disconnect().await;
-    let response = response?;
-
-    if Aci::parse_from_service_id_string(&response.uuid) != Some(aci) {
-        return Err(LinkError::Invalid("aci in server response"));
-    }
-    if let (Some(ours), Some(theirs)) = (pni, response.pni.as_deref())
-        && uuid::Uuid::parse_str(theirs).ok().map(Pni::from) != Some(ours)
-    {
-        return Err(LinkError::Invalid("pni in server response"));
-    }
-
     let account = Account {
-        aci: aci_string,
+        aci: aci.service_id_string(),
         pni: pni.map(|pni| pni.service_id_string()),
         number: message.number.clone().filter(|number| !number.is_empty()),
-        device_id: response.device_id.unwrap_or(1),
+        device_id: 1,
         device_name: device_name.to_owned(),
         password,
         registration_id,
@@ -514,23 +601,13 @@ pub async fn link_device(
         auth_credential_salt: non_empty(message.auth_credential_salt.clone()),
         read_receipts: message.read_receipts.unwrap_or(false),
     };
-
-    store.clear()?;
-    // Before the account, so that we can't start without the messages the
-    // phone is about to send.
-    crate::transfer::discard(store)?;
-    if let Some(key) = non_empty(message.ephemeral_backup_key.clone()) {
-        crate::transfer::Pending::new(key).save(store)?;
-    }
-    store.save_signed_prekey(IdentityKind::Aci, &aci_signed)?;
-    store.save_kyber_prekey(IdentityKind::Aci, &aci_kyber, true)?;
-    if let Some((signed, kyber)) = &pni_keys {
-        store.save_signed_prekey(IdentityKind::Pni, signed)?;
-        store.save_kyber_prekey(IdentityKind::Pni, kyber, true)?;
-    }
-    account.save(store)?;
-    log::info!("linked as device {}", account.device_id);
-    Ok(account)
+    let linking = Linking {
+        account,
+        aci_keys: (aci_signed, aci_kyber),
+        pni_keys,
+        transfer_key: non_empty(message.ephemeral_backup_key.clone()),
+    };
+    Ok((request, linking))
 }
 
 /// Takes this device off the account, like Signal-Desktop's `unlink`
@@ -563,6 +640,7 @@ pub async fn unlink(network: &Network, account: &Account) -> Result<(), NetError
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::messages::ConversationKind;
 
     pub fn sample(identity: &IdentityKeyPair) -> Account {
         Account {
@@ -598,5 +676,66 @@ pub(crate) mod tests {
         assert_eq!(loaded.master_key, account.master_key);
         assert_eq!(loaded.pni_identity, None);
         assert_eq!(loaded.username(), format!("{}.2", account.aci));
+    }
+
+    #[test]
+    fn linked_again_the_chats_of_the_account_stay() {
+        let store = Store::open_in_memory().unwrap();
+        let link = |id: u8, keep, transfer: bool| {
+            let aci = Aci::from(uuid::Uuid::from_bytes([id; 16]));
+            let identity = IdentityKeyPair::generate(&mut rand::rng());
+            let message = proto::ProvisionMessage {
+                aci: Some(aci.service_id_string()),
+                aci_identity_key_private: Some(identity.private_key().serialize().to_vec()),
+                provisioning_code: Some("code".into()),
+                profile_key: Some(vec![1; 32]),
+                master_key: Some(vec![2; 32]),
+                ephemeral_backup_key: transfer.then(|| vec![3; 32]),
+                ..Default::default()
+            };
+            let (_, linking) = prepare(message, "desktop")?;
+            let former = linking.former(&store, keep)?;
+            let response = LinkDeviceResponse {
+                uuid: aci.service_id_string(),
+                pni: None,
+                device_id: Some(3),
+            };
+            linking.finish(&store, response, former.as_ref())
+        };
+        let transfers = || crate::transfer::Pending::load(&store).unwrap().is_some();
+        let chats = || store.conversations().unwrap().len();
+
+        let account = link(1, false, true).unwrap();
+        assert!(transfers());
+        store.ensure_conversation("alice", ConversationKind::Direct).unwrap();
+        store.forget_device(&Former::from(&account)).unwrap();
+        assert!(Account::load(&store).unwrap().is_none());
+
+        // Another account isn't let in where these chats are.
+        assert!(matches!(link(2, true, true), Err(LinkError::OtherAccount)));
+        assert_eq!(chats(), 1);
+        assert_eq!(Former::load(&store).unwrap(), Some(Former::from(&account)));
+
+        // The phone's messages were to replace them, but it sends none.
+        for (keep, transfer) in [(true, true), (false, false)] {
+            let account = link(1, keep, transfer).unwrap();
+            assert_eq!((account.device_id, chats()), (3, 1));
+            assert!(Account::load(&store).unwrap().is_some());
+            assert!(Former::load(&store).unwrap().is_none());
+            assert!(!transfers());
+            store.forget_device(&Former::from(&account)).unwrap();
+        }
+
+        link(1, false, true).unwrap();
+        assert_eq!(chats(), 0);
+        assert!(transfers());
+        assert!(Former::load(&store).unwrap().is_none());
+
+        // Another account's never stay.
+        store.ensure_conversation("alice", ConversationKind::Direct).unwrap();
+        store.forget_device(&Former::from(&account)).unwrap();
+        link(2, false, false).unwrap();
+        assert_eq!(chats(), 0);
+        assert!(Former::load(&store).unwrap().is_none());
     }
 }
