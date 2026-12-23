@@ -106,11 +106,7 @@ pub async fn run(shared: Arc<Shared>, account: Account, receiver: Arc<Receiver>)
     // What was kept last time because it couldn't be handled goes first.
     let retrying = receiver.clone();
     match tokio::task::spawn_blocking(move || retrying.retry_unprocessed()).await {
-        Ok(Ok(events)) => {
-            for event in events {
-                shared.queue.push(event);
-            }
-        }
+        Ok(Ok(events)) => shared.queue.extend(events),
         Ok(Err(error)) => log::error!("failed to handle kept envelopes: {error}"),
         Err(panic) => log::error!("handling kept envelopes panicked: {panic}"),
     }
@@ -190,9 +186,7 @@ pub(crate) async fn receive(
                             .iter()
                             .filter(|event| matches!(event, Event::MessageAdded { .. }))
                             .count();
-                        for event in events {
-                            shared.queue.push(event);
-                        }
+                        shared.queue.extend(events);
                         if !caught_up && added > 0 {
                             new_messages += added;
                             shared.queue.push(Event::CatchingUp {

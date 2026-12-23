@@ -499,8 +499,7 @@ impl Shared {
         }
         match self.store_to_send(conversation_id, body, files, extras) {
             Ok(Some(message)) => {
-                self.queue.push(Event::MessageAdded { message });
-                self.push_conversation(conversation_id);
+                self.push_added(message);
                 self.wanted.outbox.notify_one();
             }
             Ok(None) => log::error!("can't send before linking"),

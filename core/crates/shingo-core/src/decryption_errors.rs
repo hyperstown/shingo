@@ -22,7 +22,7 @@ use crate::messages::{Message, keep_place};
 use crate::outbox::next_try;
 use crate::outgoing::SendError;
 use crate::store::{self, Store};
-use crate::{Event, Shared, now_millis};
+use crate::{Shared, now_millis};
 
 const SECOND: u64 = 1000;
 const HOUR: u64 = 60 * 60 * SECOND;
@@ -370,8 +370,7 @@ impl Shared {
         update: &GroupUpdate,
     ) -> store::Result<()> {
         if let Some(message) = self.store.insert_trouble(conversation_id, member, update)? {
-            self.queue.push(Event::MessageAdded { message });
-            self.push_conversation(conversation_id);
+            self.push_added(message);
         }
         Ok(())
     }

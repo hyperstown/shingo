@@ -875,13 +875,19 @@ struct EventQueue {
 
 impl EventQueue {
     fn push(&self, event: Event) {
-        let was_empty = {
+        self.extend([event]);
+    }
+
+    /// Events that reach the UI together: whether a message notifies
+    /// depends on its chat's update.
+    fn extend(&self, added: impl IntoIterator<Item = Event>) {
+        let wake = {
             let mut events = self.events.lock().expect("not poisoned");
             let was_empty = events.is_empty();
-            events.push_back(event);
-            was_empty
+            events.extend(added);
+            was_empty && !events.is_empty()
         };
-        if was_empty {
+        if wake {
             self.waker.wake();
         }
     }
@@ -1285,15 +1291,28 @@ impl Shared {
     }
 
     fn push_conversation(&self, id: &str) {
+        self.queue.extend(self.conversation_updated(id));
+    }
+
+    fn conversation_updated(&self, id: &str) -> Option<Event> {
         match self.store.conversation(id) {
-            Ok(Some(conversation)) => self.queue.push(Event::ConversationUpdated { conversation }),
-            Ok(None) => {}
-            Err(error) => log::error!("database error: {error}"),
+            Ok(conversation) => {
+                conversation.map(|conversation| Event::ConversationUpdated { conversation })
+            }
+            Err(error) => {
+                log::error!("database error: {error}");
+                None
+            }
         }
     }
 
-    /// Downloads a profile avatar if its CDN path changed. Returns whether
-    /// the stored avatar changed.
+    /// A message was added to a chat, whose update goes with it.
+    fn push_added(&self, message: Message) {
+        let updated = self.conversation_updated(&message.conversation_id);
+        self.queue
+            .extend(std::iter::once(Event::MessageAdded { message }).chain(updated));
+    }
+
     /// Downloads a profile avatar if its CDN path changed. Returns whether
     /// the stored avatar changed, or `None` when it didn't decrypt.
     async fn update_profile_avatar(
@@ -4619,9 +4638,7 @@ impl Shared {
             }
         };
         for message in notices {
-            let conversation_id = message.conversation_id.clone();
-            self.queue.push(Event::MessageAdded { message });
-            self.push_conversation(&conversation_id);
+            self.push_added(message);
         }
     }
 
