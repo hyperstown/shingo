@@ -123,7 +123,8 @@ See [Building](#building).
 - **Signal on a phone.** Shingo links to an existing account as a
   secondary device, like Signal Desktop; it can't register one.
 - **A Secret Service keyring**: KWallet, GNOME Keyring or another. It
-  keeps the key to Shingo's database.
+  keeps the key to Shingo's database. Without one, the key is in a file
+  next to the database, where it protects little.
 - **PulseAudio or PipeWire** for sound and calls. On Wayland, screen
   sharing asks through the desktop portal which screen or window to share.
 
@@ -192,7 +193,7 @@ XDG_DATA_HOME=/tmp/shingo SHINGO_OFFLINE=1 build/Debug/shingo
 | What | Where |
 |---|---|
 | Messages, files and settings | `~/.local/share/Shingo` (`~/.local/share/shingo-nightly` for Nightly) |
-| Database | `shingo.db` there, encrypted with SQLCipher; its key is in the Secret Service |
+| Database | `shingo.db` there, encrypted with SQLCipher; its key is in the Secret Service, or in `key.json` without one |
 | Attachments and avatars | `attachments/` and `avatars/` there, encrypted too |
 | Interface settings | `settings.ini` there |
 | Launcher entry | `~/.local/share/applications/shingo.desktop` (`shingo-nightly.desktop`) |

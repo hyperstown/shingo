@@ -5209,9 +5209,14 @@ impl Core {
         let database = data_dir.join("shingo.db");
         // Development runs leave the keychain alone.
         let keychain = !offline();
-        let key =
-            database_key::load_or_create(&data_dir, store::is_encrypted(&database)?, keychain)?;
+        let encrypted = store::is_encrypted(&database)?;
+        let key = database_key::load_or_create(&data_dir, encrypted, keychain)?;
         let store = Arc::new(Store::open(&database, &key)?);
+        if keychain && encrypted {
+            // Not on the runtime, which quitting would wait for: the
+            // keychain may be asking for its password.
+            std::thread::spawn(move || database_key::move_to_keychain(&data_dir));
+        }
         store.reset_interrupted_work()?;
         // Like Signal-Desktop, view-once media left unopened for a month
         // is erased.

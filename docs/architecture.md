@@ -12,6 +12,13 @@ named after the folder, to show its window, and quits. One that's quitting
 closes the socket once its data is closed, and the new one goes on. A link
 the start was for, from a browser, goes along.
 
+The database's key (`database_key.rs`, Desktop's `getSQLKey`) is in the
+system's keychain, which Shingo asks to be unlocked, or made if there is
+none, like libsecret. When that fails the first time, the key stays in
+`key.json`, and later starts move it: one copies it to the keychain, the
+next takes it out of the file if it finds the copy, as without the key
+everything is lost.
+
 ## Linking
 
 - `provisioning.rs` shows the code and gets the account from the phone,
