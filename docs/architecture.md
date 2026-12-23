@@ -209,6 +209,14 @@ says there's something new (`Shared::sync_storage`):
   through a muted chat is in the chat itself (`notify_sql` in
   `messages.rs`, set for the chat or for all).
 
+## Our keys and number
+
+- The keys others start sessions with are kept stocked and fresh on the
+  server (`keys.rs`, Signal-Desktop's `maybeUpdateKeys`), checked every
+  two days and with each new version. Those whose upload got no answer
+  stay, as the server may have them, but aren't taken for replaced
+  (`confirmed`); only what it turned down goes.
+
 ## Groups
 
 Group state comes from the storage service host via `groups::fetch`,

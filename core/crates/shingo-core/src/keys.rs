@@ -2,13 +2,14 @@
 //! the server: one-time keys topped up, the signed and last-resort keys
 //! replaced every day and a half, old ones dropped once nobody can still
 //! use them. Mirrors `maybeUpdateKeys` in Signal-Desktop's
-//! `ts/textsecure/AccountManager.preload.ts`.
+//! `ts/textsecure/AccountManager.preload.ts`, and when that runs its
+//! `UpdateKeysListener.preload.ts`.
 
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
 use libsignal_net::chat::Request;
 use libsignal_protocol::{
@@ -24,10 +25,10 @@ use crate::store::{IdentityKind, Store, StoreError};
 const HOUR: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * HOUR;
 
-/// How often we look, from `UPDATE_INTERVAL` in `UpdateKeysListener`.
+/// How often we look.
 const CHECK_INTERVAL: u64 = 2 * DAY;
 /// When a check failed.
-const RETRY_INTERVAL: u64 = HOUR;
+const RETRY_INTERVAL: u64 = 5 * 60 * 1000;
 const NEXT_CHECK_ITEM: &str = "keys_next_check";
 
 /// One-time keys are made in batches when the server has fewer than the
@@ -50,8 +51,10 @@ const MAX_KEY_ID: u32 = 0x00FF_FFFF;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeysError {
-    #[error("server: {0}")]
-    Server(String),
+    #[error("no answer: {0}")]
+    NoAnswer(String),
+    #[error("the server answered with {0}")]
+    Status(StatusCode),
     #[error(transparent)]
     Protocol(#[from] libsignal_protocol::SignalProtocolError),
     #[error(transparent)]
@@ -65,6 +68,23 @@ pub enum KeysError {
 }
 
 type Result<T> = std::result::Result<T, KeysError>;
+
+/// When the keys are next checked, by the version that said so: a new one
+/// checks them right away.
+#[derive(Serialize, Deserialize)]
+struct NextCheck {
+    version: String,
+    at: u64,
+}
+
+impl NextCheck {
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    fn save(store: &Store, at: u64) -> Result<()> {
+        let version = Self::VERSION.to_owned();
+        Ok(store.put_item(NEXT_CHECK_ITEM, &Self { version, at })?)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -124,47 +144,51 @@ struct Upload {
 
 /// Milliseconds until the next check is due, 0 when it is.
 pub fn until_next_check(store: &Store, now: u64) -> u64 {
-    store
-        .item::<u64>(NEXT_CHECK_ITEM)
-        .ok()
-        .flatten()
-        .map_or(0, |next| next.saturating_sub(now))
+    match store.item::<NextCheck>(NEXT_CHECK_ITEM) {
+        Ok(Some(next))
+            if next.version == NextCheck::VERSION && next.at <= now + CHECK_INTERVAL =>
+        {
+            next.at.saturating_sub(now)
+        }
+        _ => 0,
+    }
 }
 
-/// Checks both of our identities' keys and schedules the next check.
+/// Checks both of our identities' keys and schedules the next check. Only
+/// the ACI's failing makes that sooner: hardly anyone writes to a number's
+/// identity, whose keys can wait.
 pub async fn refresh(
     chat: &AuthenticatedChatConnection,
     store: &Store,
     account: &Account,
     now: u64,
 ) -> Result<()> {
-    let result = async {
-        let aci = IdentityKeyPair::try_from(account.aci_identity.as_slice())?;
-        refresh_identity(chat, store, IdentityKind::Aci, &aci, now).await?;
-        if let Some(pni) = account.pni_identity.as_deref() {
-            let pni = IdentityKeyPair::try_from(pni)?;
-            refresh_identity(chat, store, IdentityKind::Pni, &pni, now).await?;
-        }
-        Ok(())
+    let aci = account.aci_identity.as_slice();
+    if let Err(error) = refresh_identity(chat, store, IdentityKind::Aci, aci, now).await {
+        NextCheck::save(store, now + RETRY_INTERVAL)?;
+        return Err(error);
     }
-    .await;
-    let next = now + if result.is_ok() { CHECK_INTERVAL } else { RETRY_INTERVAL };
-    store.put_item(NEXT_CHECK_ITEM, &next)?;
-    result
+    if let Some(pni) = account.pni_identity.as_deref()
+        && let Err(error) = refresh_identity(chat, store, IdentityKind::Pni, pni, now).await
+    {
+        log::warn!("failed to refresh our number's keys: {error}");
+    }
+    NextCheck::save(store, now + CHECK_INTERVAL)
 }
 
 async fn refresh_identity(
     chat: &AuthenticatedChatConnection,
     store: &Store,
     identity: IdentityKind,
-    key_pair: &IdentityKeyPair,
+    key_pair: &[u8],
     now: u64,
 ) -> Result<()> {
+    let key_pair = IdentityKeyPair::try_from(key_pair)?;
     let path = format!("/v2/keys?identity={}", identity.column());
     let counts: KeyCounts = serde_json::from_slice(&request(chat, Method::GET, &path, None).await?)?;
 
     // Stored before the upload, since messages to them can arrive right
-    // after; taken back if the server doesn't get them.
+    // after.
     let mut created = Vec::new();
     let mut upload = Upload::default();
     if counts.count < MINIMUM || counts.count > MAXIMUM {
@@ -195,7 +219,7 @@ async fn refresh_identity(
         upload.pq_pre_keys = Some(keys);
     }
     if store.newest_key(identity, Kind::Signed)? + ROTATION_AGE <= now {
-        let record = account::generate_signed_prekey(key_pair)?;
+        let record = account::generate_signed_prekey(&key_pair)?;
         if !store.key_exists(identity, Kind::Signed, record.id()?.into())? {
             store.save_signed_prekey(identity, &record)?;
             created.push((Kind::Signed, record.id()?.into()));
@@ -203,7 +227,7 @@ async fn refresh_identity(
         }
     }
     if store.newest_key(identity, Kind::LastResort)? + ROTATION_AGE <= now {
-        let record = account::generate_last_resort_kyber_prekey(key_pair)?;
+        let record = account::generate_last_resort_kyber_prekey(&key_pair)?;
         if !store.key_exists(identity, Kind::LastResort, record.id()?.into())? {
             store.save_kyber_prekey(identity, &record, true)?;
             created.push((Kind::LastResort, record.id()?.into()));
@@ -220,10 +244,20 @@ async fn refresh_identity(
         identity.column()
     );
     let body = serde_json::to_vec(&upload)?;
-    if let Err(error) = request(chat, Method::PUT, &path, Some(body)).await {
-        store.remove_keys(identity, &created)?;
-        return Err(error);
+    store.set_confirmed(identity, &created, false)?;
+    match request(chat, Method::PUT, &path, Some(body)).await {
+        Ok(_) => {}
+        Err(error) => {
+            // The server may have them and only its answer got lost: they
+            // stay for messages to them, and the next check makes new
+            // ones. Unless it turned them down.
+            if matches!(error, KeysError::Status(status) if status.is_client_error()) {
+                store.remove_keys(identity, &created)?;
+            }
+            return Err(error);
+        }
     }
+    store.set_confirmed(identity, &created, true)?;
     store.remove_old_keys(identity, now)?;
     Ok(())
 }
@@ -250,9 +284,9 @@ async fn request(
     let response = chat
         .send(request, REQUEST_TIMEOUT)
         .await
-        .map_err(|error| KeysError::Server(error.to_string()))?;
+        .map_err(|error| KeysError::NoAnswer(error.to_string()))?;
     if !response.status.is_success() {
-        return Err(KeysError::Server(format!("{path}: {}", response.status)));
+        return Err(KeysError::Status(response.status));
     }
     Ok(response.body.map(|body| body.to_vec()).unwrap_or_default())
 }
@@ -289,11 +323,15 @@ impl Store {
         Ok(found.is_some())
     }
 
-    /// When the newest key of this kind was made, 0 if there is none.
+    /// When the newest signed or last-resort key that the server surely
+    /// has was made, 0 if there is none.
     fn newest_key(&self, identity: IdentityKind, kind: Kind) -> Result<u64> {
         let (table, filter) = kind.table();
         let newest: Option<i64> = self.connection().query_row(
-            &format!("SELECT MAX(created_at) FROM {table} WHERE identity = ?1 AND {filter}"),
+            &format!(
+                "SELECT MAX(created_at) FROM {table}
+                 WHERE identity = ?1 AND {filter} AND confirmed"
+            ),
             [identity.column()],
             |row| row.get(0),
         )?;
@@ -316,6 +354,27 @@ impl Store {
                 created_at as i64
             ],
         )?;
+        Ok(())
+    }
+
+    /// Whether the server surely has these; one-time keys it counts
+    /// itself.
+    fn set_confirmed(
+        &self,
+        identity: IdentityKind,
+        keys: &[(Kind, u32)],
+        confirmed: bool,
+    ) -> Result<()> {
+        let connection = self.connection();
+        for (kind, id) in keys {
+            if let Kind::Signed | Kind::LastResort = kind {
+                let (table, _) = kind.table();
+                connection.execute(
+                    &format!("UPDATE {table} SET confirmed = ?3 WHERE identity = ?1 AND id = ?2"),
+                    params![identity.column(), id, confirmed],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -368,6 +427,97 @@ mod tests {
     use libsignal_protocol::{SignedPreKeyId, SignedPreKeyRecord, Timestamp};
 
     use super::*;
+    use crate::fake_server::FakeServer;
+    use crate::messages::now_millis;
+
+    /// Our account with a number, whose keys the server ran out of.
+    fn account() -> Account {
+        let mut account = account::tests::sample(&IdentityKeyPair::generate(&mut rand::rng()));
+        account.pni_identity =
+            Some(IdentityKeyPair::generate(&mut rand::rng()).serialize().into_vec());
+        account
+    }
+
+    /// How many keys of ours we have, of each kind.
+    fn kept(store: &Store, identity: IdentityKind) -> [u32; 4] {
+        [Kind::OneTime, Kind::Kyber, Kind::Signed, Kind::LastResort].map(|kind| {
+            let (table, filter) = kind.table();
+            store
+                .connection()
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE identity = ?1 AND {filter}"),
+                    [identity.column()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        })
+    }
+
+    #[tokio::test]
+    async fn the_server_gets_new_keys_when_it_needs_them() {
+        let store = Store::open_in_memory().unwrap();
+        let server = FakeServer::default();
+        let chat = server.connect();
+        let account = account();
+        let now = now_millis();
+        assert_eq!(until_next_check(&store, now), 0);
+        refresh(&chat, &store, &account, now).await.unwrap();
+        let uploaded: Vec<String> = server.uploads().into_iter().map(|(whose, _)| whose).collect();
+        assert_eq!(uploaded, ["aci", "pni"]);
+        for identity in [IdentityKind::Aci, IdentityKind::Pni] {
+            assert_eq!(kept(&store, identity), [BATCH, BATCH, 1, 1]);
+            assert!(store.newest_key(identity, Kind::Signed).unwrap() >= now);
+        }
+        assert_eq!(until_next_check(&store, now), CHECK_INTERVAL);
+        // Later than that was said with a wrong clock.
+        assert_eq!(until_next_check(&store, now - DAY), 0);
+
+        // It has enough, and the others are new.
+        refresh(&chat, &store, &account, now).await.unwrap();
+        assert_eq!(server.uploads().len(), 2);
+
+        // A day and a half later only those are replaced.
+        let later = now + ROTATION_AGE + HOUR;
+        refresh(&chat, &store, &account, later).await.unwrap();
+        let (whose, keys) = server.uploads().remove(2);
+        assert_eq!(whose, "aci");
+        assert!(keys.get("preKeys").is_none() && keys.get("pqPreKeys").is_none());
+        assert!(keys.get("signedPreKey").is_some() && keys.get("pqLastResortPreKey").is_some());
+        assert_eq!(kept(&store, IdentityKind::Aci), [BATCH, BATCH, 2, 2]);
+    }
+
+    #[tokio::test]
+    async fn keys_stay_when_the_answer_to_their_upload_is_lost() {
+        let store = Store::open_in_memory().unwrap();
+        let server = FakeServer::default();
+        let chat = server.connect();
+        let account = account();
+        let now = now_millis();
+        server.refuse("keys", 503, &[]);
+        refresh(&chat, &store, &account, now).await.unwrap_err();
+        // The server may have them, so messages to them may come.
+        assert_eq!(kept(&store, IdentityKind::Aci), [BATCH, BATCH, 1, 1]);
+        assert_eq!(store.newest_key(IdentityKind::Aci, Kind::Signed).unwrap(), 0);
+        assert_eq!(until_next_check(&store, now), RETRY_INTERVAL);
+
+        // It hadn't, and gets others.
+        server.accept("keys");
+        refresh(&chat, &store, &account, now + RETRY_INTERVAL).await.unwrap();
+        assert_eq!(kept(&store, IdentityKind::Aci), [2 * BATCH, 2 * BATCH, 2, 2]);
+        assert!(store.newest_key(IdentityKind::Aci, Kind::Signed).unwrap() >= now);
+        assert!(store.newest_key(IdentityKind::Aci, Kind::LastResort).unwrap() >= now);
+    }
+
+    #[tokio::test]
+    async fn keys_the_server_turned_down_go() {
+        let store = Store::open_in_memory().unwrap();
+        let server = FakeServer::default();
+        let chat = server.connect();
+        let account = account();
+        server.refuse("keys", 422, &[]);
+        refresh(&chat, &store, &account, now_millis()).await.unwrap_err();
+        assert_eq!(kept(&store, IdentityKind::Aci), [0; 4]);
+    }
 
     #[test]
     fn ids_skip_keys_we_have() {

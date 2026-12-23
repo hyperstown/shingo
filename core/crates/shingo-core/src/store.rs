@@ -539,6 +539,12 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE conversations ADD COLUMN notify_calls INTEGER;
     ALTER TABLE conversations ADD COLUMN notify_mentions INTEGER;
     ALTER TABLE conversations ADD COLUMN notify_replies INTEGER;",
+    // 52: whether the server surely has a key of ours, which it may not
+    // when its upload failed. The next check of them is kept in another
+    // form, and nothing needs the other item anymore.
+    "ALTER TABLE signed_prekeys ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE kyber_prekeys ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1;
+    DELETE FROM items WHERE key IN ('keys_next_check', 'contact_sync_requested');",
 ];
 
 const AVATARS_DIR: &str = "avatars";
@@ -847,6 +853,7 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps a signed key the server has or is about to get.
     pub fn save_signed_prekey(&self, kind: IdentityKind, record: &SignedPreKeyRecord) -> Result<()> {
         self.connection().execute(
             "INSERT OR REPLACE INTO signed_prekeys (identity, id, record, created_at)

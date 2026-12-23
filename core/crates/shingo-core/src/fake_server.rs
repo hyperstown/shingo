@@ -81,11 +81,13 @@ pub struct Received {
 struct State {
     people: HashMap<String, Person>,
     received: Vec<Received>,
-    /// What messages to someone are answered with instead of being taken:
-    /// a status and headers.
+    /// What messages to someone, or keys of ours, are answered with
+    /// instead of being taken: a status and headers.
     refused: HashMap<String, (u16, Vec<String>)>,
     /// How often a message to someone was tried.
     tries: HashMap<String, usize>,
+    /// The keys we uploaded, for our ACI ("aci") or number ("pni").
+    uploads: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Clone, Default)]
@@ -105,7 +107,8 @@ impl FakeServer {
         self.state().people.insert(who.to_owned(), person);
     }
 
-    /// Answers messages to someone with an error until `accept`.
+    /// Answers messages to someone, or `keys` of ours, with an error until
+    /// `accept`.
     pub fn refuse(&self, who: &str, status: u16, headers: &[&str]) {
         let headers = headers.iter().map(|&header| header.to_owned()).collect();
         self.state().refused.insert(who.to_owned(), (status, headers));
@@ -118,6 +121,11 @@ impl FakeServer {
     /// How often a message to someone was tried.
     pub fn tries(&self, who: &str) -> usize {
         self.state().tries.get(who).copied().unwrap_or_default()
+    }
+
+    /// The keys we uploaded, and for which identity.
+    pub fn uploads(&self) -> Vec<(String, serde_json::Value)> {
+        self.state().uploads.clone()
     }
 
     /// What someone's first device got, in order.
@@ -211,9 +219,12 @@ impl FakeServer {
 
     fn answer(&self, request: &RequestProto) -> ResponseProto {
         let path = request.path();
-        let parts: Vec<&str> = path.split('?').next().unwrap_or_default().split('/').collect();
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let parts: Vec<&str> = path.split('/').collect();
         let (status, headers, body) = match (request.verb(), parts.as_slice()) {
             ("GET", ["", "v2", "keys", who, device]) => self.keys(who, device),
+            ("GET", ["", "v2", "keys"]) => self.count_keys(query),
+            ("PUT", ["", "v2", "keys"]) => self.take_keys(query, request.body()),
             ("PUT", ["", "v1", "messages", who]) => self.take(who, request.body()),
             other => panic!("the fake server doesn't know {other:?}"),
         };
@@ -260,6 +271,32 @@ impl FakeServer {
         }
         let identity = BASE64.encode(person.identity.identity_key().serialize());
         (200, Vec::new(), Some(json!({"identityKey": identity, "devices": devices})))
+    }
+
+    /// How many one-time keys of ours it has, which are all it got last.
+    fn count_keys(&self, query: &str) -> Answer {
+        let state = self.state();
+        let count = |kind: &str| {
+            state
+                .uploads
+                .iter()
+                .rev()
+                .filter(|(whose, _)| query == format!("identity={whose}"))
+                .find_map(|(_, keys)| keys[kind].as_array().map(Vec::len))
+                .unwrap_or_default()
+        };
+        let counts = json!({"count": count("preKeys"), "pqCount": count("pqPreKeys")});
+        (200, Vec::new(), Some(counts))
+    }
+
+    fn take_keys(&self, query: &str, body: &[u8]) -> Answer {
+        let mut state = self.state();
+        if let Some((status, headers)) = state.refused.get("keys") {
+            return (*status, headers.clone(), None);
+        }
+        let whose = query.strip_prefix("identity=").unwrap().to_owned();
+        state.uploads.push((whose, serde_json::from_slice(body).unwrap()));
+        (200, Vec::new(), None)
     }
 
     /// Takes a message for someone, whose devices decrypt it, if it's for
