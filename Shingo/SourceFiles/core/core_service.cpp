@@ -25,6 +25,16 @@ namespace {
 		: State::Offline;
 }
 
+[[nodiscard]] CaptchaState ParseCaptchaState(const QString &state) {
+	return (state == u"needed"_q)
+		? CaptchaState::Needed
+		: (state == u"checking"_q)
+		? CaptchaState::Checking
+		: (state == u"solved"_q)
+		? CaptchaState::Solved
+		: CaptchaState::Failed;
+}
+
 [[nodiscard]] Data::MessageStatus ParseMessageStatus(const QString &status) {
 	using Status = Data::MessageStatus;
 	return (status == u"sending"_q)
@@ -874,6 +884,9 @@ void Service::handleEvent(const QCborMap &event) {
 			.qr = number[u"qr"_q].toByteArray(),
 			.verified = ParseVerified(number[u"verified"_q].toString()),
 		});
+	} else if (type == u"captcha"_q) {
+		_captchaState.force_assign(
+			ParseCaptchaState(event[u"state"_q].toString()));
 	} else if (type == u"error"_q) {
 		_errors.fire(event[u"message"_q].toString());
 	} else if (type == u"send_failed"_q) {
@@ -1724,6 +1737,17 @@ void Service::sendAgain(int64 messageId) {
 	send(QCborMap{
 		{ u"type"_q, u"send_again"_q },
 		{ u"message_id"_q, messageId },
+	});
+}
+
+rpl::producer<CaptchaState> Service::captchaStateValue() const {
+	return _captchaState.value();
+}
+
+void Service::answerCaptcha(const QString &captcha) {
+	send(QCborMap{
+		{ u"type"_q, u"answer_captcha"_q },
+		{ u"captcha"_q, captcha },
 	});
 }
 

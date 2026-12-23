@@ -12,7 +12,7 @@ use futures::StreamExt as _;
 use http::{HeaderMap, Method};
 use libsignal_bridge_types::net::chat::{AuthenticatedChatConnection, BridgeChatConnection as _};
 use libsignal_core::{Aci, DeviceId, ServiceId};
-use libsignal_net::chat::Request;
+use libsignal_net::chat::{Request, Response};
 use libsignal_net_chat::api::RequestError;
 use libsignal_bridge_types::net::chat::UnauthenticatedChatConnection;
 use libsignal_net_chat::api::UserBasedAuthorization;
@@ -36,6 +36,7 @@ use prost::Message as _;
 use serde::Deserialize;
 
 use crate::account::Account;
+use crate::challenge::Challenge;
 use crate::device_sync;
 use crate::net::Network;
 use crate::sealed_sender::SealedSender;
@@ -47,6 +48,7 @@ use crate::messages::{Message, MessageStatus, NewAttachment, NewMessage, NewQuot
 use crate::proto;
 use crate::protocol_store::ProtocolStore;
 use crate::store::{IdentityKind, Store, StoreError};
+use crate::EventQueue;
 
 const MAX_ATTEMPTS: usize = 3;
 /// How often a sender key send starts over after fixing what it found,
@@ -82,7 +84,7 @@ pub enum SendError {
     RateLimited(u64),
     /// The server wants a captcha solved first.
     #[error("the server asks for a captcha")]
-    Challenge,
+    Challenge(Challenge),
     #[error("connection: {0}")]
     Connection(String),
     #[error("group: {0}")]
@@ -116,7 +118,7 @@ impl SendError {
             | Self::Untrusted
             | Self::TooManyRetries
             | Self::RateLimited(_)
-            | Self::Challenge
+            | Self::Challenge(_)
             | Self::Connection(_)
             | Self::Group(_)
             | Self::Attachment(_)
@@ -138,7 +140,7 @@ impl SendError {
     fn for_everyone(&self) -> Option<Self> {
         match self {
             Self::RateLimited(seconds) => Some(Self::RateLimited(*seconds)),
-            Self::Challenge => Some(Self::Challenge),
+            Self::Challenge(challenge) => Some(Self::Challenge(challenge.clone())),
             Self::Connection(error) => Some(Self::Connection(error.clone())),
             Self::Server(error) => Some(Self::Server(error.clone())),
             _ => None,
@@ -150,10 +152,23 @@ impl SendError {
     fn from_status(status: u16, retry_after: Option<u64>, what: &str) -> Self {
         match status {
             413 | 429 => Self::RateLimited(retry_after.unwrap_or(DEFAULT_RETRY_AFTER)),
-            428 => Self::Challenge,
+            428 => Self::Challenge(Challenge::default()),
             400 | 508 => Self::Refused(format!("{what}: {status}")),
             _ => Self::Server(format!("{what}: {status}")),
         }
+    }
+
+    pub(crate) fn from_response(response: &Response, what: &str) -> Self {
+        let retry_after = response
+            .headers
+            .get(http::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        if response.status == http::StatusCode::PRECONDITION_REQUIRED {
+            let body = response.body.as_deref().unwrap_or_default();
+            return Self::Challenge(Challenge::parse(body, retry_after));
+        }
+        Self::from_status(response.status.as_u16(), retry_after, what)
     }
 }
 
@@ -174,7 +189,7 @@ impl<E: std::fmt::Debug, D: std::fmt::Display> From<RequestError<E, D>> for Send
             RequestError::RetryLater(later) => {
                 Self::RateLimited(later.retry_after_seconds.into())
             }
-            RequestError::Challenge(_) => Self::Challenge,
+            RequestError::Challenge(challenge) => Self::Challenge(challenge.into()),
             RequestError::ServerSideError => Self::Server("it has trouble".into()),
             // Statuses libsignal has no name for, or a 429 that doesn't say
             // how long to wait.
@@ -342,6 +357,8 @@ pub struct Outgoing {
     device_id: DeviceId,
     profile_key: Mutex<Vec<u8>>,
     network: Arc<Network>,
+    /// Tells the user when the server wants something of them.
+    queue: Arc<EventQueue>,
     /// What sealed messages go over, made when first needed and again
     /// when it went.
     unauthenticated: tokio::sync::Mutex<Option<Arc<UnauthenticatedChatConnection>>>,
@@ -458,6 +475,7 @@ impl Outgoing {
         protocol: ProtocolStore,
         account: &Account,
         network: Arc<Network>,
+        queue: Arc<EventQueue>,
     ) -> Self {
         Self {
             store,
@@ -466,6 +484,7 @@ impl Outgoing {
             device_id: DeviceId::try_from(account.device_id).expect("valid device id"),
             profile_key: Mutex::new(account.profile_key.clone()),
             network,
+            queue,
             unauthenticated: tokio::sync::Mutex::new(None),
         }
     }
@@ -473,6 +492,20 @@ impl Outgoing {
     /// Our profile has another key now.
     pub fn set_profile_key(&self, key: &[u8]) {
         *self.profile_key.lock().expect("not poisoned") = key.to_vec();
+    }
+
+    /// Asks the user for the captcha the server wants for what they sent,
+    /// if that's among the errors. What Shingo sends by itself, receipts
+    /// say, isn't worth asking for, like in Signal-Desktop's
+    /// `shouldSendShowCaptcha`.
+    fn ask_for_captcha<'a>(&self, errors: impl IntoIterator<Item = &'a SendError>) {
+        let challenge = errors.into_iter().find_map(|error| match error {
+            SendError::Challenge(challenge) => Some(challenge),
+            _ => None,
+        });
+        if let Some(challenge) = challenge {
+            challenge.ask(&self.store, &self.queue);
+        }
     }
 
     fn local_address(&self) -> ProtocolAddress {
@@ -594,6 +627,7 @@ impl Outgoing {
                 }
             }
         }
+        self.ask_for_captcha(missed.iter().map(|(_, error)| error));
         // It isn't sent until it reached someone. A group's members who
         // deleted their account never get it, and don't count.
         let direct = matches!(destination, Destination::Direct(_));
@@ -608,12 +642,8 @@ impl Outgoing {
         }
         for (recipient, error) in missed {
             if let Some(logged) = logged.filter(|_| error.may_pass()) {
-                self.store.add_undelivered(
-                    logged,
-                    &recipient.service_id_string(),
-                    matches!(error, SendError::Untrusted),
-                    now_millis(),
-                )?;
+                let recipient = recipient.service_id_string();
+                self.store.add_undelivered(logged, &recipient, Some(&error), now_millis())?;
             }
         }
 
@@ -657,7 +687,7 @@ impl Outgoing {
             log::warn!("failed to sync a sent message to our devices: {error}");
             if let Some(logged) = logged.filter(|_| error.may_pass()) {
                 let us = us.service_id_string();
-                self.store.add_undelivered(logged, &us, false, now_millis())?;
+                self.store.add_undelivered(logged, &us, Some(&error), now_millis())?;
             }
         }
         Ok(at)
@@ -1215,7 +1245,9 @@ impl Outgoing {
             },
             None => Payload::data(&padded),
         };
-        self.send_to(chat, recipient, timestamp, payload, sent.urgent).await
+        let result = self.send_to(chat, recipient, timestamp, payload, sent.urgent).await;
+        self.ask_for_captcha(result.as_ref().err().filter(|_| sent.urgent));
+        result
     }
 
     /// Sends one person something that doesn't show as a message, and
@@ -1341,6 +1373,7 @@ impl Outgoing {
         let results = self
             .send_to_group(chat, &group, recipients, now_millis(), &pad(&content), delivery)
             .await;
+        self.ask_for_captcha(results.iter().filter_map(|(_, result)| result.as_ref().err()));
         // Like a group message, it went if it reached someone.
         if !results.is_empty() && results.iter().all(|(_, result)| result.is_err()) {
             return results.into_iter().find_map(|(_, result)| result.err()).map_or(Ok(()), Err);
@@ -1369,8 +1402,9 @@ impl Outgoing {
         } else {
             Payload::Message(&content)
         };
-        self.send_to(chat, destination, now_millis(), payload, urgent)
-            .await
+        let result = self.send_to(chat, destination, now_millis(), payload, urgent).await;
+        self.ask_for_captcha(result.as_ref().err());
+        result
     }
 
     /// Tells `author` we got, read or played their messages sent at
@@ -1784,12 +1818,7 @@ impl Outgoing {
             return Err(SendError::Unregistered);
         }
         if !response.status.is_success() {
-            let retry_after = response
-                .headers
-                .get(http::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse().ok());
-            return Err(SendError::from_status(response.status.as_u16(), retry_after, "keys"));
+            return Err(SendError::from_response(&response, "keys"));
         }
         let keys: ServerKeys = serde_json::from_slice(response.body.as_deref().unwrap_or_default())
             .map_err(|error| SendError::Server(error.to_string()))?;
@@ -2023,6 +2052,7 @@ mod tests {
             protocol.clone(),
             &account,
             Arc::new(Network::new()),
+            EventQueue::new(Arc::new(crate::fake_server::Quiet)),
         );
         let bob_address = ProtocolAddress::new(
             bob_aci.service_id_string(),

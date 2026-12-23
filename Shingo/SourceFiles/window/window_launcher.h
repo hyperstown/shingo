@@ -10,4 +10,9 @@ namespace Window {
 // with this version's icon.
 void InstallLauncher();
 
+// Makes links of this scheme open Shingo. For just before one is needed:
+// Signal-Desktop takes its schemes each time it starts, and Shingo and
+// Shingo Nightly want the same ones.
+void HandleLinks(const QString &scheme);
+
 } // namespace Window

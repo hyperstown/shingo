@@ -89,6 +89,17 @@ struct FetchedLinkPreview {
 	QString imageType;
 };
 
+// Signal's server may want a captcha before it takes more messages from
+// us, which wait then.
+enum class CaptchaState {
+	NotNeeded,
+	Needed,
+	// The server looks at the one the user solved.
+	Checking,
+	Solved,
+	Failed,
+};
+
 enum class MessageRequestAnswer {
 	Accept,
 	Block,
@@ -302,6 +313,9 @@ public:
 	void declineSafetyNumbers(const QString &conversationId);
 	// Sends a message that couldn't be sent again.
 	void sendAgain(int64 messageId);
+	// Fires each time one is needed, also when it already was.
+	[[nodiscard]] rpl::producer<CaptchaState> captchaStateValue() const;
+	void answerCaptcha(const QString &captcha);
 	// Deletes every message of a chat, here and on our other devices. The
 	// chat stays in the list if `keepInList`, like Telegram's "Clear
 	// history"; otherwise it leaves it, like Signal's "Delete chat".
@@ -481,6 +495,7 @@ private:
 	rpl::event_stream<QCborMap> _callEvents;
 	rpl::event_stream<std::vector<Data::CallRecord>> _callsLoaded;
 	rpl::event_stream<std::vector<Data::CallLink>> _callLinksLoaded;
+	rpl::variable<CaptchaState> _captchaState = CaptchaState::NotNeeded;
 	rpl::event_stream<QString> _errors;
 
 };

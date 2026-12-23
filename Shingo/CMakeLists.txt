@@ -225,6 +225,8 @@ PRIVATE
     window/window_appearance.h
     window/window_chat_theme.cpp
     window/window_chat_theme.h
+    window/window_captcha.cpp
+    window/window_captcha.h
     window/window_launcher.cpp
     window/window_launcher.h
     window/window_main_menu.cpp

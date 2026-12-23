@@ -50,9 +50,11 @@ C++ paths below are under `Shingo/SourceFiles/`.
   connected, `SHINGO_FAKE_TYPING=chat:sender` starts typing,
   `SHINGO_FAKE_REACTION=chat:sender` reacts to our newest message there,
   `SHINGO_FAKE_BACKLOG=<messages>[:<people>]` replays a backlog to catch
-  up on, `SHINGO_FAKE_MICROPHONE=1` records a tone,
-  `SHINGO_FAKE_CALL_PEER` answers calls (`calls_fake_peer.h`). Run calls
-  with `PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=/nonexistent`.
+  up on, `SHINGO_FAKE_CAPTCHA=1` asks for a captcha, which another start
+  with `signalcaptcha://right` solves, `SHINGO_FAKE_MICROPHONE=1` records
+  a tone, `SHINGO_FAKE_CALL_PEER` answers calls (`calls_fake_peer.h`).
+  Run calls with `PULSE_SERVER=unix:/nonexistent
+  PIPEWIRE_REMOTE=/nonexistent`.
 
 ## Things that bite
 

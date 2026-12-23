@@ -9,7 +9,8 @@ are in `AGENTS.md`.
 One Shingo runs for a data folder, like Telegram Desktop's `Sandbox`
 (`core/single_instance.h`): another start asks it, over a local socket
 named after the folder, to show its window, and quits. One that's quitting
-closes the socket once its data is closed, and the new one goes on.
+closes the socket once its data is closed, and the new one goes on. A link
+the start was for, from a browser, goes along.
 
 ## Linking
 
@@ -45,6 +46,14 @@ closes the socket once its data is closed, and the new one goes on.
   is kept as unapproved (`identities.approval`) and what waits for it is
   held (`held`) until the user answers `Info::SafetyChangedBox`: sending
   anyway or verifying releases it, closing the box gives it up.
+- When the server wants a captcha first (428, `challenge.rs`, Desktop's
+  `ts/challenge.dom.ts`), what it turned down is held too, until the
+  captcha is solved or as long as the server says. The user is asked
+  (`Window::CaptchaBox`) for what they send, not for receipts and the
+  like, and again at the next start or when they write where messages
+  wait. The page they solve it on leads back with a `signalcaptcha://`
+  link, which our launcher entry takes from then on
+  (`Window::HandleLinks`).
 - Those we blocked get nothing from us, in groups neither
   (`Store::without_blocked`, Desktop's `getValidRecipients`).
 - Reactions, edits, deletes for everyone, votes and the like are tried

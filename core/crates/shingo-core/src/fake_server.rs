@@ -88,6 +88,8 @@ struct State {
     tries: HashMap<String, usize>,
     /// The keys we uploaded, for our ACI ("aci") or number ("pni").
     uploads: Vec<(String, serde_json::Value)>,
+    /// Our answers when it asked for a captcha.
+    captchas: Vec<serde_json::Value>,
     /// Our number's id, without its prefix.
     pni: Option<uuid::Uuid>,
 }
@@ -114,8 +116,9 @@ impl FakeServer {
         self.state().pni = pni;
     }
 
-    /// Answers messages to someone, or our `keys` or those for our number
-    /// (`pni`), with an error until `accept`.
+    /// Answers messages to someone, our `keys` or those for our number
+    /// (`pni`), or our answer to a `challenge`, with an error until
+    /// `accept`. A 428 asks for a captcha.
     pub fn refuse(&self, who: &str, status: u16, headers: &[&str]) {
         let headers = headers.iter().map(|&header| header.to_owned()).collect();
         self.state().refused.insert(who.to_owned(), (status, headers));
@@ -128,6 +131,11 @@ impl FakeServer {
     /// How often a message to someone was tried.
     pub fn tries(&self, who: &str) -> usize {
         self.state().tries.get(who).copied().unwrap_or_default()
+    }
+
+    /// Our answers when it asked for a captcha.
+    pub fn captchas(&self) -> Vec<serde_json::Value> {
+        self.state().captchas.clone()
     }
 
     /// The keys we uploaded, and for which identity.
@@ -237,6 +245,7 @@ impl FakeServer {
                 (200, Vec::new(), Some(json!({"uuid": OUR_ACI, "pni": pni})))
             }
             ("PUT", ["", "v1", "messages", who]) => self.take(who, request.body()),
+            ("PUT", ["", "v1", "challenge"]) => self.take_captcha(request.body()),
             other => panic!("the fake server doesn't know {other:?}"),
         };
         ResponseProto {
@@ -312,6 +321,17 @@ impl FakeServer {
         (200, Vec::new(), None)
     }
 
+    /// With a captcha solved, it takes everything it asked for one for.
+    fn take_captcha(&self, body: &[u8]) -> Answer {
+        let mut state = self.state();
+        state.captchas.push(serde_json::from_slice(body).unwrap());
+        if let Some((status, headers)) = state.refused.get("challenge") {
+            return (*status, headers.clone(), None);
+        }
+        state.refused.retain(|_, (status, _)| *status != 428);
+        (200, Vec::new(), None)
+    }
+
     /// Takes a message for someone, whose devices decrypt it, if it's for
     /// all of them.
     fn take(&self, who: &str, body: &[u8]) -> Answer {
@@ -331,9 +351,11 @@ impl FakeServer {
 
         let mut state = self.state();
         let state = &mut *state;
-        *state.tries.entry(who.to_owned()).or_default() += 1;
+        let tries = state.tries.entry(who.to_owned()).or_default();
+        *tries += 1;
         if let Some((status, headers)) = state.refused.get(who) {
-            return (*status, headers.clone(), None);
+            let challenge = json!({"token": format!("{who} {tries}"), "options": ["captcha"]});
+            return (*status, headers.clone(), (*status == 428).then_some(challenge));
         }
         let Some(person) = state.people.get_mut(who) else {
             return (404, Vec::new(), None);
@@ -423,7 +445,7 @@ fn decrypt(
     })
 }
 
-struct Quiet;
+pub struct Quiet;
 
 impl crate::Waker for Quiet {
     fn wake(&self) {}
@@ -462,7 +484,8 @@ impl Us {
         let shared = Shared::new(runtime, store.clone(), Arc::new(Quiet));
         let identity = IdentityKeyPair::try_from(account.aci_identity.as_slice()).unwrap();
         let protocol = ProtocolStore::new(store.clone(), IdentityKind::Aci, identity, 1234);
-        let outgoing = Outgoing::new(store, protocol, &account, shared.network.clone());
+        let (network, queue) = (shared.network.clone(), shared.queue.clone());
+        let outgoing = Outgoing::new(store, protocol, &account, network, queue);
         *shared.account.lock().unwrap() = Some(account.clone());
         *shared.outgoing.lock().unwrap() = Some(Arc::new(outgoing));
         let workers = [

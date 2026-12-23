@@ -11,18 +11,20 @@ namespace Core {
 // share the database, the sessions in it and the files to send.
 class SingleInstance final {
 public:
-	explicit SingleInstance(const QString &workingDir);
+	// `link` is what this one was started to open, if anything.
+	SingleInstance(const QString &workingDir, const QString &link);
 
 	// False when another Shingo has the directory, and was asked to show.
 	[[nodiscard]] bool first() const;
 
-	void setShowCallback(Fn<void()> callback);
+	// With the link another one was started to open, if any.
+	void setShowCallback(Fn<void(QString link)> callback);
 
 private:
 	void accept();
 
 	QLocalServer _server;
-	Fn<void()> _show;
+	Fn<void(QString)> _show;
 	bool _first = false;
 
 };

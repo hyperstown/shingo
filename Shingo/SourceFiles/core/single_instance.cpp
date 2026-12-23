@@ -15,6 +15,7 @@ constexpr auto kAnswerTimeout = 10000;
 constexpr auto kTries = 3;
 
 constexpr auto kToken = "XDG_ACTIVATION_TOKEN:";
+constexpr auto kOpen = "OPEN:";
 constexpr auto kShow = "SHOW;";
 constexpr auto kShown = "SHOWN;";
 
@@ -31,7 +32,7 @@ enum class Asked {
 	return u"shingo-"_q + QString::fromLatin1(hash);
 }
 
-[[nodiscard]] Asked AskToShow(const QString &name) {
+[[nodiscard]] Asked AskToShow(const QString &name, const QString &link) {
 	auto socket = QLocalSocket();
 	socket.setSocketOptions(QLocalSocket::AbstractNamespaceOption);
 	socket.connectToServer(name);
@@ -41,6 +42,9 @@ enum class Asked {
 	auto request = QByteArray();
 	if (const auto token = qgetenv("XDG_ACTIVATION_TOKEN"); !token.isEmpty()) {
 		request += kToken + token.toBase64() + ';';
+	}
+	if (!link.isEmpty()) {
+		request += kOpen + link.toUtf8().toBase64() + ';';
 	}
 	socket.write(request + kShow);
 	// One that's quitting closes the socket instead of answering, once its
@@ -54,7 +58,9 @@ enum class Asked {
 
 } // namespace
 
-SingleInstance::SingleInstance(const QString &workingDir) {
+SingleInstance::SingleInstance(
+		const QString &workingDir,
+		const QString &link) {
 	// In Linux's abstract namespace, which leaves no file behind.
 	_server.setSocketOptions(QLocalServer::AbstractNamespaceOption);
 	QObject::connect(&_server, &QLocalServer::newConnection, [=] {
@@ -63,7 +69,7 @@ SingleInstance::SingleInstance(const QString &workingDir) {
 
 	const auto name = ServerName(workingDir);
 	for (auto i = 0; i != kTries && !_first; ++i) {
-		if (AskToShow(name) == Asked::Shown) {
+		if (AskToShow(name, link) == Asked::Shown) {
 			return;
 		}
 		// Unless another one started at the same moment and has it.
@@ -81,7 +87,7 @@ bool SingleInstance::first() const {
 	return _first;
 }
 
-void SingleInstance::setShowCallback(Fn<void()> callback) {
+void SingleInstance::setShowCallback(Fn<void(QString)> callback) {
 	_show = std::move(callback);
 }
 
@@ -93,6 +99,7 @@ void SingleInstance::accept() {
 			if (!request->endsWith(kShow)) {
 				return;
 			}
+			auto link = QString();
 			for (const auto &command : request->split(';')) {
 				if (command.startsWith(kToken)) {
 					// Qt activates the window with it, once.
@@ -100,10 +107,13 @@ void SingleInstance::accept() {
 						"XDG_ACTIVATION_TOKEN",
 						QByteArray::fromBase64(
 							command.mid(qstrlen(kToken))));
+				} else if (command.startsWith(kOpen)) {
+					link = QString::fromUtf8(QByteArray::fromBase64(
+						command.mid(qstrlen(kOpen))));
 				}
 			}
 			if (_show) {
-				_show();
+				_show(link);
 			}
 			socket->write(kShown);
 		});

@@ -8,6 +8,7 @@ mod backup_import;
 mod call_history;
 mod call_links;
 mod calls;
+mod challenge;
 mod connection;
 mod contacts;
 #[cfg(feature = "dev")]
@@ -519,6 +520,10 @@ pub enum Command {
     SendAgain {
         message_id: i64,
     },
+    /// The user solved the captcha the server asks for.
+    AnswerCaptcha {
+        captcha: String,
+    },
     /// Deletes every message of a chat, here and on our other devices.
     /// The chat stays in the list with `keep_in_list` (Telegram's "Clear
     /// history"), otherwise it leaves it (Signal's "Delete chat").
@@ -865,6 +870,8 @@ pub enum Event {
         pins: Vec<pins::PinnedMessage>,
     },
     SendFailed { message_id: i64, reason: String },
+    /// The server wants a captcha before it takes more messages from us.
+    Captcha { state: challenge::CaptchaState },
     /// Something the user asked for didn't work; shown as a toast.
     Error { message: String },
 }
@@ -904,6 +911,13 @@ struct EventQueue {
 }
 
 impl EventQueue {
+    fn new(waker: Arc<dyn Waker>) -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(VecDeque::new()),
+            waker,
+        })
+    }
+
     fn push(&self, event: Event) {
         self.extend([event]);
     }
@@ -974,7 +988,7 @@ fn offline() -> bool {
 
 struct Shared {
     runtime: tokio::runtime::Handle,
-    queue: EventQueue,
+    queue: Arc<EventQueue>,
     network: Arc<Network>,
     store: Arc<Store>,
     account: Mutex<Option<Account>>,
@@ -1052,10 +1066,7 @@ impl Shared {
         };
         Arc::new(Self {
             runtime,
-            queue: EventQueue {
-                events: Mutex::new(VecDeque::new()),
-                waker,
-            },
+            queue: EventQueue::new(waker),
             network,
             store,
             account: Mutex::new(None),
@@ -1156,6 +1167,9 @@ impl Shared {
             }
             // Development aids: "chat:sender,chat:sender" start typing, or
             // react to our newest message there, once the chats are shown.
+            if std::env::var_os("SHINGO_FAKE_CAPTCHA").is_some() {
+                self.fake_captcha();
+            }
             let typing = std::env::var("SHINGO_FAKE_TYPING").unwrap_or_default();
             let reacting = std::env::var("SHINGO_FAKE_REACTION").unwrap_or_default();
             let shared = self.clone();
@@ -4855,6 +4869,9 @@ impl Shared {
         if note_to_self || !accepted || !account::typing_indicators(&self.store) {
             return;
         }
+        if self.spares_captcha(&conversation_id).unwrap_or_default() {
+            return;
+        }
         let Some(chat) = self.chat.read().await.clone() else {
             return;
         };
@@ -5113,6 +5130,7 @@ impl Shared {
             aci_store.clone(),
             &account,
             self.network.clone(),
+            self.queue.clone(),
         )));
         let receiver = Arc::new(Receiver::new(
             self.store.clone(),
@@ -5121,7 +5139,7 @@ impl Shared {
             aci_store,
             pni_store,
         ));
-        if let Err(error) = self.request_syncs() {
+        if let Err(error) = self.request_syncs().and_then(|()| self.ask_for_captcha_again()) {
             log::error!("database error: {error}");
         }
         self.given_up.send_replace(false);
@@ -5952,6 +5970,9 @@ impl Core {
             }
             Command::SendAgain { message_id } => {
                 self.write(move |shared| shared.send_again(message_id));
+            }
+            Command::AnswerCaptcha { captcha } => {
+                self.runtime.spawn(self.shared.clone().answer_captcha(captcha));
             }
             Command::EditMessage {
                 message_id,

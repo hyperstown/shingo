@@ -891,7 +891,7 @@ impl Receiver {
             self.store.logged_for(&sender.service_id, sent_at)?
         };
         if let Some(logged) = logged {
-            self.store.add_undelivered(logged, &sender.service_id, false, now)?;
+            self.store.add_undelivered(logged, &sender.service_id, None, now)?;
         } else {
             log::info!("they asked for a message we no longer have");
             if closed {

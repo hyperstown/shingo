@@ -12,6 +12,7 @@
 #include "intro/intro_link.h"
 #include "intro/intro_transfer.h"
 #include "window/session_widget.h"
+#include "window/window_captcha.h"
 #include "window/window_main_menu.h"
 #include "window/window_settings_box.h"
 #include "window/window_theme.h"
@@ -107,6 +108,20 @@ MainWindow::MainWindow(not_null<Core::Service*> service)
 	) | rpl::on_next([=](const QString &text) {
 		Ui::Toast::Show(body(), text);
 	}, lifetime());
+
+	_service->captchaStateValue(
+	) | rpl::on_next([=](Core::CaptchaState state) {
+		using State = Core::CaptchaState;
+		if (state == State::Needed) {
+			showCaptcha();
+		} else if (state == State::Solved || state == State::Failed) {
+			// Another one may be needed while this box closes.
+			_captcha = nullptr;
+			Ui::Toast::Show(body(), (state == State::Solved)
+				? u"Verification complete."_q
+				: u"Verification failed. Please retry later."_q);
+		}
+	}, lifetime());
 }
 
 MainWindow::~MainWindow() = default;
@@ -162,6 +177,21 @@ void MainWindow::showBox(object_ptr<Ui::BoxContent> box) {
 		std::move(box),
 		Ui::LayerOption::KeepOther,
 		anim::type::normal);
+}
+
+void MainWindow::showCaptcha() {
+	if (_captcha || _service->state() != Core::State::Linked) {
+		return;
+	}
+	auto box = Box(CaptchaBox, _service);
+	_captcha = box.data();
+	showBox(std::move(box));
+	// The message may be from another window of ours.
+	if (const auto active = QApplication::activeWindow()) {
+		if (active != this) {
+			Activate(this);
+		}
+	}
 }
 
 void MainWindow::showMainMenu() {

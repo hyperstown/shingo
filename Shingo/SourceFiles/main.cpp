@@ -7,6 +7,7 @@
 #include "core/single_instance.h"
 #include "media/media_prepare.h"
 #include "window/main_window.h"
+#include "window/window_captcha.h"
 #include "window/window_launcher.h"
 #include "window/window_theme.h"
 #include "window/window_tray.h"
@@ -374,7 +375,9 @@ int main(int argc, char *argv[]) {
 	// Gone after the core and the instance check, so a restart starts the
 	// next Shingo then.
 	const auto restart = gsl::finally([&] { sandbox.startRestarted(); });
-	auto instance = Core::SingleInstance(Core::WorkingDir());
+	// What a browser starts us with.
+	const auto link = sandbox.arguments().value(1);
+	auto instance = Core::SingleInstance(Core::WorkingDir(), link);
 	if (!instance.first()) {
 		return 0;
 	}
@@ -416,7 +419,15 @@ int main(int argc, char *argv[]) {
 	}
 
 	auto window = std::unique_ptr<Window::MainWindow>();
-	instance.setShowCallback([&] {
+	const auto openLink = [&](const QString &opened) {
+		const auto captcha = Window::CaptchaFromLink(opened);
+		if (!captcha.isEmpty()) {
+			service.answerCaptcha(captcha);
+		}
+	};
+	openLink(link);
+	instance.setShowCallback([&](const QString &opened) {
+		openLink(opened);
 		if (window) {
 			Window::Activate(window.get());
 		}

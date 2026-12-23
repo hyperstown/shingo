@@ -51,9 +51,43 @@ fn backoff(attempts: u32) -> u64 {
 pub(crate) fn next_try(attempts: u32, error: &SendError) -> u64 {
     match error {
         SendError::RateLimited(seconds) => backoff(attempts).max(seconds.max(&1) * 1000),
-        // Signal-Desktop waits a minute when it isn't told.
-        SendError::Challenge => backoff(attempts).max(60 * 1000),
+        SendError::Challenge(challenge) => backoff(attempts).max(challenge.wait()),
         _ => backoff(attempts),
+    }
+}
+
+/// What the user has to do before a message goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Hold {
+    Nothing,
+    /// Agree to a changed key.
+    Key,
+    /// Solve a captcha (`challenge.rs`).
+    Captcha,
+}
+
+impl Hold {
+    pub fn column(self) -> i64 {
+        match self {
+            Self::Nothing => 0,
+            Self::Key => 1,
+            Self::Captcha => 2,
+        }
+    }
+
+    /// What holds a message up after an error, and how long it isn't tried.
+    fn after(attempts: u32, error: &SendError) -> (Self, u64) {
+        let wait = next_try(attempts, error);
+        match error {
+            SendError::Untrusted => (Self::Key, wait),
+            SendError::Challenge(challenge) if challenge.needs_captcha() => {
+                (Self::Captcha, MAX_AGE)
+            }
+            SendError::Challenge(challenge) if challenge.asks_for_captcha() => {
+                (Self::Captcha, wait)
+            }
+            _ => (Self::Nothing, wait),
+        }
     }
 }
 
@@ -191,13 +225,12 @@ impl Store {
             .is_some())
     }
 
-    /// Tries a message again `at` some time; `held` by a changed key,
-    /// until the user agrees to it.
-    fn retry_queued(&self, message_id: i64, at: u64, held: bool) -> store::Result<()> {
+    /// Tries a message again `at` some time.
+    fn retry_queued(&self, message_id: i64, at: u64, held: Hold) -> store::Result<()> {
         self.connection().execute(
             "UPDATE outbox SET attempts = attempts + 1, retry_at = ?2, held = ?3
              WHERE message_id = ?1",
-            params![message_id, at as i64, held],
+            params![message_id, at as i64, held.column()],
         )?;
         Ok(())
     }
@@ -291,19 +324,20 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Remembers that a message we logged didn't reach `recipient`, `held`
-    /// by a changed key of theirs.
+    /// Remembers that a message we logged didn't reach `recipient` for an
+    /// `error`, or didn't decrypt for them.
     pub(crate) fn add_undelivered(
         &self,
         log_id: i64,
         recipient: &str,
-        held: bool,
+        error: Option<&SendError>,
         now: u64,
     ) -> store::Result<()> {
+        let (held, wait) = error.map_or((Hold::Nothing, 0), |error| Hold::after(1, error));
         self.connection().execute(
             "INSERT OR IGNORE INTO undelivered (log_id, recipient, since, attempts, retry_at, held)
              VALUES (?1, ?2, ?3, 1, ?4, ?5)",
-            params![log_id, recipient, now as i64, (now + backoff(1)) as i64, held],
+            params![log_id, recipient, now as i64, (now + wait) as i64, held.column()],
         )?;
         Ok(())
     }
@@ -378,12 +412,12 @@ impl Store {
         log_id: i64,
         recipient: &str,
         at: u64,
-        held: bool,
+        held: Hold,
     ) -> store::Result<()> {
         self.connection().execute(
             "UPDATE undelivered SET attempts = attempts + 1, retry_at = ?3, held = ?4
              WHERE log_id = ?1 AND recipient = ?2",
-            params![log_id, recipient, at as i64, held],
+            params![log_id, recipient, at as i64, held.column()],
         )?;
         Ok(())
     }
@@ -501,6 +535,9 @@ impl Shared {
             Ok(Some(message)) => {
                 self.push_added(message);
                 self.wanted.outbox.notify_one();
+                if let Err(error) = self.remind_of_captcha(conversation_id) {
+                    log::error!("database error: {error}");
+                }
             }
             Ok(None) => log::error!("can't send before linking"),
             Err(error) => {
@@ -743,9 +780,8 @@ impl Shared {
             }
             Err(error) if error.may_pass() => {
                 let attempts = queued.attempts + 1;
-                let wait = next_try(attempts, &error);
+                let (held, wait) = Hold::after(attempts, &error);
                 log::warn!("failed to send a message, try {attempts}, again in {wait} ms: {error}");
-                let held = matches!(error, SendError::Untrusted);
                 self.store.retry_queued(id, now_millis() + wait, held)?;
             }
             Err(error) => self.give_up(id, &error)?,
@@ -903,12 +939,11 @@ impl Shared {
             match result {
                 Ok(()) => self.store.finish_undelivered(log_id, &recipient)?,
                 Err(error) if error.may_pass() => {
-                    let wait = next_try(attempts + 1, &error);
+                    let (held, wait) = Hold::after(attempts + 1, &error);
                     log::warn!("a message didn't reach someone yet: {error}");
-                    let held = matches!(error, SendError::Untrusted);
                     let at = now_millis() + wait;
                     self.store.retry_undelivered(log_id, &recipient, at, held)?;
-                    if held {
+                    if held == Hold::Key {
                         self.push_conversation(&conversation_id);
                     }
                 }

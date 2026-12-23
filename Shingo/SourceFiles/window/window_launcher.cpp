@@ -10,6 +10,13 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 
+#include <gio/gio.hpp>
+#if __has_include(<giounix/giounix.hpp>)
+#include <giounix/giounix.hpp>
+#else // __has_include(<giounix/giounix.hpp>)
+#define GioUnix Gio
+#endif // !__has_include(<giounix/giounix.hpp>)
+
 namespace Window {
 namespace {
 
@@ -41,7 +48,8 @@ const auto kGeneratedKey = u"X-Shingo-Generated=true"_q;
 	for (auto &line : lines) {
 		if (line.startsWith(u"Exec="_q)) {
 			line = u"Exec="_q
-				+ ExecValue(Core::Sandbox::ExecutablePath());
+				+ ExecValue(Core::Sandbox::ExecutablePath())
+				+ u" %u"_q;
 		} else if (line.startsWith(u"Name="_q)) {
 			line = u"Name="_q + Core::AppName();
 		} else if (line.startsWith(u"StartupWMClass="_q)) {
@@ -91,6 +99,22 @@ void InstallLauncher() {
 			+ '/'
 			+ kIconPath,
 		ReadFile(u":/gui/art/shingo.svg"_q));
+}
+
+void HandleLinks(const QString &scheme) {
+	using namespace gi::repository;
+
+	const auto entry = (Core::AppId() + u".desktop"_q).toStdString();
+	Gio::AppInfo app = GioUnix::DesktopAppInfo::new_(entry);
+	if (!app) {
+		qWarning() << "No launcher to open links with:" << entry.c_str();
+		return;
+	}
+	const auto type = u"x-scheme-handler/%1"_q.arg(scheme).toStdString();
+	const auto done = app.set_as_default_for_type(type);
+	if (!done) {
+		qWarning() << "Can't open links:" << done.error().message_().c_str();
+	}
 }
 
 } // namespace Window

@@ -39,6 +39,7 @@ private:
 	// From Settings it goes back to them.
 	void showMyProfile(bool fromSettings = false);
 	void showNewGroup();
+	void showCaptcha();
 	void setUnreadCount(int count);
 	void quit();
 
@@ -51,6 +52,7 @@ private:
 	object_ptr<Ui::RpWidget> _content = { nullptr };
 	QPointer<SessionWidget> _session;
 	base::unique_qptr<Ui::LayerStackWidget> _layer;
+	QPointer<Ui::BoxContent> _captcha;
 	std::unique_ptr<Tray> _tray;
 	bool _quitting = false;
 

@@ -9,7 +9,6 @@ What's left before 1.0. Items go once they're done.
 - `SECURITY.md`, pointing to GitHub's private vulnerability reporting.
 - `vX.Y.Z` tags on the `Version` commits.
 - Check Signal's terms for third-party apps.
-- Captcha challenges (428), like Signal-Desktop.
 
 ## Releases
 

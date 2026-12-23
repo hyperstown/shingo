@@ -77,7 +77,8 @@ void Sandbox::restart() {
 
 void Sandbox::startRestarted() {
 	if (_restart) {
-		QProcess::startDetached(ExecutablePath(), arguments().mid(1));
+		// Without the link it may have been started to open.
+		QProcess::startDetached(ExecutablePath(), QStringList());
 	}
 }
 
