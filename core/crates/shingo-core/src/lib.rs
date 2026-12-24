@@ -988,6 +988,8 @@ fn offline() -> bool {
     std::env::var_os("SHINGO_OFFLINE").is_some()
 }
 
+type Write = Box<dyn FnOnce(&Shared) + Send>;
+
 struct Shared {
     runtime: tokio::runtime::Handle,
     queue: Arc<EventQueue>,
@@ -1004,6 +1006,7 @@ struct Shared {
     send_queue: tokio::sync::Mutex<()>,
     /// What the user writes is stored in the order they sent it.
     writing: Mutex<()>,
+    writes: Mutex<VecDeque<Write>>,
     /// When each group was last fetched for its send endorsements, so a
     /// server that sends none isn't asked on every message.
     endorsements_fetched: Mutex<HashMap<String, u64>>,
@@ -1083,6 +1086,7 @@ impl Shared {
             outgoing: Mutex::new(None),
             send_queue: tokio::sync::Mutex::new(()),
             writing: Mutex::new(()),
+            writes: Mutex::default(),
             endorsements_fetched: Mutex::default(),
             groups_fetched: Mutex::default(),
             groups_opened: Mutex::default(),
@@ -5268,6 +5272,20 @@ impl Shared {
         }
     }
 
+    /// Stores what the user wrote and isn't stored yet.
+    fn finish_writes(&self) {
+        let _turn = self
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let Some(write) = self.writes.lock().expect("not poisoned").pop_front() else {
+                return;
+            };
+            write(self);
+        }
+    }
+
     fn push_result<T>(&self, result: Result<T, store::StoreError>, event: impl FnOnce(T) -> Event) {
         match result {
             Ok(value) => self.queue.push(event(value)),
@@ -5346,14 +5364,9 @@ impl Core {
     /// Runs what the user writes in the order they sent it, away from the
     /// async runtime as storing files takes a while.
     fn write(&self, work: impl FnOnce(&Shared) + Send + 'static) {
+        self.shared.writes.lock().expect("not poisoned").push_back(Box::new(work));
         let shared = self.shared.clone();
-        self.runtime.spawn_blocking(move || {
-            let _turn = shared
-                .writing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            work(&shared);
-        });
+        self.runtime.spawn_blocking(move || shared.finish_writes());
     }
 
     pub fn send(&self, command: Command) {
@@ -6177,6 +6190,9 @@ impl Drop for Core {
         if let Some(session) = self.shared.session.lock().expect("not poisoned").take() {
             session.abort();
         }
+        // The runtime drops what it hasn't started.
+        let _entered = self.runtime.enter();
+        self.shared.finish_writes();
     }
 }
 
@@ -6184,6 +6200,31 @@ impl Drop for Core {
 mod tests {
     use super::*;
     use crate::fake_server::Us;
+
+    struct NoWaker;
+
+    impl Waker for NoWaker {
+        fn wake(&self) {}
+    }
+
+    #[test]
+    fn what_we_wrote_is_stored_in_order_before_quitting() {
+        const COUNT: u32 = 200;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let core = Core {
+            shared: Shared::new(runtime.handle().clone(), store, Arc::new(NoWaker)),
+            runtime,
+            linking: Mutex::new(None),
+        };
+        let written = Arc::new(Mutex::new(Vec::new()));
+        for number in 0..COUNT {
+            let written = written.clone();
+            core.write(move |_| written.lock().unwrap().push(number));
+        }
+        drop(core);
+        assert!(written.lock().unwrap().iter().copied().eq(0..COUNT));
+    }
 
     #[tokio::test]
     async fn opened_groups_are_looked_up_again() {

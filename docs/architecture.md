@@ -39,6 +39,8 @@ everything is lost.
 
 ## Sending
 
+- `Core::write` stores what the user writes in the order they sent it, and
+  before quitting what's left of it.
 - What the user writes waits in `outbox` (`outbox.rs`, Signal-Desktop's
   `conversationJobQueue` and `sendNormalMessage`): stored with what to
   send, shown as sending, and sent once we're connected, after the ones
